@@ -1,0 +1,1534 @@
+{
+  "entity": {
+    "domain": "general",
+    "properties": {
+      "exists": 1.0
+    },
+    "parents": [],
+    "children": [
+      "living_thing",
+      "virus",
+      "matter",
+      "physical_quantity",
+      "wave",
+      "mathematical_object",
+      "computational_entity",
+      "system",
+      "process",
+      "tool"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848276,
+    "from_seed": true
+  },
+  "living_thing": {
+    "domain": "biology",
+    "properties": {
+      "needs_energy": 0.99,
+      "reproduces": 0.95,
+      "grows": 0.92
+    },
+    "parents": [
+      "entity"
+    ],
+    "children": [
+      "organism"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848321,
+    "from_seed": true
+  },
+  "organism": {
+    "domain": "biology",
+    "properties": {
+      "has_cells": 0.99,
+      "metabolizes": 0.95
+    },
+    "parents": [
+      "living_thing"
+    ],
+    "children": [
+      "animal",
+      "plant",
+      "microorganism"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884834,
+    "from_seed": true
+  },
+  "animal": {
+    "domain": "biology",
+    "properties": {
+      "moves": 0.95,
+      "feels_pain": 0.9,
+      "needs_food": 0.99,
+      "needs_oxygen": 0.99
+    },
+    "parents": [
+      "organism"
+    ],
+    "children": [
+      "vertebrate"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884835,
+    "from_seed": true
+  },
+  "vertebrate": {
+    "domain": "biology",
+    "properties": {
+      "has_backbone": 0.99,
+      "has_nervous_system": 0.97
+    },
+    "parents": [
+      "animal"
+    ],
+    "children": [
+      "mammal",
+      "bird",
+      "reptile"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884836,
+    "from_seed": true
+  },
+  "mammal": {
+    "domain": "biology",
+    "properties": {
+      "warm_blooded": 0.99,
+      "has_hair": 0.95,
+      "nurses_young": 0.97
+    },
+    "parents": [
+      "vertebrate"
+    ],
+    "children": [
+      "primate",
+      "dog",
+      "cat"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848367,
+    "from_seed": true
+  },
+  "primate": {
+    "domain": "biology",
+    "properties": {
+      "has_hands": 0.95,
+      "high_intelligence": 0.9
+    },
+    "parents": [
+      "mammal"
+    ],
+    "children": [
+      "human"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848379,
+    "from_seed": true
+  },
+  "human": {
+    "domain": "biology",
+    "properties": {
+      "uses_language": 0.99,
+      "uses_tools": 0.97,
+      "has_culture": 0.95
+    },
+    "parents": [
+      "primate"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848388,
+    "from_seed": true
+  },
+  "dog": {
+    "domain": "biology",
+    "properties": {
+      "domesticated": 0.99,
+      "loyal": 0.9,
+      "barks": 0.95
+    },
+    "parents": [
+      "mammal"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848395,
+    "from_seed": true
+  },
+  "cat": {
+    "domain": "biology",
+    "properties": {
+      "domesticated": 0.95,
+      "independent": 0.85,
+      "meows": 0.92
+    },
+    "parents": [
+      "mammal"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848403,
+    "from_seed": true
+  },
+  "bird": {
+    "domain": "biology",
+    "properties": {
+      "has_wings": 0.97,
+      "lays_eggs": 0.98,
+      "has_feathers": 0.99
+    },
+    "parents": [
+      "vertebrate"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848407,
+    "from_seed": true
+  },
+  "reptile": {
+    "domain": "biology",
+    "properties": {
+      "cold_blooded": 0.99,
+      "has_scales": 0.95
+    },
+    "parents": [
+      "vertebrate"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.884842,
+    "from_seed": true
+  },
+  "plant": {
+    "domain": "biology",
+    "properties": {
+      "photosynthesizes": 0.97,
+      "immobile": 0.9,
+      "needs_sunlight": 0.97
+    },
+    "parents": [
+      "organism"
+    ],
+    "children": [
+      "tree"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848424,
+    "from_seed": true
+  },
+  "tree": {
+    "domain": "biology",
+    "properties": {
+      "has_trunk": 0.98,
+      "perennial": 0.9,
+      "produces_oxygen": 0.97
+    },
+    "parents": [
+      "plant"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848433,
+    "from_seed": true
+  },
+  "microorganism": {
+    "domain": "biology",
+    "properties": {
+      "microscopic": 0.99,
+      "unicellular": 0.8
+    },
+    "parents": [
+      "organism"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.884844,
+    "from_seed": true
+  },
+  "virus": {
+    "domain": "biology",
+    "properties": {
+      "needs_host": 0.99,
+      "causes_disease": 0.75,
+      "replicates": 0.99
+    },
+    "parents": [
+      "entity"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848445,
+    "from_seed": true
+  },
+  "matter": {
+    "domain": "chemistry",
+    "properties": {
+      "has_mass": 0.99,
+      "occupies_space": 0.99
+    },
+    "parents": [
+      "entity"
+    ],
+    "children": [
+      "substance",
+      "gas",
+      "liquid",
+      "solid"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848453,
+    "from_seed": true
+  },
+  "substance": {
+    "domain": "chemistry",
+    "properties": {
+      "has_composition": 0.99
+    },
+    "parents": [
+      "matter"
+    ],
+    "children": [
+      "element",
+      "compound",
+      "mixture"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884846,
+    "from_seed": true
+  },
+  "element": {
+    "domain": "chemistry",
+    "properties": {
+      "on_periodic_table": 0.99,
+      "atomic_number": 0.99
+    },
+    "parents": [
+      "substance"
+    ],
+    "children": [
+      "metal"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848467,
+    "from_seed": true
+  },
+  "compound": {
+    "domain": "chemistry",
+    "properties": {
+      "multiple_elements": 0.99,
+      "chemical_bonds": 0.99
+    },
+    "parents": [
+      "substance"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848474,
+    "from_seed": true
+  },
+  "mixture": {
+    "domain": "chemistry",
+    "properties": {
+      "physically_combined": 0.99,
+      "separable": 0.85
+    },
+    "parents": [
+      "substance"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848479,
+    "from_seed": true
+  },
+  "metal": {
+    "domain": "chemistry",
+    "properties": {
+      "conducts_electricity": 0.95,
+      "conducts_heat": 0.95,
+      "malleable": 0.9
+    },
+    "parents": [
+      "element"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848486,
+    "from_seed": true
+  },
+  "gas": {
+    "domain": "chemistry",
+    "properties": {
+      "no_fixed_shape": 0.99,
+      "compressible": 0.99,
+      "low_density": 0.9
+    },
+    "parents": [
+      "matter"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.88485,
+    "from_seed": true
+  },
+  "liquid": {
+    "domain": "chemistry",
+    "properties": {
+      "flows": 0.99,
+      "no_fixed_shape": 0.99,
+      "fixed_volume": 0.99
+    },
+    "parents": [
+      "matter"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848505,
+    "from_seed": true
+  },
+  "solid": {
+    "domain": "chemistry",
+    "properties": {
+      "fixed_shape": 0.99,
+      "fixed_volume": 0.99
+    },
+    "parents": [
+      "matter"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848512,
+    "from_seed": true
+  },
+  "physical_quantity": {
+    "domain": "physics",
+    "properties": {
+      "measurable": 0.99,
+      "has_unit": 0.97
+    },
+    "parents": [
+      "entity"
+    ],
+    "children": [
+      "energy",
+      "force"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884852,
+    "from_seed": true
+  },
+  "energy": {
+    "domain": "physics",
+    "properties": {
+      "conserved": 0.99,
+      "transferable": 0.99
+    },
+    "parents": [
+      "physical_quantity"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848524,
+    "from_seed": true
+  },
+  "force": {
+    "domain": "physics",
+    "properties": {
+      "causes_acceleration": 0.99,
+      "has_direction": 0.99
+    },
+    "parents": [
+      "physical_quantity"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848534,
+    "from_seed": true
+  },
+  "wave": {
+    "domain": "physics",
+    "properties": {
+      "has_frequency": 0.99,
+      "has_amplitude": 0.99,
+      "transfers_energy": 0.97
+    },
+    "parents": [
+      "entity"
+    ],
+    "children": [
+      "electromagnetic_wave"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884854,
+    "from_seed": true
+  },
+  "electromagnetic_wave": {
+    "domain": "physics",
+    "properties": {
+      "travels_at_light_speed": 0.99,
+      "no_medium_needed": 0.99
+    },
+    "parents": [
+      "wave"
+    ],
+    "children": [
+      "light"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848546,
+    "from_seed": true
+  },
+  "light": {
+    "domain": "physics",
+    "properties": {
+      "visible": 0.99,
+      "fastest_speed": 0.99
+    },
+    "parents": [
+      "electromagnetic_wave"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848553,
+    "from_seed": true
+  },
+  "mathematical_object": {
+    "domain": "math",
+    "properties": {
+      "abstract": 0.99,
+      "logical": 0.99
+    },
+    "parents": [
+      "entity"
+    ],
+    "children": [
+      "number",
+      "mathematical_structure",
+      "function",
+      "vector",
+      "matrix"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884856,
+    "from_seed": true
+  },
+  "number": {
+    "domain": "math",
+    "properties": {
+      "ordered": 0.97,
+      "comparable": 0.99
+    },
+    "parents": [
+      "mathematical_object"
+    ],
+    "children": [
+      "integer",
+      "real_number",
+      "complex_number"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884857,
+    "from_seed": true
+  },
+  "integer": {
+    "domain": "math",
+    "properties": {
+      "whole": 0.99,
+      "no_decimal": 0.99
+    },
+    "parents": [
+      "number"
+    ],
+    "children": [
+      "natural_number"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848574,
+    "from_seed": true
+  },
+  "natural_number": {
+    "domain": "math",
+    "properties": {
+      "positive": 0.99,
+      "counting": 0.99
+    },
+    "parents": [
+      "integer"
+    ],
+    "children": [
+      "prime_number"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884858,
+    "from_seed": true
+  },
+  "real_number": {
+    "domain": "math",
+    "properties": {
+      "continuous": 0.99,
+      "on_number_line": 0.99
+    },
+    "parents": [
+      "number"
+    ],
+    "children": [
+      "probability"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848586,
+    "from_seed": true
+  },
+  "complex_number": {
+    "domain": "math",
+    "properties": {
+      "has_imaginary_part": 0.99,
+      "two_dimensional": 0.99
+    },
+    "parents": [
+      "number"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.884859,
+    "from_seed": true
+  },
+  "prime_number": {
+    "domain": "math",
+    "properties": {
+      "divisible_only_by_self_and_1": 0.99
+    },
+    "parents": [
+      "natural_number"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848598,
+    "from_seed": true
+  },
+  "mathematical_structure": {
+    "domain": "math",
+    "properties": {
+      "has_axioms": 0.97
+    },
+    "parents": [
+      "mathematical_object"
+    ],
+    "children": [
+      "set"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884861,
+    "from_seed": true
+  },
+  "set": {
+    "domain": "math",
+    "properties": {
+      "collection": 0.99,
+      "unordered": 0.85
+    },
+    "parents": [
+      "mathematical_structure"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848615,
+    "from_seed": true
+  },
+  "function": {
+    "domain": "math",
+    "properties": {
+      "maps_input_to_output": 0.99,
+      "deterministic": 0.97
+    },
+    "parents": [
+      "mathematical_object"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848622,
+    "from_seed": true
+  },
+  "vector": {
+    "domain": "math",
+    "properties": {
+      "has_magnitude": 0.99,
+      "has_direction": 0.99
+    },
+    "parents": [
+      "mathematical_object"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.884863,
+    "from_seed": true
+  },
+  "matrix": {
+    "domain": "math",
+    "properties": {
+      "two_dimensional_array": 0.99,
+      "linear_transformation": 0.9
+    },
+    "parents": [
+      "mathematical_object"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848634,
+    "from_seed": true
+  },
+  "probability": {
+    "domain": "math",
+    "properties": {
+      "between_0_and_1": 0.99,
+      "measures_likelihood": 0.99
+    },
+    "parents": [
+      "real_number"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848653,
+    "from_seed": true
+  },
+  "computational_entity": {
+    "domain": "coding",
+    "properties": {
+      "processable": 0.99
+    },
+    "parents": [
+      "entity"
+    ],
+    "children": [
+      "algorithm",
+      "data_structure",
+      "software",
+      "network"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848658,
+    "from_seed": true
+  },
+  "algorithm": {
+    "domain": "coding",
+    "properties": {
+      "finite_steps": 0.99,
+      "deterministic": 0.9,
+      "solves_problem": 0.99
+    },
+    "parents": [
+      "computational_entity"
+    ],
+    "children": [
+      "sorting_algorithm",
+      "search_algorithm",
+      "graph_algorithm"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848665,
+    "from_seed": true
+  },
+  "sorting_algorithm": {
+    "domain": "coding",
+    "properties": {
+      "reorders_elements": 0.99,
+      "produces_ordered_output": 0.99
+    },
+    "parents": [
+      "algorithm"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848674,
+    "from_seed": true
+  },
+  "search_algorithm": {
+    "domain": "coding",
+    "properties": {
+      "finds_element": 0.99,
+      "traverses_space": 0.97
+    },
+    "parents": [
+      "algorithm"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.884868,
+    "from_seed": true
+  },
+  "graph_algorithm": {
+    "domain": "coding",
+    "properties": {
+      "operates_on_graph": 0.99
+    },
+    "parents": [
+      "algorithm"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848686,
+    "from_seed": true
+  },
+  "data_structure": {
+    "domain": "coding",
+    "properties": {
+      "organizes_data": 0.99,
+      "has_operations": 0.99
+    },
+    "parents": [
+      "computational_entity"
+    ],
+    "children": [
+      "linear_structure",
+      "tree_structure",
+      "hash_table",
+      "graph_structure"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884869,
+    "from_seed": true
+  },
+  "linear_structure": {
+    "domain": "coding",
+    "properties": {
+      "sequential_access": 0.97
+    },
+    "parents": [
+      "data_structure"
+    ],
+    "children": [
+      "array",
+      "linked_list",
+      "stack",
+      "queue"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848698,
+    "from_seed": true
+  },
+  "array": {
+    "domain": "coding",
+    "properties": {
+      "fixed_size": 0.9,
+      "random_access": 0.99,
+      "contiguous_memory": 0.95
+    },
+    "parents": [
+      "linear_structure"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848703,
+    "from_seed": true
+  },
+  "linked_list": {
+    "domain": "coding",
+    "properties": {
+      "dynamic_size": 0.95,
+      "sequential_access": 0.99,
+      "pointer_based": 0.99
+    },
+    "parents": [
+      "linear_structure"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848712,
+    "from_seed": true
+  },
+  "stack": {
+    "domain": "coding",
+    "properties": {
+      "lifo": 0.99,
+      "push_pop": 0.99
+    },
+    "parents": [
+      "linear_structure"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848717,
+    "from_seed": true
+  },
+  "queue": {
+    "domain": "coding",
+    "properties": {
+      "fifo": 0.99,
+      "enqueue_dequeue": 0.99
+    },
+    "parents": [
+      "linear_structure"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848724,
+    "from_seed": true
+  },
+  "tree_structure": {
+    "domain": "coding",
+    "properties": {
+      "hierarchical": 0.99,
+      "parent_child": 0.99
+    },
+    "parents": [
+      "data_structure"
+    ],
+    "children": [
+      "binary_tree"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884873,
+    "from_seed": true
+  },
+  "binary_tree": {
+    "domain": "coding",
+    "properties": {
+      "max_two_children": 0.99
+    },
+    "parents": [
+      "tree_structure"
+    ],
+    "children": [
+      "heap"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848736,
+    "from_seed": true
+  },
+  "heap": {
+    "domain": "coding",
+    "properties": {
+      "priority_order": 0.99,
+      "fast_min_max": 0.95
+    },
+    "parents": [
+      "binary_tree"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848746,
+    "from_seed": true
+  },
+  "hash_table": {
+    "domain": "coding",
+    "properties": {
+      "key_value": 0.99,
+      "o1_average": 0.9
+    },
+    "parents": [
+      "data_structure"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848753,
+    "from_seed": true
+  },
+  "graph_structure": {
+    "domain": "coding",
+    "properties": {
+      "nodes_and_edges": 0.99
+    },
+    "parents": [
+      "data_structure"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.884876,
+    "from_seed": true
+  },
+  "software": {
+    "domain": "coding",
+    "properties": {
+      "runs_on_hardware": 0.99,
+      "has_source_code": 0.97
+    },
+    "parents": [
+      "computational_entity"
+    ],
+    "children": [
+      "programming_language",
+      "ai_model",
+      "web_application",
+      "api",
+      "database"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848767,
+    "from_seed": true
+  },
+  "programming_language": {
+    "domain": "coding",
+    "properties": {
+      "has_syntax": 0.99,
+      "has_semantics": 0.99,
+      "has_compiler_or_interpreter": 0.99
+    },
+    "parents": [
+      "software"
+    ],
+    "children": [
+      "compiled_language",
+      "interpreted_language",
+      "object_oriented_language",
+      "functional_language"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848772,
+    "from_seed": true
+  },
+  "compiled_language": {
+    "domain": "coding",
+    "properties": {
+      "compiled_to_machine_code": 0.99,
+      "fast_execution": 0.9,
+      "static_typing": 0.8
+    },
+    "parents": [
+      "programming_language"
+    ],
+    "children": [
+      "java",
+      "c_plus_plus",
+      "rust"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848782,
+    "from_seed": true
+  },
+  "interpreted_language": {
+    "domain": "coding",
+    "properties": {
+      "runs_line_by_line": 0.95,
+      "slower_than_compiled": 0.85,
+      "dynamic_typing": 0.8
+    },
+    "parents": [
+      "programming_language"
+    ],
+    "children": [
+      "scripting_language"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848786,
+    "from_seed": true
+  },
+  "scripting_language": {
+    "domain": "coding",
+    "properties": {
+      "automation_focused": 0.9,
+      "fast_development": 0.92
+    },
+    "parents": [
+      "interpreted_language"
+    ],
+    "children": [
+      "python",
+      "javascript"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848794,
+    "from_seed": true
+  },
+  "object_oriented_language": {
+    "domain": "coding",
+    "properties": {
+      "has_classes": 0.97,
+      "has_inheritance": 0.95,
+      "has_encapsulation": 0.97
+    },
+    "parents": [
+      "programming_language"
+    ],
+    "children": [
+      "python",
+      "java"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848798,
+    "from_seed": true
+  },
+  "functional_language": {
+    "domain": "coding",
+    "properties": {
+      "first_class_functions": 0.99,
+      "immutable_data": 0.8
+    },
+    "parents": [
+      "programming_language"
+    ],
+    "children": [
+      "haskell"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848805,
+    "from_seed": true
+  },
+  "python": {
+    "domain": "coding",
+    "properties": {
+      "easy_syntax": 0.95,
+      "large_ecosystem": 0.95
+    },
+    "parents": [
+      "scripting_language",
+      "object_oriented_language"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848815,
+    "from_seed": true
+  },
+  "java": {
+    "domain": "coding",
+    "properties": {
+      "platform_independent": 0.9,
+      "verbose": 0.8
+    },
+    "parents": [
+      "compiled_language",
+      "object_oriented_language"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.884882,
+    "from_seed": true
+  },
+  "javascript": {
+    "domain": "coding",
+    "properties": {
+      "runs_in_browser": 0.99,
+      "event_driven": 0.9
+    },
+    "parents": [
+      "scripting_language"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848848,
+    "from_seed": true
+  },
+  "c_plus_plus": {
+    "domain": "coding",
+    "properties": {
+      "systems_programming": 0.92,
+      "manual_memory": 0.95,
+      "fast": 0.95
+    },
+    "parents": [
+      "compiled_language"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848855,
+    "from_seed": true
+  },
+  "rust": {
+    "domain": "coding",
+    "properties": {
+      "memory_safe": 0.99,
+      "no_garbage_collector": 0.99,
+      "fast": 0.97
+    },
+    "parents": [
+      "compiled_language"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848863,
+    "from_seed": true
+  },
+  "haskell": {
+    "domain": "coding",
+    "properties": {
+      "pure_functional": 0.97,
+      "lazy_evaluation": 0.9
+    },
+    "parents": [
+      "functional_language"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.884887,
+    "from_seed": true
+  },
+  "ai_model": {
+    "domain": "coding",
+    "properties": {
+      "learns_from_data": 0.97,
+      "makes_predictions": 0.97
+    },
+    "parents": [
+      "software"
+    ],
+    "children": [
+      "machine_learning_model",
+      "knowledge_base_system",
+      "rational_agent"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848891,
+    "from_seed": true
+  },
+  "machine_learning_model": {
+    "domain": "coding",
+    "properties": {
+      "trained_on_data": 0.99,
+      "generalizes": 0.9
+    },
+    "parents": [
+      "ai_model"
+    ],
+    "children": [
+      "neural_network",
+      "classification_model",
+      "regression_model"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848898,
+    "from_seed": true
+  },
+  "neural_network": {
+    "domain": "coding",
+    "properties": {
+      "has_layers": 0.99,
+      "has_weights": 0.99,
+      "gradient_descent": 0.95
+    },
+    "parents": [
+      "machine_learning_model"
+    ],
+    "children": [
+      "deep_learning_model"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848903,
+    "from_seed": true
+  },
+  "deep_learning_model": {
+    "domain": "coding",
+    "properties": {
+      "many_layers": 0.99,
+      "feature_learning": 0.97
+    },
+    "parents": [
+      "neural_network"
+    ],
+    "children": [
+      "transformer"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884891,
+    "from_seed": true
+  },
+  "transformer": {
+    "domain": "coding",
+    "properties": {
+      "attention_mechanism": 0.99,
+      "sequence_to_sequence": 0.9
+    },
+    "parents": [
+      "deep_learning_model"
+    ],
+    "children": [
+      "language_model"
+    ],
+    "instances": [],
+    "created_at": 1776625160.884892,
+    "from_seed": true
+  },
+  "language_model": {
+    "domain": "coding",
+    "properties": {
+      "generates_text": 0.99,
+      "trained_on_text": 0.99
+    },
+    "parents": [
+      "transformer"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848925,
+    "from_seed": true
+  },
+  "classification_model": {
+    "domain": "coding",
+    "properties": {
+      "predicts_category": 0.99
+    },
+    "parents": [
+      "machine_learning_model"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848932,
+    "from_seed": true
+  },
+  "regression_model": {
+    "domain": "coding",
+    "properties": {
+      "predicts_continuous_value": 0.99
+    },
+    "parents": [
+      "machine_learning_model"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848937,
+    "from_seed": true
+  },
+  "knowledge_base_system": {
+    "domain": "coding",
+    "properties": {
+      "stores_facts": 0.99,
+      "uses_inference": 0.97
+    },
+    "parents": [
+      "ai_model"
+    ],
+    "children": [
+      "expert_system"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848944,
+    "from_seed": true
+  },
+  "expert_system": {
+    "domain": "coding",
+    "properties": {
+      "domain_specific": 0.95,
+      "rule_based": 0.97
+    },
+    "parents": [
+      "knowledge_base_system"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848953,
+    "from_seed": true
+  },
+  "rational_agent": {
+    "domain": "coding",
+    "properties": {
+      "perceives": 0.99,
+      "reasons": 0.97,
+      "acts": 0.99,
+      "learns": 0.9
+    },
+    "parents": [
+      "ai_model"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848958,
+    "from_seed": true
+  },
+  "network": {
+    "domain": "webdev",
+    "properties": {
+      "connects_nodes": 0.99
+    },
+    "parents": [
+      "computational_entity"
+    ],
+    "children": [
+      "internet"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8848965,
+    "from_seed": true
+  },
+  "internet": {
+    "domain": "webdev",
+    "properties": {
+      "global": 0.99,
+      "tcp_ip": 0.97
+    },
+    "parents": [
+      "network"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848972,
+    "from_seed": true
+  },
+  "web_application": {
+    "domain": "webdev",
+    "properties": {
+      "runs_in_browser": 0.97,
+      "http_based": 0.97
+    },
+    "parents": [
+      "software"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8848994,
+    "from_seed": true
+  },
+  "api": {
+    "domain": "webdev",
+    "properties": {
+      "provides_interface": 0.99,
+      "request_response": 0.97
+    },
+    "parents": [
+      "software"
+    ],
+    "children": [
+      "rest_api"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8849,
+    "from_seed": true
+  },
+  "rest_api": {
+    "domain": "webdev",
+    "properties": {
+      "stateless": 0.95,
+      "http_methods": 0.99
+    },
+    "parents": [
+      "api"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8849008,
+    "from_seed": true
+  },
+  "database": {
+    "domain": "webdev",
+    "properties": {
+      "stores_data": 0.99,
+      "queryable": 0.99
+    },
+    "parents": [
+      "software"
+    ],
+    "children": [
+      "relational_database",
+      "nosql_database"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8849013,
+    "from_seed": true
+  },
+  "relational_database": {
+    "domain": "webdev",
+    "properties": {
+      "tables": 0.99,
+      "sql": 0.95,
+      "normalized": 0.85
+    },
+    "parents": [
+      "database"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8849022,
+    "from_seed": true
+  },
+  "nosql_database": {
+    "domain": "webdev",
+    "properties": {
+      "flexible_schema": 0.95,
+      "scalable": 0.9
+    },
+    "parents": [
+      "database"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8849027,
+    "from_seed": true
+  },
+  "system": {
+    "domain": "general",
+    "properties": {
+      "has_components": 0.97,
+      "has_behavior": 0.95
+    },
+    "parents": [
+      "entity"
+    ],
+    "children": [
+      "language"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8849034,
+    "from_seed": true
+  },
+  "process": {
+    "domain": "general",
+    "properties": {
+      "has_steps": 0.99,
+      "has_input": 0.9,
+      "has_output": 0.9
+    },
+    "parents": [
+      "entity"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8849041,
+    "from_seed": true
+  },
+  "tool": {
+    "domain": "general",
+    "properties": {
+      "serves_purpose": 0.99,
+      "extends_capability": 0.95
+    },
+    "parents": [
+      "entity"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8849049,
+    "from_seed": true
+  },
+  "language": {
+    "domain": "general",
+    "properties": {
+      "has_grammar": 0.97,
+      "communicates": 0.99
+    },
+    "parents": [
+      "system"
+    ],
+    "children": [
+      "natural_language",
+      "formal_language"
+    ],
+    "instances": [],
+    "created_at": 1776625160.8849056,
+    "from_seed": true
+  },
+  "natural_language": {
+    "domain": "general",
+    "properties": {
+      "spoken": 0.9,
+      "evolved_naturally": 0.97
+    },
+    "parents": [
+      "language"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8849063,
+    "from_seed": true
+  },
+  "formal_language": {
+    "domain": "general",
+    "properties": {
+      "precise": 0.99,
+      "unambiguous": 0.97
+    },
+    "parents": [
+      "language"
+    ],
+    "children": [],
+    "instances": [],
+    "created_at": 1776625160.8849068,
+    "from_seed": true
+  }
+}

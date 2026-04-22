@@ -1,0 +1,111 @@
+name: SENTIENT AI v2 — Nightly Pipeline
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: "Domain (general|coding|science|math)"
+        required: false
+        default: "general"
+
+permissions:
+  contents: write
+
+jobs:
+  fetch-and-queue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      trigger_training: ${{ steps.check.outputs.trigger }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with: { token: "${{ secrets.GITHUB_TOKEN }}" }
+
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: "pip" }
+
+      - run: pip install requests python-dotenv
+
+      - name: Run pipeline
+        env:
+          GROQ_API_KEY:    ${{ secrets.GROQ_API_KEY }}
+          NEWS_API_KEY:    ${{ secrets.NEWS_API_KEY }}
+          GITHUB_TOKEN:    ${{ secrets.GITHUB_TOKEN }}
+          TRAINING_THRESHOLD: 5000
+          QUEUE_DIR: ./data/pipeline_queue
+        run: |
+          DOMAIN="${{ github.event.inputs.domain || 'general' }}"
+          LIMIT="${{ github.event.inputs.limit || '150' }}"
+          echo "Running pipeline: domain=$DOMAIN, limit=$LIMIT, all 8 sources"
+          python pipeline/fetch_data.py --domain "$DOMAIN" --limit "$LIMIT"
+
+      - name: Check trigger
+        id: check
+        run: |
+          if [ -f "data/pipeline_queue/TRIGGER_TRAINING" ]; then
+            echo "trigger=true" >> $GITHUB_OUTPUT
+            echo "Training threshold reached!"
+          else
+            echo "trigger=false" >> $GITHUB_OUTPUT
+            COUNT=$(wc -l < data/pipeline_queue/training_queue.jsonl 2>/dev/null || echo 0)
+            echo "Queue: $COUNT/5000"
+          fi
+
+      - name: Commit queue
+        run: |
+          git config user.name  "SENTIENT AI Bot"
+          git config user.email "bot@sentient-ai.internal"
+          git add data/
+          git diff --staged --quiet || git commit -m "Pipeline: $(date +'%Y-%m-%d')" && git push
+
+  upload-to-kaggle:
+    runs-on: ubuntu-latest
+    needs: fetch-and-queue
+    if: needs.fetch-and-queue.outputs.trigger_training == 'true'
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install kaggle
+
+      - name: Configure Kaggle
+        run: |
+          mkdir -p ~/.kaggle
+          echo '{"username":"${{ secrets.KAGGLE_USERNAME }}","key":"${{ secrets.KAGGLE_KEY }}"}' > ~/.kaggle/kaggle.json
+          chmod 600 ~/.kaggle/kaggle.json
+
+      - name: Upload data
+        run: |
+          mkdir -p kaggle_upload
+          BATCH=$(cat data/pipeline_queue/TRIGGER_TRAINING)
+          cp "$BATCH" kaggle_upload/training_batch.jsonl
+          [ -f "data/sdft/positive_queue.jsonl" ] && cp data/sdft/positive_queue.jsonl kaggle_upload/replay_buffer.jsonl
+          cat > kaggle_upload/dataset-metadata.json << 'EOF'
+          {"title":"sentient-training-data","id":"${{ secrets.KAGGLE_USERNAME }}/sentient-training-data","licenses":[{"name":"CC0-1.0"}]}
+          EOF
+          kaggle datasets version -p kaggle_upload -m "Nightly $(date +'%Y-%m-%d')" || kaggle datasets create -p kaggle_upload
+          echo "Data uploaded to Kaggle."
+
+      - name: Clean trigger
+        run: |
+          git config user.name  "SENTIENT AI Bot"
+          git config user.email "bot@sentient-ai.internal"
+          rm -f data/pipeline_queue/TRIGGER_TRAINING
+          git add data/
+          git diff --staged --quiet || git commit -m "Pipeline: trigger cleared" && git push
+
+  health-check:
+    runs-on: ubuntu-latest
+    needs: fetch-and-queue
+    steps:
+      - name: Ping backend
+        env: { RAILWAY_URL: "${{ secrets.RAILWAY_URL }}" }
+        run: |
+          [ -z "$RAILWAY_URL" ] && exit 0
+          STATUS=$(curl -sf -o /dev/null -w "%{http_code}" "$RAILWAY_URL/health" --max-time 10 || echo "000")
+          [ "$STATUS" = "200" ] && echo "Health check: OK" || echo "Health check: FAILED (HTTP $STATUS)"

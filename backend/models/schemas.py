@@ -1,0 +1,92 @@
+"""SENTIENT AI v2 — Request & Response Models"""
+from __future__ import annotations
+from typing import Optional, List, Any
+from pydantic import BaseModel, Field, field_validator
+from enum import Enum
+
+class Domain(str, Enum):
+    GENERAL = "general"; WEBDEV = "webdev"; CODING = "coding"
+    SCIENCE = "science"; MATH   = "math";   WRITING = "writing"; DATA = "data"
+
+class ResponseStatus(str, Enum):
+    OK = "ok"; BLOCKED = "blocked"; ERROR = "error"; MAINTENANCE = "maintenance"
+
+class ChatRequest(BaseModel):
+    message:    str    = Field(..., min_length=2, max_length=4000)
+    user_id:    str    = Field(default="anonymous", max_length=128)
+    session_id: str    = Field(default="default",   max_length=128)
+    domain:     Domain = Field(default=Domain.GENERAL)
+    context:    Optional[str] = Field(default=None, max_length=2000)
+    stream:     bool   = False
+    # Agent mode — enables tool use (web search, file ops, code exec)
+    agent_mode: bool   = Field(default=False, description="Enable Jarvis agent with tools")
+    # Multimodal — base64 encoded image or URL
+    image_b64:  Optional[str] = Field(default=None, description="Base64 encoded image")
+    image_url:  Optional[str] = Field(default=None, description="URL of image to analyze")
+    file_url:   Optional[str] = Field(default=None, description="URL to fetch and include")
+
+    @field_validator("message")
+    @classmethod
+    def not_empty(cls, v):
+        if not v.strip(): raise ValueError("Message cannot be empty.")
+        return v.strip()
+
+class DocumentIngestRequest(BaseModel):
+    content:  str    = Field(..., min_length=50, max_length=100_000)
+    title:    str    = Field(default="Untitled", max_length=200)
+    source:   str    = Field(default="user_upload", max_length=200)
+    domain:   Domain = Field(default=Domain.GENERAL)
+    user_id:  str    = Field(default="anonymous", max_length=128)
+
+class FeedbackRequest(BaseModel):
+    response_id: str = Field(...)
+    rating:      int = Field(..., ge=1, le=5)
+    comment:     Optional[str] = Field(default=None, max_length=500)
+    user_id:     str = Field(default="anonymous", max_length=128)
+
+class Plan(BaseModel):
+    goal:            str
+    constraints:     List[str]
+    approach:        str
+    complexity:      str  = "medium"
+    needs_retrieval: bool = True
+    domain:          str  = "general"
+
+class VerificationResult(BaseModel):
+    passes:     bool
+    score:      int
+    violations: List[str]
+    domain:     str
+
+class MemoryChunk(BaseModel):
+    content: str
+    score:   float
+    source:  str  = "memory"
+    meta:    dict = {}
+
+class ChatResponse(BaseModel):
+    status:             ResponseStatus
+    response:           str
+    response_id:        str       = ""
+    verified:           bool      = False
+    verification_score: int       = 0
+    violations:         List[str] = []
+    revision_count:     int       = 0
+    latency_ms:         int       = 0
+    layer_timings:      dict      = {}
+    domain:             str       = "general"
+    blocked:            bool      = False
+    block_reason:       str       = ""
+    memory_hits:        int       = 0
+    provider_used:      str       = ""    # Which AI provider answered
+    agent_steps:        int       = 0     # How many tool calls agent made
+    multimodal:         bool      = False # Whether image/file was processed
+
+class HealthResponse(BaseModel):
+    status:         str
+    version:        str
+    environment:    str
+    active:         bool
+    memory_docs:    int
+    kb_facts:       int
+    uptime_seconds: int

@@ -1,0 +1,61 @@
+"""WISDOM — FastAPI Entry Point"""
+import time
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
+from backend.config import cfg, validate_config
+from backend.orchestrator import SentientPipelineV2
+from backend.routers.chat      import router as chat_router
+from backend.routers.health    import router as health_router
+from backend.routers.admin     import router as admin_router
+from backend.routers.documents import router as docs_router
+from monitoring.logger import get_logger, metrics
+
+logger = get_logger("sentient.main")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("WISDOM starting", extra={"version": cfg.app.version, "environment": cfg.app.environment})
+    for w in validate_config(): logger.warning(f"Config warning: {w}")
+    app.state.pipeline = SentientPipelineV2()
+    logger.info("Pipeline ready — True Textbook AI online.")
+    yield
+
+app = FastAPI(
+    title="SENTIENT AI v2",
+    version="2.0.0",
+    description="Rational agent — plans, reasons, learns, acts",
+    lifespan=lifespan,
+)
+
+app.add_middleware(CORSMiddleware, allow_origins=["*"],
+                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    start    = time.time()
+    response = await call_next(request)
+    latency  = int((time.time() - start) * 1000)
+    logger.info("HTTP", extra={"method": request.method, "path": request.url.path,
+                "status": response.status_code, "latency_ms": latency})
+    return response
+
+@app.exception_handler(Exception)
+async def global_handler(request: Request, exc: Exception):
+    logger.error("Unhandled exception", extra={"error": str(exc)})
+    metrics.increment("requests_failed")
+    return JSONResponse(status_code=500, content={"status": "error", "message": str(exc)})
+
+app.include_router(chat_router)
+app.include_router(health_router)
+app.include_router(admin_router,  prefix="/admin")
+app.include_router(docs_router)
+app.mount("/static", StaticFiles(directory="frontend"), name="static")
+
+@app.get("/", include_in_schema=False)
+async def root():
+    return {"name": "SENTIENT AI v2", "version": "2.0.0", "status": "online",
+            "what_is_new": "v2 has Knowledge Base, Reasoning Engine, and Real-time Learning",
+            "docs": "/docs"}

@@ -1,0 +1,24 @@
+{
+  "domain_patterns": {},
+  "complexity_model": {},
+  "quality_model": {
+    "Domain.GENERAL:sparse": 8.531966409651192,
+    "Domain.GENERAL:moderate": 7.764697340741887,
+    "Domain.GENERAL:rich": 7.764697340741887,
+    "Domain.WEBDEV:sparse": 7.615675270850001,
+    "Domain.WEBDEV:moderate": 7.111205,
+    "Domain.WEBDEV:rich": 7.111205,
+    "Domain.CODING:sparse": 7.10165,
+    "Domain.CODING:moderate": 6.815,
+    "Domain.CODING:rich": 6.815
+  },
+  "domain_precision": {
+    "Domain.GENERAL": 0.25000000000000006,
+    "Domain.WEBDEV": 0.4,
+    "Domain.CODING": 0.45
+  },
+  "total_predictions": 8,
+  "total_updates": 8,
+  "avg_domain_accuracy": 0.0,
+  "avg_quality_error": 3.3
+}

@@ -1,0 +1,31 @@
+{
+  "total_interactions": 8,
+  "successful_tasks": 8,
+  "failed_tasks": 0,
+  "facts_learned": 42,
+  "rules_created": 0,
+  "capabilities": {
+    "Domain.GENERAL": {
+      "strength": 0.31751072325,
+      "evidence_count": 5,
+      "recent_failures": 0,
+      "recent_successes": 5,
+      "last_updated": 1776833384.243998
+    },
+    "Domain.WEBDEV": {
+      "strength": 0.42525,
+      "evidence_count": 2,
+      "recent_failures": 0,
+      "recent_successes": 2,
+      "last_updated": 1776832858.6963625
+    },
+    "Domain.CODING": {
+      "strength": 0.525,
+      "evidence_count": 1,
+      "recent_failures": 0,
+      "recent_successes": 1,
+      "last_updated": 1776832734.5055618
+    }
+  },
+  "domain_failures": {}
+}

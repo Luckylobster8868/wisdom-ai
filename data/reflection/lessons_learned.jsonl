@@ -1,0 +1,15 @@
+{"ts": 1776832582.5301502, "domain": "Domain.GENERAL", "quality": 9.3, "lesson": "Single-pass generation achieved 9.3/10 in 'Domain.GENERAL'. Domain confidence can be raised."}
+{"ts": 1776832582.5301664, "domain": "Domain.GENERAL", "quality": 9.3, "lesson": "Overcautious about 'Domain.GENERAL' \u2014 actual quality was 9.3/10. Reduce uncertainty estimate for this domain type."}
+{"ts": 1776832611.177799, "domain": "Domain.GENERAL", "quality": 10.0, "lesson": "Single-pass generation achieved 10.0/10 in 'Domain.GENERAL'. Domain confidence can be raised."}
+{"ts": 1776832611.1778274, "domain": "Domain.GENERAL", "quality": 10.0, "lesson": "Overcautious about 'Domain.GENERAL' \u2014 actual quality was 10.0/10. Reduce uncertainty estimate for this domain type."}
+{"ts": 1776832637.2925045, "domain": "Domain.GENERAL", "quality": 9.7, "lesson": "Single-pass generation achieved 9.7/10 in 'Domain.GENERAL'. Domain confidence can be raised."}
+{"ts": 1776832650.9853883, "domain": "Domain.WEBDEV", "quality": 10.0, "lesson": "Single-pass generation achieved 10.0/10 in 'Domain.WEBDEV'. Domain confidence can be raised."}
+{"ts": 1776832650.9854078, "domain": "Domain.WEBDEV", "quality": 10.0, "lesson": "Overcautious about 'Domain.WEBDEV' \u2014 actual quality was 10.0/10. Reduce uncertainty estimate for this domain type."}
+{"ts": 1776832705.313595, "domain": "Domain.GENERAL", "quality": 9.7, "lesson": "Single-pass generation achieved 9.7/10 in 'Domain.GENERAL'. Domain confidence can be raised."}
+{"ts": 1776832705.313632, "domain": "Domain.GENERAL", "quality": 9.7, "lesson": "Overcautious about 'Domain.GENERAL' \u2014 actual quality was 9.7/10. Reduce uncertainty estimate for this domain type."}
+{"ts": 1776832734.5150518, "domain": "Domain.CODING", "quality": 10.0, "lesson": "Single-pass generation achieved 10.0/10 in 'Domain.CODING'. Domain confidence can be raised."}
+{"ts": 1776832734.5150733, "domain": "Domain.CODING", "quality": 10.0, "lesson": "High fact extraction (6 facts) in 'Domain.CODING'. This interaction significantly expanded knowledge base."}
+{"ts": 1776832858.7047577, "domain": "Domain.WEBDEV", "quality": 10.0, "lesson": "Single-pass generation achieved 10.0/10 in 'Domain.WEBDEV'. Domain confidence can be raised."}
+{"ts": 1776832858.7047772, "domain": "Domain.WEBDEV", "quality": 10.0, "lesson": "Overcautious about 'Domain.WEBDEV' \u2014 actual quality was 10.0/10. Reduce uncertainty estimate for this domain type."}
+{"ts": 1776833384.2545028, "domain": "Domain.GENERAL", "quality": 9.7, "lesson": "Single-pass generation achieved 9.7/10 in 'Domain.GENERAL'. Domain confidence can be raised."}
+{"ts": 1776833384.254526, "domain": "Domain.GENERAL", "quality": 9.7, "lesson": "Overcautious about 'Domain.GENERAL' \u2014 actual quality was 9.7/10. Reduce uncertainty estimate for this domain type."}

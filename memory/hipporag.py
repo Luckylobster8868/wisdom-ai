@@ -1,0 +1,153 @@
+"""SENTIENT AI v2 — HippoRAG Episodic Memory"""
+import os, hashlib, logging
+from datetime import datetime, timezone
+from pathlib import Path
+from collections import defaultdict
+from backend.config import cfg
+from monitoring.logger import get_logger, metrics
+
+logger = get_logger("sentient.memory")
+
+class KnowledgeGraph:
+    def __init__(self):
+        self.entity_to_docs: dict[str, set] = defaultdict(set)
+        self.entity_edges:   dict[str, set] = defaultdict(set)
+
+    def add_document(self, doc_id: str, text: str, metadata: dict = None):
+        entities = self._extract(text)
+        for e in entities: self.entity_to_docs[e].add(doc_id)
+        for i, e1 in enumerate(entities):
+            for e2 in entities[i+1:]:
+                self.entity_edges[e1].add(e2)
+                self.entity_edges[e2].add(e1)
+
+    def get_related_docs(self, query: str, hops: int = 1) -> set:
+        qe      = self._extract(query)
+        related = set()
+        visited = set()
+        for e in qe:
+            related.update(self.entity_to_docs.get(e, set()))
+            frontier = {e}
+            for _ in range(hops):
+                nf = set()
+                for fe in frontier:
+                    if fe not in visited:
+                        visited.add(fe)
+                        neighbors = self.entity_edges.get(fe, set())
+                        nf.update(neighbors)
+                        for n in neighbors: related.update(self.entity_to_docs.get(n, set()))
+                frontier = nf
+        return related
+
+    def _extract(self, text: str) -> list:
+        import re
+        words = text.split()
+        ents  = []
+        for w in words:
+            c = re.sub(r'[^a-zA-Z0-9]', '', w)
+            if c and len(c) > 3 and (c[0].isupper() or len(c) > 6):
+                ents.append(c.lower())
+        return list(set(ents))[:20]
+
+class HippoRAG:
+    def __init__(self):
+        self.graph    = KnowledgeGraph()
+        self._backend = "chromadb"
+        self._init()
+        logger.info("HippoRAG ready", extra={"backend": self._backend})
+
+    def _init(self):
+        if cfg.memory.use_supabase:
+            from supabase import create_client
+            self._supabase = None; return
+            self._backend  = "supabase"
+        else:
+            import chromadb
+            Path(cfg.memory.chromadb_path).mkdir(parents=True, exist_ok=True)
+            self._chroma    = chromadb.PersistentClient(path=cfg.memory.chromadb_path)
+            self.collection = self._chroma.get_or_create_collection(
+                name=cfg.memory.collection_name, metadata={"hnsw:space": "cosine"})
+            self._backend   = "chromadb"
+
+    def store(self, query: str, response: str, metadata: dict = None) -> str:
+        content = f"Q: {query}\nA: {response}"
+        doc_id  = hashlib.sha256(content.encode()).hexdigest()[:16]
+        meta    = metadata or {}
+        meta.update({"timestamp": datetime.now(timezone.utc).isoformat(), "query": query[:200], "type": "interaction"})
+        try:
+            if self._backend == "chromadb":
+                self.collection.upsert(documents=[content], ids=[doc_id], metadatas=[meta])
+            self.graph.add_document(doc_id, content, meta)
+            metrics.increment("memory_stores")
+        except Exception as e: logger.error(f"Store failed: {e}")
+        return doc_id
+
+    def retrieve(self, query: str, top_k: int = None) -> list:
+        top_k = top_k or cfg.memory.top_k
+        try:
+            if self._backend == "chromadb":
+                count = self.collection.count()
+                if count == 0: return []
+                res  = self.collection.query(query_texts=[query], n_results=min(top_k, count))
+                docs = res.get("documents", [[]])[0]
+                dsts = res.get("distances",  [[]])[0]
+                mets = res.get("metadatas",  [[]])[0]
+                results = []
+                seen = set()
+                ids  = res.get("ids", [[]])[0]
+                for doc, dist, meta, did in zip(docs, dsts, mets, ids):
+                    score = 1 - dist
+                    if score >= cfg.memory.threshold and did not in seen:
+                        seen.add(did); results.append({"content": doc, "score": round(score,3), "source": "vector", "meta": meta})
+                # Graph expansion
+                graph_ids = self.graph.get_related_docs(query, hops=1)
+                if graph_ids:
+                    try:
+                        gd = self.collection.get(ids=list(graph_ids - seen))
+                        for doc, did, meta in zip(gd.get("documents",[]), gd.get("ids",[]), gd.get("metadatas",[])):
+                            if did not in seen:
+                                seen.add(did); results.append({"content": doc, "score": 0.35, "source": "graph", "meta": meta or {}})
+                    except Exception: pass
+                results.sort(key=lambda x: x["score"], reverse=True)
+                metrics.increment("memory_retrievals")
+                return results[:top_k]
+        except Exception as e: logger.error(f"Retrieve failed: {e}")
+        return []
+
+    def format_context(self, memories: list) -> str:
+        if not memories: return ""
+        lines = ["Relevant past knowledge:"]; total = 0
+        for i, m in enumerate(memories, 1):
+            words = m.get("content","").split()
+            if total + len(words) > 400: break
+            total += len(words)
+            lines.append(f"{i}. (score:{m['score']:.2f}) {' '.join(words[:80])}")
+        return "\n\n".join(lines)
+
+    def ingest_document(self, text: str, source: str = "upload", title: str = "Untitled"):
+        chunks = self._chunk(text)
+        for i, chunk in enumerate(chunks):
+            doc_id = hashlib.sha256(f"{source}-{i}-{chunk[:50]}".encode()).hexdigest()[:16]
+            meta   = {"source": source, "title": title, "chunk": i, "type": "document",
+                      "timestamp": datetime.now(timezone.utc).isoformat()}
+            try:
+                if self._backend == "chromadb":
+                    self.collection.upsert(documents=[chunk], ids=[doc_id], metadatas=[meta])
+                self.graph.add_document(doc_id, chunk, meta)
+            except Exception as e: logger.warning(f"Chunk {i} failed: {e}")
+        logger.info(f"Ingested: {title} ({len(chunks)} chunks)")
+
+    def _chunk(self, text: str) -> list:
+        words = text.split(); size = cfg.memory.chunk_size; overlap = cfg.memory.chunk_overlap
+        chunks = []; i = 0
+        while i < len(words):
+            chunk = " ".join(words[i:i+size])
+            if len(chunk.split()) >= 20: chunks.append(chunk)
+            i += size - overlap
+        return chunks
+
+    def count(self) -> int:
+        try:
+            if self._backend == "chromadb": return self.collection.count()
+        except Exception: pass
+        return 0

@@ -1,0 +1,302 @@
+{
+  "total_goals": 9,
+  "achieved_goals": 0,
+  "goals": {
+    "system:improve_quality": {
+      "goal_id": "system:improve_quality",
+      "description": "Continuously improve response quality and accuracy",
+      "goal_type": "system",
+      "priority": 0.7,
+      "progress": 0.0,
+      "context": "Core system goal",
+      "status": "active",
+      "created_at": 1776625160.8991232,
+      "expires_at": 1808161160.8991065,
+      "updated_at": 1776625160.899124,
+      "sub_goals": [
+        {
+          "description": "Maintain verification rate above 80%",
+          "priority": 0.9,
+          "completed": false
+        },
+        {
+          "description": "Reduce uncertainty in known domains",
+          "priority": 0.8,
+          "completed": false
+        },
+        {
+          "description": "Grow knowledge base daily",
+          "priority": 0.7,
+          "completed": false
+        },
+        {
+          "description": "Improve prediction accuracy",
+          "priority": 0.6,
+          "completed": false
+        }
+      ]
+    },
+    "build:project:s-tlo9": {
+      "goal_id": "build:project:s-tlo9",
+      "description": "Help user build: project",
+      "goal_type": "session",
+      "priority": 0.8,
+      "progress": 0.0,
+      "context": "i am your developer mukesh firoda",
+      "status": "active",
+      "created_at": 1776832609.63329,
+      "expires_at": 1776847009.6332803,
+      "updated_at": 1776832609.6332903,
+      "sub_goals": [
+        {
+          "description": "Understand requirements clearly",
+          "priority": 1.0,
+          "completed": false
+        },
+        {
+          "description": "Design architecture and approach",
+          "priority": 0.9,
+          "completed": false
+        },
+        {
+          "description": "Guide implementation step by step",
+          "priority": 0.8,
+          "completed": false
+        },
+        {
+          "description": "Help debug and refine",
+          "priority": 0.7,
+          "completed": false
+        },
+        {
+          "description": "Review and improve final result",
+          "priority": 0.6,
+          "completed": false
+        }
+      ]
+    },
+    "learn:the_capital_of_rajast:d5e34f": {
+      "goal_id": "learn:the_capital_of_rajast:d5e34f",
+      "description": "Help user learn the_capital_of_rajast",
+      "goal_type": "user",
+      "priority": 0.85,
+      "progress": 0.0,
+      "context": "what is the capital of rajasthan",
+      "status": "active",
+      "created_at": 1776832649.559222,
+      "expires_at": 1779424649.5592113,
+      "updated_at": 1776832649.5592222,
+      "sub_goals": [
+        {
+          "description": "Assess current knowledge level",
+          "priority": 1.0,
+          "completed": false
+        },
+        {
+          "description": "Explain the_capital_of_rajast core concepts clearly",
+          "priority": 0.9,
+          "completed": false
+        },
+        {
+          "description": "Provide concrete examples",
+          "priority": 0.8,
+          "completed": false
+        },
+        {
+          "description": "Check understanding with questions",
+          "priority": 0.7,
+          "completed": false
+        },
+        {
+          "description": "Build on understanding progressively",
+          "priority": 0.6,
+          "completed": false
+        }
+      ]
+    },
+    "gap:Domain.GENERAL:d057e1": {
+      "goal_id": "gap:Domain.GENERAL:d057e1",
+      "description": "Improve knowledge depth in Domain.GENERAL",
+      "goal_type": "system",
+      "priority": 0.6,
+      "progress": 0.0,
+      "context": "Self-model identified Domain.GENERAL as weak area",
+      "status": "active",
+      "created_at": 1776832649.559266,
+      "expires_at": 1779424649.559262,
+      "updated_at": 1776832649.5592663,
+      "sub_goals": [
+        {
+          "description": "Gather more Domain.GENERAL facts from interactions",
+          "priority": 0.9,
+          "completed": false
+        },
+        {
+          "description": "Verify existing Domain.GENERAL facts via belief revision",
+          "priority": 0.8,
+          "completed": false
+        },
+        {
+          "description": "Build ontology coverage for Domain.GENERAL",
+          "priority": 0.7,
+          "completed": false
+        }
+      ]
+    },
+    "gap:Domain.GENERAL:748a20": {
+      "goal_id": "gap:Domain.GENERAL:748a20",
+      "description": "Improve knowledge depth in Domain.GENERAL",
+      "goal_type": "system",
+      "priority": 0.6,
+      "progress": 0.0,
+      "context": "Self-model identified Domain.GENERAL as weak area",
+      "status": "active",
+      "created_at": 1776832703.9506614,
+      "expires_at": 1779424703.9506536,
+      "updated_at": 1776832703.9506617,
+      "sub_goals": [
+        {
+          "description": "Gather more Domain.GENERAL facts from interactions",
+          "priority": 0.9,
+          "completed": false
+        },
+        {
+          "description": "Verify existing Domain.GENERAL facts via belief revision",
+          "priority": 0.8,
+          "completed": false
+        },
+        {
+          "description": "Build ontology coverage for Domain.GENERAL",
+          "priority": 0.7,
+          "completed": false
+        }
+      ]
+    },
+    "build:code in python of reversing a :s-tlo9": {
+      "goal_id": "build:code in python of reversing a :s-tlo9",
+      "description": "Help user build: code in python of reversing a ",
+      "goal_type": "session",
+      "priority": 0.8,
+      "progress": 0.0,
+      "context": "yup can you make a code in python of reversing a string name",
+      "status": "active",
+      "created_at": 1776832732.9488325,
+      "expires_at": 1776847132.9488275,
+      "updated_at": 1776832732.9488328,
+      "sub_goals": [
+        {
+          "description": "Understand requirements clearly",
+          "priority": 1.0,
+          "completed": false
+        },
+        {
+          "description": "Design architecture and approach",
+          "priority": 0.9,
+          "completed": false
+        },
+        {
+          "description": "Guide implementation step by step",
+          "priority": 0.8,
+          "completed": false
+        },
+        {
+          "description": "Help debug and refine",
+          "priority": 0.7,
+          "completed": false
+        },
+        {
+          "description": "Review and improve final result",
+          "priority": 0.6,
+          "completed": false
+        }
+      ]
+    },
+    "gap:Domain.GENERAL:bf3cf5": {
+      "goal_id": "gap:Domain.GENERAL:bf3cf5",
+      "description": "Improve knowledge depth in Domain.GENERAL",
+      "goal_type": "system",
+      "priority": 0.6,
+      "progress": 0.0,
+      "context": "Self-model identified Domain.GENERAL as weak area",
+      "status": "active",
+      "created_at": 1776832732.9488575,
+      "expires_at": 1779424732.948855,
+      "updated_at": 1776832732.9488575,
+      "sub_goals": [
+        {
+          "description": "Gather more Domain.GENERAL facts from interactions",
+          "priority": 0.9,
+          "completed": false
+        },
+        {
+          "description": "Verify existing Domain.GENERAL facts via belief revision",
+          "priority": 0.8,
+          "completed": false
+        },
+        {
+          "description": "Build ontology coverage for Domain.GENERAL",
+          "priority": 0.7,
+          "completed": false
+        }
+      ]
+    },
+    "gap:Domain.GENERAL:a0ebbe": {
+      "goal_id": "gap:Domain.GENERAL:a0ebbe",
+      "description": "Improve knowledge depth in Domain.GENERAL",
+      "goal_type": "system",
+      "priority": 0.6,
+      "progress": 0.0,
+      "context": "Self-model identified Domain.GENERAL as weak area",
+      "status": "active",
+      "created_at": 1776832857.3922472,
+      "expires_at": 1779424857.3922427,
+      "updated_at": 1776832857.3922474,
+      "sub_goals": [
+        {
+          "description": "Gather more Domain.GENERAL facts from interactions",
+          "priority": 0.9,
+          "completed": false
+        },
+        {
+          "description": "Verify existing Domain.GENERAL facts via belief revision",
+          "priority": 0.8,
+          "completed": false
+        },
+        {
+          "description": "Build ontology coverage for Domain.GENERAL",
+          "priority": 0.7,
+          "completed": false
+        }
+      ]
+    },
+    "gap:Domain.GENERAL:bbc1f8": {
+      "goal_id": "gap:Domain.GENERAL:bbc1f8",
+      "description": "Improve knowledge depth in Domain.GENERAL",
+      "goal_type": "system",
+      "priority": 0.6,
+      "progress": 0.0,
+      "context": "Self-model identified Domain.GENERAL as weak area",
+      "status": "active",
+      "created_at": 1776833382.5357165,
+      "expires_at": 1779425382.5357113,
+      "updated_at": 1776833382.5357168,
+      "sub_goals": [
+        {
+          "description": "Gather more Domain.GENERAL facts from interactions",
+          "priority": 0.9,
+          "completed": false
+        },
+        {
+          "description": "Verify existing Domain.GENERAL facts via belief revision",
+          "priority": 0.8,
+          "completed": false
+        },
+        {
+          "description": "Build ontology coverage for Domain.GENERAL",
+          "priority": 0.7,
+          "completed": false
+        }
+      ]
+    }
+  }
+}

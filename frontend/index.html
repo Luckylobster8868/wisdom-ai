@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>WISDOM</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Inter:wght@300;400;500;600;700&display=swap');
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#06070a;--surface:#0c0d12;--surface2:#11121a;--surface3:#161720;
+  --plat:#d4d8e2;--plat-dim:#8a8f9e;--plat-dark:#2a2d38;
+  --silver:#b8bcc8;--steel:#6b7280;
+  --border:#1e2028;--border2:#2a2d38;
+  --green:#34d399;--red:#f87171;--amber:#fbbf24;--blue:#60a5fa;
+  --text:#e8eaef;--muted:#6b7280;--muted2:#374151;
+  --grad-plat:linear-gradient(135deg,#b8bcc8 0%,#e2e5ec 45%,#9ca3af 100%);
+}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:'Inter',sans-serif;font-size:14px;-webkit-font-smoothing:antialiased}
+.app{height:100vh;display:flex;flex-direction:column;max-width:920px;margin:0 auto;border-left:1px solid var(--border);border-right:1px solid var(--border)}
+
+/* HEADER */
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 22px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;position:relative}
+header::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent 0%,var(--plat-dim) 30%,var(--plat) 50%,var(--plat-dim) 70%,transparent 100%)}
+.logo{display:flex;align-items:center;gap:12px}
+.logo-icon{width:36px;height:36px;background:var(--surface2);border:1px solid var(--plat-dark);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px;position:relative;overflow:hidden}
+.logo-icon::after{content:'';position:absolute;inset:0;background:linear-gradient(135deg,rgba(212,216,226,.06) 0%,transparent 60%)}
+.logo-text{font-size:15px;font-weight:700;letter-spacing:.5px;background:var(--grad-plat);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+.logo-sub{font-size:8.5px;color:var(--steel);font-family:'Space Mono',monospace;letter-spacing:1.8px;margin-top:1px}
+.header-right{display:flex;align-items:center;gap:14px}
+.status{display:flex;align-items:center;gap:5px;font-family:'Space Mono',monospace;font-size:9.5px;color:var(--muted)}
+.status-dot{width:6px;height:6px;border-radius:50%;background:var(--green);animation:pulse 2.5s infinite}
+@keyframes pulse{0%,100%{opacity:1;box-shadow:0 0 0 0 rgba(52,211,153,.4)}50%{opacity:.5;box-shadow:0 0 0 4px rgba(52,211,153,0)}}
+
+/* STATS BAR */
+.stats-bar{display:flex;align-items:center;background:var(--surface2);border-bottom:1px solid var(--border);flex-shrink:0;overflow-x:auto}
+.stat{display:flex;align-items:center;gap:6px;padding:7px 18px;font-family:'Space Mono',monospace;font-size:9.5px;color:var(--muted);white-space:nowrap;border-right:1px solid var(--border)}
+.stat:last-child{border-right:none}
+.stat-label{color:var(--steel)}
+.stat-val{color:var(--plat);font-weight:700;font-size:10.5px}
+
+/* DOMAIN BAR */
+.domain-bar{display:flex;align-items:center;gap:6px;padding:8px 22px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0;overflow-x:auto}
+.domain-label{font-family:'Space Mono',monospace;font-size:8.5px;color:var(--steel);letter-spacing:2px;white-space:nowrap;margin-right:6px}
+.domain-btn{background:transparent;border:1px solid var(--border2);color:var(--steel);padding:4px 12px;border-radius:3px;font-family:'Space Mono',monospace;font-size:8.5px;letter-spacing:.5px;cursor:pointer;transition:all .15s;white-space:nowrap}
+.domain-btn:hover{border-color:var(--plat-dim);color:var(--plat)}
+.domain-btn.active{background:transparent;border-color:var(--plat);color:var(--plat);font-weight:700;box-shadow:0 0 8px rgba(212,216,226,.10)}
+
+/* MESSAGES */
+.messages{flex:1;overflow-y:auto;padding:24px 22px;display:flex;flex-direction:column;gap:22px;scroll-behavior:smooth}
+.messages::-webkit-scrollbar{width:3px}
+.messages::-webkit-scrollbar-thumb{background:var(--border2);border-radius:4px}
+
+/* WELCOME */
+.welcome{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:50px 20px;text-align:center;flex:1}
+.welcome-icon{width:68px;height:68px;background:var(--surface2);border:1px solid var(--plat-dark);border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:28px;position:relative;overflow:hidden}
+.welcome-icon::before{content:'';position:absolute;inset:0;background:radial-gradient(circle at 30% 30%,rgba(212,216,226,.08) 0%,transparent 70%)}
+.welcome h1{font-size:26px;font-weight:700;letter-spacing:.5px;background:var(--grad-plat);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+.welcome-tagline{color:var(--steel);font-size:12px;max-width:440px;line-height:1.7}
+.welcome-features{display:flex;gap:7px;flex-wrap:wrap;justify-content:center;margin-top:4px}
+.feat{background:var(--surface2);border:1px solid var(--border2);padding:4px 11px;border-radius:3px;font-size:9.5px;color:var(--muted);font-family:'Space Mono',monospace;letter-spacing:.5px}
+.whats-new{background:var(--surface2);border:1px solid var(--border2);border-radius:8px;padding:12px 18px;max-width:480px;font-size:11px;color:var(--steel);line-height:1.7;text-align:left}
+.whats-new strong{color:var(--plat)}
+
+/* MESSAGE ROWS */
+.msg-row{display:flex;gap:10px;max-width:100%}
+.msg-row.user{flex-direction:row-reverse}
+.avatar{width:30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:13px;flex-shrink:0;align-self:flex-end}
+.avatar.ai{background:var(--surface2);border:1px solid var(--plat-dark)}
+.avatar.user{background:var(--surface2);border:1px solid var(--border2)}
+.msg-content{max-width:calc(100% - 42px);display:flex;flex-direction:column;gap:6px}
+.bubble{padding:13px 16px;border-radius:10px;font-size:13px;line-height:1.8;word-break:break-word}
+.bubble.ai{background:var(--surface);border:1px solid var(--border);border-bottom-left-radius:2px}
+.bubble.user{background:var(--surface2);border:1px solid var(--border2);color:var(--text);border-bottom-right-radius:2px;align-self:flex-end}
+.bubble pre{background:#040507;border:1px solid var(--plat-dark);border-radius:6px;padding:12px;margin:10px 0;overflow-x:auto;font-family:'Space Mono',monospace;font-size:11px;line-height:1.6;position:relative}
+.bubble pre::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,var(--plat-dark) 0%,var(--plat-dim) 50%,var(--plat-dark) 100%)}
+.bubble code{background:var(--surface2);border:1px solid var(--border2);padding:1px 5px;border-radius:3px;font-family:'Space Mono',monospace;font-size:11px;color:var(--plat-dim)}
+.bubble pre code{background:none;border:none;padding:0;color:var(--text)}
+.bubble h3{margin:10px 0 5px;color:var(--plat);font-size:13px;font-weight:600}
+.bubble h4{margin:8px 0 3px;color:var(--silver);font-size:12px;font-weight:600}
+.bubble li{margin-left:16px;margin-bottom:3px}
+.bubble strong{color:var(--plat-dim)}
+
+/* META */
+.msg-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.badge{font-family:'Space Mono',monospace;font-size:9px;padding:2px 7px;border-radius:3px;letter-spacing:.3px}
+.badge.verified{background:transparent;color:var(--plat);border:1px solid var(--plat-dark)}
+.badge.unverified{background:transparent;color:var(--amber);border:1px solid #3d2f00}
+.badge.blocked{background:transparent;color:var(--red);border:1px solid #3d0f0f}
+.badge.provider{background:transparent;color:var(--steel);border:1px solid var(--border2)}
+.learn-badge{display:inline-flex;align-items:center;gap:4px;background:transparent;border:1px solid var(--border2);padding:2px 7px;border-radius:3px;font-family:'Space Mono',monospace;font-size:9px;color:var(--steel)}
+.meta-text{font-family:'Space Mono',monospace;font-size:9px;color:var(--muted2)}
+.feedback-row{display:flex;gap:4px;margin-left:2px}
+.fb-btn{background:transparent;border:1px solid var(--border2);color:var(--muted);width:24px;height:24px;border-radius:4px;cursor:pointer;font-size:11px;transition:all .15s;display:flex;align-items:center;justify-content:center}
+.fb-btn:hover{border-color:var(--plat-dim);color:var(--text)}
+.fb-btn.up{border-color:var(--plat-dim);color:var(--plat)}
+.fb-btn.dn{border-color:#5a2020;color:var(--red)}
+
+/* TYPING */
+.typing{display:flex;gap:5px;padding:13px 16px;background:var(--surface);border:1px solid var(--border);border-radius:10px;border-bottom-left-radius:2px;width:fit-content}
+.typing span{width:5px;height:5px;background:var(--plat-dim);border-radius:50%;animation:bounce 1.3s ease-in-out infinite}
+.typing span:nth-child(2){animation-delay:.15s}
+.typing span:nth-child(3){animation-delay:.30s}
+@keyframes bounce{0%,60%,100%{transform:translateY(0)}30%{transform:translateY(-5px)}}
+
+/* INPUT */
+.input-area{padding:14px 22px;background:var(--surface);border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;flex-shrink:0;position:relative}
+.input-area::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,var(--plat-dark),transparent)}
+.input-row{display:flex;gap:8px;align-items:flex-end}
+.input-opts{display:flex;gap:6px;align-items:center}
+textarea{flex:1;background:var(--bg);border:1px solid var(--border2);color:var(--text);font-family:'Inter',sans-serif;font-size:13px;line-height:1.6;padding:10px 14px;border-radius:8px;resize:none;outline:none;min-height:44px;max-height:140px;transition:border-color .2s}
+textarea:focus{border-color:var(--plat-dim)}
+textarea::placeholder{color:var(--muted2)}
+.send-btn{background:var(--surface2);border:1px solid var(--plat-dim);color:var(--plat);font-family:'Space Mono',monospace;font-size:10px;font-weight:700;padding:0 18px;height:44px;border-radius:8px;cursor:pointer;transition:all .15s;flex-shrink:0;letter-spacing:.5px;position:relative;overflow:hidden}
+.send-btn::before{content:'';position:absolute;inset:0;background:linear-gradient(135deg,rgba(212,216,226,.05) 0%,transparent 60%)}
+.send-btn:hover{background:var(--plat-dark);border-color:var(--plat);box-shadow:0 0 14px rgba(212,216,226,.10)}
+.send-btn:disabled{opacity:.3;cursor:not-allowed}
+.opt-toggle{display:flex;align-items:center;gap:5px;background:transparent;border:1px solid var(--border2);color:var(--muted);padding:4px 10px;border-radius:4px;font-family:'Space Mono',monospace;font-size:8.5px;cursor:pointer;transition:all .15s;letter-spacing:.5px;white-space:nowrap}
+.opt-toggle:hover{border-color:var(--plat-dim);color:var(--plat-dim)}
+.opt-toggle.active{border-color:var(--plat);color:var(--plat)}
+.opt-dot{width:5px;height:5px;border-radius:50%;background:currentColor}
+
+/* TOAST */
+.toast{position:fixed;bottom:72px;left:50%;transform:translateX(-50%) translateY(16px);background:var(--surface2);border:1px solid var(--plat-dark);padding:8px 16px;border-radius:6px;font-family:'Space Mono',monospace;font-size:9.5px;color:var(--plat);opacity:0;transition:all .25s;pointer-events:none;z-index:100;white-space:nowrap}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+
+@media(max-width:600px){.app{max-width:100%;border:none}header,.domain-bar,.messages,.input-area{padding-left:14px;padding-right:14px}.logo-sub{display:none}.stat{padding:6px 12px}}
+::-webkit-scrollbar{width:3px;height:3px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border2);border-radius:4px}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="logo">
+      <div class="logo-icon">◈</div>
+      <div>
+        <div class="logo-text">WISDOM</div>
+        <div class="logo-sub">KNOWLEDGE · REASONING · LEARNING</div>
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="status">
+        <div class="status-dot" id="statusDot"></div>
+        <span id="statusText">CONNECTING</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="stats-bar">
+    <div class="stat"><span class="stat-label">KB</span><span class="stat-val" id="kbFacts">—</span></div>
+    <div class="stat"><span class="stat-label">MEM</span><span class="stat-val" id="memDocs">—</span></div>
+    <div class="stat"><span class="stat-label">REQ</span><span class="stat-val" id="reqTotal">—</span></div>
+    <div class="stat"><span class="stat-label">VERIFIED</span><span class="stat-val" id="verPct">—</span></div>
+    <div class="stat"><span class="stat-label">LEARNED</span><span class="stat-val" id="factsLearned">—</span></div>
+    <div class="stat"><span class="stat-label">RULES</span><span class="stat-val" id="rulesCount">—</span></div>
+  </div>
+
+  <div class="domain-bar">
+    <span class="domain-label">DOMAIN</span>
+    <button class="domain-btn active" onclick="setDomain('general',this)">GENERAL</button>
+    <button class="domain-btn" onclick="setDomain('coding',this)">CODING</button>
+    <button class="domain-btn" onclick="setDomain('webdev',this)">WEB</button>
+    <button class="domain-btn" onclick="setDomain('science',this)">SCIENCE</button>
+    <button class="domain-btn" onclick="setDomain('math',this)">MATH</button>
+    <button class="domain-btn" onclick="setDomain('data',this)">DATA</button>
+    <button class="domain-btn" onclick="setDomain('writing',this)">WRITING</button>
+  </div>
+
+  <div class="messages" id="messages">
+    <div class="welcome" id="welcome">
+      <div class="welcome-icon">◈</div>
+      <h1>WISDOM</h1>
+      <p class="welcome-tagline">Textbook Rational Agent — Knowledge Base, Inference Engine,<br>Analogical Reasoning, Real-time Learning.</p>
+      <div class="welcome-features">
+        <span class="feat">KB FACTS</span>
+        <span class="feat">REASONING</span>
+        <span class="feat">LEARNING</span>
+        <span class="feat">BELIEFS</span>
+        <span class="feat">ANALOGY</span>
+        <span class="feat">HYPOTHESIS</span>
+        <span class="feat">AGENTS</span>
+        <span class="feat">VERIFIED</span>
+      </div>
+      <div class="whats-new">
+        <strong>What makes this different:</strong><br/>
+        Your model thinks first — KB lookup, reasoning chains, analogies.<br/>
+        Multiple AIs generate language in parallel. Best response wins.<br/>
+        Every interaction trains your model. APIs become optional over time.
+      </div>
+    </div>
+  </div>
+
+  <div class="input-area">
+    <div class="input-row">
+      <textarea id="inputBox" placeholder="Ask anything..." rows="1"
+        onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
+      <button class="send-btn" id="sendBtn" onclick="sendMessage()">SEND ↑</button>
+    </div>
+    <div class="input-opts">
+      <button class="opt-toggle" id="agentToggle" onclick="toggleAgent()">
+        <span class="opt-dot"></span>AGENT
+      </button>
+      <button class="opt-toggle" id="imageToggle" onclick="triggerImage()">
+        <span class="opt-dot"></span>IMAGE
+      </button>
+      <input type="file" id="imageInput" accept="image/*" style="display:none" onchange="handleImage(this)"/>
+      <span id="imgLabel" style="font-family:'Space Mono',monospace;font-size:8.5px;color:var(--steel);display:none"></span>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const API_URL = window.location.hostname === "localhost"
+  ? "http://localhost:8000"
+  : "http://127.0.0.1:8000"; // ← REPLACE WITH YOUR RAILWAY URL
+
+let domain    = "general";
+let isLoading = false;
+let agentMode = false;
+let imageB64  = null;
+let sessionId = "s-" + Math.random().toString(36).slice(2,10);
+
+async function checkHealth() {
+  const dot = document.getElementById("statusDot");
+  const txt = document.getElementById("statusText");
+  try {
+    const r = await fetch(`${API_URL}/health`, {signal:AbortSignal.timeout(5000)});
+    const d = await r.json();
+    if (d.status === "online") {
+      dot.style.background = "var(--green)"; txt.textContent = "ONLINE";
+      document.getElementById("kbFacts").textContent = (d.kb_facts||0).toLocaleString();
+      document.getElementById("memDocs").textContent = (d.memory_docs||0).toLocaleString();
+      const rules = d.reasoning_rules;
+      if (rules) {
+        const n = (rules.hardcoded||0) + (rules.learned?.active_rules||0);
+        document.getElementById("rulesCount").textContent = n.toString();
+      }
+    } else { dot.style.background="var(--amber)"; txt.textContent="MAINTENANCE"; }
+  } catch { dot.style.background="var(--red)"; txt.textContent="OFFLINE"; }
+}
+
+async function updateMetrics() {
+  try {
+    const r = await fetch(`${API_URL}/metrics`);
+    const d = await r.json(); const m = d.metrics||{};
+    document.getElementById("reqTotal").textContent    = (m.requests_total||0).toLocaleString();
+    const vp=m.verifications_pass||0, vf=m.verifications_fail||0;
+    document.getElementById("verPct").textContent      = vp+"/"+(vp+vf);
+    document.getElementById("factsLearned").textContent= (m.facts_learned_total||0).toLocaleString();
+  } catch {}
+}
+
+checkHealth(); updateMetrics();
+setInterval(checkHealth,30000); setInterval(updateMetrics,15000);
+
+function setDomain(d,btn) {
+  domain=d;
+  document.querySelectorAll(".domain-btn").forEach(b=>b.classList.remove("active"));
+  btn.classList.add("active");
+}
+
+function toggleAgent() {
+  agentMode=!agentMode;
+  document.getElementById("agentToggle").classList.toggle("active",agentMode);
+  showToast(agentMode?"Agent ON — Jarvis tools active":"Agent OFF");
+}
+
+function triggerImage() { document.getElementById("imageInput").click(); }
+
+function handleImage(input) {
+  const file=input.files[0]; if(!file) return;
+  if(file.size>4*1024*1024){showToast("Max 4MB"); return;}
+  const r=new FileReader();
+  r.onload=e=>{
+    imageB64=e.target.result;
+    const lbl=document.getElementById("imgLabel");
+    lbl.textContent="⬡ "+file.name.slice(0,20); lbl.style.display="inline";
+    document.getElementById("imageToggle").classList.add("active");
+    showToast("Image loaded");
+  };
+  r.readAsDataURL(file);
+}
+
+function autoResize(el){el.style.height="auto";el.style.height=Math.min(el.scrollHeight,140)+"px"}
+function handleKey(e){if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendMessage();}}
+
+function renderMd(text) {
+  const esc=t=>t.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  return text
+    .replace(/```(\w*)\n?([\s\S]*?)```/g,(_,l,c)=>`<pre><code>${esc(c.trim())}</code></pre>`)
+    .replace(/`([^`\n]+)`/g,(_,c)=>`<code>${esc(c)}</code>`)
+    .replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>")
+    .replace(/\*(.+?)\*/g,"<em>$1</em>")
+    .replace(/^### (.+)$/gm,"<h4>$1</h4>")
+    .replace(/^## (.+)$/gm,"<h3>$1</h3>")
+    .replace(/^[•\-\*] (.+)$/gm,"<li>$1</li>")
+    .replace(/\n/g,"<br>");
+}
+function escH(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}
+function removeWelcome(){const w=document.getElementById("welcome");if(w)w.remove()}
+
+function addUserMsg(text) {
+  removeWelcome();
+  const msgs=document.getElementById("messages");
+  const row=document.createElement("div"); row.className="msg-row user";
+  const av=document.createElement("div"); av.className="avatar user"; av.textContent="◆";
+  const mc=document.createElement("div"); mc.className="msg-content";
+  const bub=document.createElement("div"); bub.className="bubble user"; bub.textContent=text;
+  mc.appendChild(bub); row.appendChild(av); row.appendChild(mc); msgs.appendChild(row); scrollBot();
+}
+
+function addAIMsg(data) {
+  const msgs=document.getElementById("messages");
+  const row=document.createElement("div"); row.className="msg-row";
+  const av=document.createElement("div"); av.className="avatar ai"; av.textContent="◈";
+  const mc=document.createElement("div"); mc.className="msg-content";
+  const bub=document.createElement("div"); bub.className="bubble ai";
+  bub.innerHTML=renderMd(data.response||"");
+  mc.appendChild(bub);
+  const meta=document.createElement("div"); meta.className="msg-meta";
+  if(data.blocked){
+    meta.innerHTML=`<span class="badge blocked">⊘ BLOCKED</span><span class="meta-text">${escH(data.block_reason||"")}</span>`;
+  } else {
+    const sc=data.verification_score||0;
+    const vb=data.verified?`<span class="badge verified">◈ ${sc}/10</span>`:`<span class="badge unverified">◇ ${sc}/10</span>`;
+    const pv=data.provider_used?`<span class="badge provider">${data.provider_used.toUpperCase()}</span>`:"";
+    const ag=data.agent_steps?`<span class="meta-text">${data.agent_steps} steps</span>`:"";
+    const mm=data.multimodal?`<span class="meta-text">⬡ visual</span>`:"";
+    const lt=data.layer_timings||{};
+    const lms=lt.learning||lt.realtime_learning||0;
+    const lb=lms>0?`<span class="learn-badge">⚡ ${lms}ms</span>`:"";
+    meta.innerHTML=`${vb} ${pv}<span class="meta-text">${data.revision_count||1} pass</span><span class="meta-text">${data.latency_ms||0}ms</span><span class="meta-text">${data.memory_hits||0} mem</span>${ag}${mm}${lb}`;
+    const fr=document.createElement("div"); fr.className="feedback-row";
+    const rid=data.response_id||"";
+    const up=document.createElement("button"); up.className="fb-btn"; up.title="Good"; up.textContent="↑";
+    const dn=document.createElement("button"); dn.className="fb-btn"; dn.title="Bad";  dn.textContent="↓";
+    up.onclick=()=>sendFeedback(rid,5,up,dn);
+    dn.onclick=()=>sendFeedback(rid,1,up,dn);
+    fr.appendChild(up); fr.appendChild(dn); meta.appendChild(fr);
+  }
+  mc.appendChild(meta); row.appendChild(av); row.appendChild(mc); msgs.appendChild(row);
+  scrollBot(); updateMetrics();
+}
+
+function showTyping(){
+  removeTyping();
+  const msgs=document.getElementById("messages");
+  const row=document.createElement("div"); row.id="typingRow"; row.className="msg-row";
+  const av=document.createElement("div"); av.className="avatar ai"; av.textContent="◈";
+  const t=document.createElement("div"); t.className="typing";
+  t.innerHTML="<span></span><span></span><span></span>";
+  row.appendChild(av); row.appendChild(t); msgs.appendChild(row); scrollBot();
+}
+function removeTyping(){const e=document.getElementById("typingRow");if(e)e.remove()}
+
+async function sendMessage() {
+  const box=document.getElementById("inputBox");
+  const btn=document.getElementById("sendBtn");
+  const txt=box.value.trim();
+  if(!txt||isLoading) return;
+  isLoading=true; btn.disabled=true; box.value=""; box.style.height="auto";
+  addUserMsg(txt); showTyping();
+  const body={message:txt,domain,user_id:"web-user",session_id:sessionId,agent_mode:agentMode};
+  if(imageB64) body.image_b64=imageB64;
+  try {
+    const res=await fetch(`${API_URL}/chat`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    removeTyping();
+    if(res.status===429){
+      addAIMsg({response:"Rate limit — please wait.",blocked:true,block_reason:"Rate limit",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
+    } else { addAIMsg(await res.json()); }
+  } catch(e) {
+    removeTyping();
+    addAIMsg({response:`Connection error: ${e.message}`,blocked:true,block_reason:"Network error",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
+  }
+  if(imageB64){
+    imageB64=null;
+    document.getElementById("imgLabel").style.display="none";
+    document.getElementById("imageToggle").classList.remove("active");
+    document.getElementById("imageInput").value="";
+  }
+  isLoading=false; btn.disabled=false; box.focus();
+}
+
+async function sendFeedback(rid,rating,up,dn) {
+  if(!rid) return;
+  if(rating>=4){up.classList.add("up");dn.classList.remove("dn")}
+  else{dn.classList.add("dn");up.classList.remove("up")}
+  up.disabled=dn.disabled=true;
+  try {
+    await fetch(`${API_URL}/feedback`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({response_id:rid,rating,user_id:"web-user"})});
+    showToast(rating>=4?"Trains the model ↑":"Noted — will improve ↓");
+  } catch { showToast("Feedback not saved"); }
+}
+
+function scrollBot(){const m=document.getElementById("messages");m.scrollTop=m.scrollHeight}
+function showToast(msg){const t=document.getElementById("toast");t.textContent=msg;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),3000)}
+</script>
+</body>
+</html>
