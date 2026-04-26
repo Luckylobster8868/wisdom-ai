@@ -64,10 +64,155 @@ from typing import Optional, Dict, Any
 
 import requests
 
-from backend.config import cfg, Limits
+from backend.config import cfg
 from monitoring.logger import get_logger, metrics
 
 logger = get_logger("sentient.router")
+
+# ══════════════════════════════════════════════════════════════════════════════
+# OWN MODEL PROVIDER — loads Luckylobster/wisdom_ai from HuggingFace
+# ══════════════════════════════════════════════════════════════════════════════
+
+class OwnModelProvider:
+    """
+    Loads and runs WISDOM's own trained HuggingFace model locally.
+    Used as the first-priority provider when quality threshold is met.
+
+    The model loads lazily on first use — no startup delay.
+    Falls back gracefully if GPU/model unavailable.
+    """
+
+    def __init__(self) -> None:
+        self._model     = None
+        self._tokenizer = None
+        self._device    = None
+        self._ready     = False
+        self._failed    = False   # Don't retry after fatal load error
+        self._load_attempted = False
+
+    def _load(self) -> bool:
+        """Lazy-load the model. Returns True if successful."""
+        if self._load_attempted:
+            return self._ready
+        self._load_attempted = True
+
+        repo  = cfg.providers.own_model_repo   # "Luckylobster/wisdom_ai"
+        token = cfg.providers.own_model_token   # HF_TOKEN
+
+        if not repo or not token:
+            logger.info("Own model: HF_MODEL_REPO or HF_TOKEN not set — skipping")
+            self._failed = True
+            return False
+
+        try:
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+
+            logger.info(f"Loading own model: {repo}")
+
+            self._tokenizer = AutoTokenizer.from_pretrained(repo, token=token)
+
+            # Use GPU if available, else CPU
+            has_cuda = torch.cuda.is_available()
+            self._device = "cuda" if has_cuda else "cpu"
+
+            self._model = AutoModelForCausalLM.from_pretrained(
+                repo,
+                token       = token,
+                torch_dtype = torch.float16 if has_cuda else torch.float32,
+                device_map  = "auto" if has_cuda else None,
+            )
+            if not has_cuda:
+                self._model = self._model.to("cpu")
+
+            self._ready = True
+            logger.info(
+                "Own model loaded successfully",
+                extra={"repo": repo, "device": self._device}
+            )
+            return True
+
+        except ImportError:
+            logger.warning("Own model: transformers/torch not installed — skipping")
+            self._failed = True
+            return False
+        except Exception as e:
+            logger.warning(f"Own model load failed: {e}")
+            self._failed = True
+            return False
+
+    def generate(
+        self,
+        prompt:      str,
+        system:      str   = "",
+        temperature: float = 0.75,
+        max_tokens:  int   = 512,
+    ) -> str | None:
+        """
+        Generate response using own model.
+        Returns None if model unavailable (triggers fallback to API providers).
+        """
+        if self._failed:
+            return None
+        if not self._load():
+            return None
+
+        try:
+            import torch
+
+            messages = []
+            if system:
+                messages.append({"role": "system", "content": system})
+            else:
+                messages.append({
+                    "role": "system",
+                    "content": (
+                        "You are WISDOM, a reasoning assistant with a knowledge base. "
+                        "You reason carefully and thoughtfully before answering. "
+                        "You are direct, warm, and insightful — like a brilliant friend, "
+                        "not a textbook. You never say hollow phrases like 'Great question!' "
+                        "or 'Certainly!'. You think before you speak."
+                    )
+                })
+            messages.append({"role": "user", "content": prompt})
+
+            text   = self._tokenizer.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+            inputs = self._tokenizer(text, return_tensors="pt").to(self._device)
+
+            with torch.no_grad():
+                outputs = self._model.generate(
+                    **inputs,
+                    max_new_tokens      = max_tokens,
+                    do_sample           = temperature > 0,
+                    temperature         = max(temperature, 0.01),
+                    top_p               = 0.92,
+                    repetition_penalty  = 1.15,
+                    min_new_tokens      = 20,
+                    pad_token_id        = self._tokenizer.eos_token_id,
+                )
+
+            # Decode only newly generated tokens
+            input_len = inputs["input_ids"].shape[1]
+            new_tokens = outputs[0][input_len:]
+            response = self._tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
+
+            return response if response else None
+
+        except Exception as e:
+            logger.warning(f"Own model inference error: {e}")
+            return None
+
+    @property
+    def is_available(self) -> bool:
+        """True if model is loaded and ready."""
+        return self._ready
+
+    @property
+    def attempted(self) -> bool:
+        return self._load_attempted
+
 
 # ── Paths for teacher-student data collection ──────────────────────────────────
 _TEACHER_DIR  = Path("./data/teacher_student")
@@ -347,7 +492,7 @@ class TeacherStudentPipeline:
     def __init__(self) -> None:
         self.scorer      = ResponseQualityScorer()
         self._buffer:    list[dict] = []
-        self._buf_limit: int = Limits.DISTILL_SAVE_INTERVAL
+        self._buf_limit: int        = Limits.DISTILL_SAVE_INTERVAL
         self._total_saved: int      = 0
 
     def process(
@@ -519,6 +664,9 @@ class AIRouter:
         self.own_model = OwnModelTracker()
         self._scorer   = ResponseQualityScorer()
 
+        # ── Own model provider (WISDOM's trained brain) ────────────────────────
+        self._own_provider = OwnModelProvider()
+
         available = self._get_available_providers()
         logger.info(
             "AI Router initialized",
@@ -526,6 +674,7 @@ class AIRouter:
                 "available_providers":  available,
                 "teacher_pipeline":     cfg.providers.teacher_pipeline_enabled,
                 "own_model_ready":      self.own_model.is_ready,
+                "own_model_repo":       cfg.providers.own_model_repo,
                 "teacher_queue_size":   self.teacher.queue_size(),
             }
         )
@@ -562,6 +711,46 @@ class AIRouter:
         max_tok = max_tokens or cfg.providers.max_tokens
         t_start = time.time()
 
+        # ── Priority 0: WISDOM's own trained model ─────────────────────────────
+        # Try own model first — it knows WISDOM's personality and reasoning style.
+        # Falls back to API providers automatically if it returns None.
+        if cfg.providers.own_model_repo:
+            try:
+                own_response = self._own_provider.generate(
+                    prompt      = prompt,
+                    system      = system,
+                    temperature = temperature,
+                    max_tokens  = min(max_tok, 512),   # Own model token limit
+                )
+                if own_response and len(own_response.split()) >= 15:
+                    elapsed = int((time.time() - t_start) * 1000)
+                    # Score own model response and track quality
+                    quality = self._scorer.score(prompt, own_response)
+                    self.own_model.record_own_response(quality)
+
+                    logger.info(
+                        "Own model responded",
+                        extra={
+                            "quality":    quality,
+                            "latency_ms": elapsed,
+                            "words":      len(own_response.split()),
+                            "domain":     domain,
+                        }
+                    )
+                    metrics.increment("own_model_responses")
+
+                    # If quality is good enough, return it
+                    # If quality is poor, fall through to API providers
+                    if quality >= 5.0:
+                        return own_response
+                    else:
+                        logger.info(
+                            f"Own model quality too low ({quality:.1f}) — using API fallback"
+                        )
+            except Exception as e:
+                logger.warning(f"Own model attempt failed: {e}")
+
+        # ── Priority 1+: API providers (Groq → Gemini → OpenRouter → Together) ─
         for candidate in self._select_candidates(task_type, vision=False):
             try:
                 result = self._call(candidate, prompt, temperature, max_tok, system)
@@ -701,18 +890,26 @@ class AIRouter:
 
     def get_status(self) -> dict[str, Any]:
         """Comprehensive status for /health and monitoring."""
-        return {
+        status = {
             pname: {
-                "available":         bool(os.getenv(self._PROVIDER_KEYS.get(pname, ""), "")),
-                "current_rpm":       h.current_rpm,
-                "rpm_limit":         h.rpm_limit,
+                "available":          bool(os.getenv(self._PROVIDER_KEYS.get(pname, ""), "")),
+                "current_rpm":        h.current_rpm,
+                "rpm_limit":          h.rpm_limit,
                 "requests_remaining": h.requests_remaining,
-                "is_rate_limited":   h.is_rate_limited,
-                "is_in_cooldown":    h.is_in_cooldown,
-                "supports_vision":   pname in ("gemini", "openrouter"),
+                "is_rate_limited":    h.is_rate_limited,
+                "is_in_cooldown":     h.is_in_cooldown,
+                "supports_vision":    pname in ("gemini", "openrouter"),
             }
             for pname, h in self._health.items()
         }
+        status["own_model"] = {
+            "available":      self._own_provider.is_available,
+            "repo":           cfg.providers.own_model_repo,
+            "load_attempted": self._own_provider.attempted,
+            "quality_ratio":  round(self.own_model.average_ratio, 3),
+            "tracker_ready":  self.own_model.is_ready,
+        }
+        return status
 
     def get_teacher_stats(self) -> dict[str, Any]:
         """Teacher-student pipeline statistics."""
