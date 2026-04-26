@@ -1,0 +1,46 @@
+name: WISDOM Nightly Pipeline
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+jobs:
+  nightly-train:
+    name: Trigger Kaggle Training
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Kaggle CLI
+        run: pip install kaggle
+      - name: Configure Kaggle
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          mkdir -p ~/.kaggle
+          echo '{"username":"'"$KAGGLE_USERNAME"'","key":"'"$KAGGLE_KEY"'"}' > ~/.kaggle/kaggle.json
+          chmod 600 ~/.kaggle/kaggle.json
+      - name: Trigger notebook
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          kaggle kernels pull $KAGGLE_USERNAME/wisdom-training -p /tmp/notebook
+          kaggle kernels push -p /tmp/notebook
+          echo "✓ Training triggered"
+
+  ping-render:
+    name: Wake Render
+    runs-on: ubuntu-latest
+    steps:
+      - name: Health check
+        run: |
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 60 https://wisdom-ai-99q1.onrender.com/health)
+          echo "Status: $STATUS"
+          curl -s https://wisdom-ai-99q1.onrender.com/health | python3 -m json.tool || true
+          echo "✅ Done — $(date -u)"
