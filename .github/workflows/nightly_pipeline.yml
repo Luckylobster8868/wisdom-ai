@@ -2,22 +2,32 @@ name: WISDOM Nightly Pipeline
 
 on:
   schedule:
+    # Runs at 2:00 AM UTC every night
     - cron: '0 2 * * *'
   workflow_dispatch:
+    # Manual trigger from GitHub Actions tab anytime
 
 jobs:
+
+  # ── JOB 1: Trigger Kaggle Training ────────────────────────
   nightly-train:
     name: Trigger Kaggle Training
     runs-on: ubuntu-latest
     timeout-minutes: 30
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
       - name: Install Kaggle CLI
         run: pip install kaggle
-      - name: Configure Kaggle
+
+      - name: Configure Kaggle credentials
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
@@ -25,22 +35,48 @@ jobs:
           mkdir -p ~/.kaggle
           echo '{"username":"'"$KAGGLE_USERNAME"'","key":"'"$KAGGLE_KEY"'"}' > ~/.kaggle/kaggle.json
           chmod 600 ~/.kaggle/kaggle.json
-      - name: Trigger notebook
+          echo "✓ Kaggle credentials configured"
+
+      - name: Pull and trigger notebook
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
         run: |
           kaggle kernels pull $KAGGLE_USERNAME/wisdom-training -p /tmp/notebook
           kaggle kernels push -p /tmp/notebook
-          echo "✓ Training triggered"
+          echo "✓ Training notebook triggered on Kaggle GPU"
 
-  ping-render:
-    name: Wake Render
-    runs-on: ubuntu-latest
-    steps:
-      - name: Health check
+      - name: Check notebook status
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
         run: |
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 60 https://wisdom-ai-99q1.onrender.com/health)
-          echo "Status: $STATUS"
-          curl -s https://wisdom-ai-99q1.onrender.com/health | python3 -m json.tool || true
-          echo "✅ Done — $(date -u)"
+          echo "Waiting 3 minutes before checking status..."
+          sleep 180
+          kaggle kernels status $KAGGLE_USERNAME/wisdom-training || echo "Status check done"
+
+  # ── JOB 2: Wake Render + Health Check ─────────────────────
+  ping-render:
+    name: Wake Render Backend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Ping Render to prevent sleep
+        run: |
+          echo "Pinging WISDOM backend..."
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            --max-time 60 \
+            https://wisdom-ai-99q1.onrender.com/health)
+          echo "HTTP status: $STATUS"
+          if [ "$STATUS" = "200" ]; then
+            echo "✓ WISDOM backend is alive"
+          else
+            echo "⚠ Backend returned $STATUS — may be waking up"
+          fi
+
+      - name: Print health details
+        run: |
+          echo "--- Health Response ---"
+          curl -s --max-time 60 https://wisdom-ai-99q1.onrender.com/health \
+            | python3 -m json.tool || echo "Could not parse response"
+          echo "✅ Nightly pipeline complete — $(date -u)"
