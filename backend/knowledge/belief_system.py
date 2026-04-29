@@ -1,5 +1,5 @@
 """
-SENTIENT AI v2 — Belief System
+WISDOM AI — Belief System
 ================================
 Textbook mein likha hai:
   "A rational agent should maintain beliefs about
