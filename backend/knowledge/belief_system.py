@@ -160,21 +160,21 @@ class BeliefSystem:
     # ── Format belief context for prompt ─────────────────────────────────────
     def format_self_awareness(self, topic: str) -> str:
         """
-        Prompt mein inject karne ke liye AI ki self-awareness.
-        Ye hallucination rokta hai.
+        Internal context only — NEVER expose confidence scores to user.
+        Only inject high-confidence facts as background context.
         """
         knowledge = self.what_i_know(topic)
         level     = knowledge["knowledge_level"]
 
-        if level == "unknown":
-            return f"[SELF-AWARENESS: I have no stored knowledge about '{topic}'. I should be careful not to fabricate facts.]"
-        elif level == "minimal":
-            return f"[SELF-AWARENESS: I have minimal knowledge about '{topic}'. I should acknowledge uncertainty.]"
+        # Never tell the model its KB is empty — it knows the topic from training
+        # Only inject positive known facts as enrichment
+        if level in ("unknown", "minimal"):
+            return ""  # No negative self-awareness injected
         else:
             high = knowledge["high_confidence"]
             if high:
                 facts_str = "; ".join(high[:3])
-                return f"[SELF-AWARENESS: I know these facts about '{topic}' with high confidence: {facts_str}]"
+                return f"[CONTEXT: Known facts about '{topic}': {facts_str}]"
         return ""
 
     # ── Persistence ───────────────────────────────────────────────────────────
