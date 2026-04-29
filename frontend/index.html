@@ -72,7 +72,33 @@ header::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;back
 .bubble{padding:13px 16px;border-radius:10px;font-size:13px;line-height:1.8;word-break:break-word}
 .bubble.ai{background:var(--surface);border:1px solid var(--border);border-bottom-left-radius:2px}
 .bubble.user{background:var(--surface2);border:1px solid var(--border2);color:var(--text);border-bottom-right-radius:2px;align-self:flex-end}
-.bubble pre{background:#040507;border:1px solid var(--plat-dark);border-radius:6px;padding:12px;margin:10px 0;overflow-x:auto;font-family:'Space Mono',monospace;font-size:11px;line-height:1.6;position:relative}
+.code-block{background:#040507;border:1px solid var(--plat-dark);border-radius:8px;margin:10px 0;overflow:hidden}
+.code-header{display:flex;align-items:center;justify-content:space-between;padding:6px 12px;background:#0a0b0e;border-bottom:1px solid var(--plat-dark)}
+.code-lang{font-family:'Space Mono',monospace;font-size:9px;color:var(--plat-dim);letter-spacing:1px;text-transform:uppercase}
+.code-actions{display:flex;gap:6px}
+.code-btn{background:transparent;border:1px solid var(--border2);color:var(--steel);font-size:9px;font-family:'Space Mono',monospace;padding:2px 8px;border-radius:3px;cursor:pointer;transition:all 0.15s}
+.code-btn:hover{border-color:var(--plat-dim);color:var(--plat-dim)}
+.bubble pre{background:#040507;border:1px solid var(--plat-dark);border-radius:6px;padding:12px;margin:0;overflow-x:auto;font-family:'Space Mono',monospace;font-size:11px;line-height:1.6;position:relative}
+.file-card{margin:10px 0;padding:10px 14px;background:var(--surface2);border:1px solid var(--border2);border-radius:8px;display:flex;align-items:center;gap:10px}
+.file-icon{font-size:18px}
+.file-info{flex:1}
+.file-name{font-family:'Space Mono',monospace;font-size:11px;color:var(--plat-dim)}
+.file-size{font-size:10px;color:var(--steel)}
+.file-dl{background:var(--plat-dark);border:1px solid var(--plat-dim);color:var(--plat);font-size:10px;font-family:'Space Mono',monospace;padding:4px 10px;border-radius:4px;cursor:pointer;text-decoration:none}
+.file-dl:hover{background:var(--plat-dim);color:#000}
+/* Message action bar */
+.msg-actions{display:flex;align-items:center;gap:4px;margin-top:6px;opacity:0;transition:opacity 0.15s}
+.msg-row:hover .msg-actions{opacity:1}
+.act-btn{background:transparent;border:1px solid transparent;color:var(--steel);font-size:10px;font-family:'Space Mono',monospace;padding:3px 8px;border-radius:4px;cursor:pointer;transition:all 0.15s;display:flex;align-items:center;gap:4px}
+.act-btn:hover{border-color:var(--border2);color:var(--plat-dim);background:var(--surface2)}
+.act-btn.active{color:var(--plat-dim)}
+.act-btn svg{width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:2}
+/* Voice button */
+.voice-btn{background:transparent;border:1px solid var(--border2);color:var(--steel);width:32px;height:32px;border-radius:50%;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all 0.15s;flex-shrink:0}
+.voice-btn:hover{border-color:var(--plat-dim);color:var(--plat-dim)}
+.voice-btn.recording{border-color:#ef4444;color:#ef4444;animation:pulse 1s infinite}
+.voice-btn.speaking{border-color:#3b82f6;color:#3b82f6}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:0.4}}
 .bubble pre::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,var(--plat-dark) 0%,var(--plat-dim) 50%,var(--plat-dark) 100%)}
 .bubble code{background:var(--surface2);border:1px solid var(--border2);padding:1px 5px;border-radius:3px;font-family:'Space Mono',monospace;font-size:11px;color:var(--plat-dim)}
 .bubble pre code{background:none;border:none;padding:0;color:var(--text)}
@@ -146,7 +172,7 @@ textarea::placeholder{color:var(--muted2)}
     <div class="logo">
       <div class="logo-icon">◈</div>
       <div>
-        <div class="logo-text">WISDOM AI</div>
+        <div class="logo-text">SENTIENT AI</div>
         <div class="logo-sub">KNOWLEDGE · REASONING · LEARNING</div>
       </div>
     </div>
@@ -206,6 +232,14 @@ textarea::placeholder{color:var(--muted2)}
     <div class="input-row">
       <textarea id="inputBox" placeholder="Ask anything..." rows="1"
         onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
+      <button class="voice-btn" id="voiceBtn" onclick="toggleVoice()" title="Voice input">
+        <svg viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none">
+          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+          <line x1="12" y1="19" x2="12" y2="23"/>
+          <line x1="8" y1="23" x2="16" y2="23"/>
+        </svg>
+      </button>
       <button class="send-btn" id="sendBtn" onclick="sendMessage()">SEND ↑</button>
     </div>
     <div class="input-opts">
@@ -298,16 +332,131 @@ function autoResize(el){el.style.height="auto";el.style.height=Math.min(el.scrol
 function handleKey(e){if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendMessage();}}
 
 function renderMd(text) {
-  const esc=t=>t.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
-  return text
-    .replace(/```(\w*)\n?([\s\S]*?)```/g,(_,l,c)=>`<pre><code>${esc(c.trim())}</code></pre>`)
-    .replace(/`([^`\n]+)`/g,(_,c)=>`<code>${esc(c)}</code>`)
-    .replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>")
-    .replace(/\*(.+?)\*/g,"<em>$1</em>")
-    .replace(/^### (.+)$/gm,"<h4>$1</h4>")
-    .replace(/^## (.+)$/gm,"<h3>$1</h3>")
-    .replace(/^[•\-\*] (.+)$/gm,"<li>$1</li>")
-    .replace(/\n/g,"<br>");
+  const esc=t=>String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  const uid=()=>Math.random().toString(36).slice(2,8);
+
+  // Code blocks with language header + copy + download
+  text = text.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+    const id = uid();
+    const label = lang || "code";
+    const ext = {python:"py",javascript:"js",typescript:"ts",bash:"sh",html:"html",css:"css",json:"json",sql:"sql",rust:"rs",go:"go",java:"java",cpp:"cpp",c:"c"}[lang.toLowerCase()]||"txt";
+    const escaped = esc(code.trim());
+    const raw = code.trim();
+    window._codeBlocks = window._codeBlocks||{};
+    window._codeBlocks[id] = {code: raw, lang: label, ext};
+    return `<div class="code-block">
+      <div class="code-header">
+        <span class="code-lang">${label}</span>
+        <div class="code-actions">
+          <button class="code-btn" onclick="copyCode('${id}')">copy</button>
+          <button class="code-btn" onclick="dlCode('${id}')">download</button>
+        </div>
+      </div>
+      <pre><code id="cb-${id}">${escaped}</code></pre>
+    </div>`;
+  });
+
+  // Inline code
+  text = text.replace(/`([^`\n]+)`/g, (_,c)=>`<code>${esc(c)}</code>`);
+
+  // Bold, italic
+  text = text.replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>");
+  text = text.replace(/\*(.+?)\*/g,"<em>$1</em>");
+
+  // Headers
+  text = text.replace(/^#### (.+)$/gm,"<h5>$1</h5>");
+  text = text.replace(/^### (.+)$/gm,"<h4>$1</h4>");
+  text = text.replace(/^## (.+)$/gm,"<h3>$1</h3>");
+  text = text.replace(/^# (.+)$/gm,"<h3>$1</h3>");
+
+  // Tables (simple)
+  text = text.replace(/^\|(.+)\|$/gm, (_, row) => {
+    if (row.includes("---")) return "";
+    const cells = row.split("|").map(c=>`<td>${c.trim()}</td>`).join("");
+    return `<tr>${cells}</tr>`;
+  });
+
+  // Lists
+  text = text.replace(/^[•\-\*] (.+)$/gm,"<li>$1</li>");
+  text = text.replace(/^\d+\. (.+)$/gm,"<li>$1</li>");
+
+  // Newlines
+  text = text.replace(/\n/g,"<br>");
+
+  return text;
+}
+
+function copyCode(id) {
+  const b = window._codeBlocks&&window._codeBlocks[id];
+  if (!b) return;
+  navigator.clipboard.writeText(b.code).then(()=>{
+    const btn = event.target;
+    btn.textContent="copied!";
+    setTimeout(()=>btn.textContent="copy",1500);
+  });
+}
+
+function dlCode(id) {
+  const b = window._codeBlocks&&window._codeBlocks[id];
+  if (!b) return;
+  const blob = new Blob([b.code],{type:"text/plain"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `wisdom_${b.lang}.${b.ext}`;
+  a.click();
+}
+
+function createProjectZip(files) {
+  // files = [{name, content, path}]
+  // Simple: create individual file downloads grouped
+  const container = document.createElement("div");
+  container.className = "sources-panel";
+  const label = document.createElement("div");
+  label.className = "sources-label";
+  label.textContent = "GENERATED FILES";
+  container.appendChild(label);
+
+  files.forEach(f => {
+    const card = document.createElement("div");
+    card.className = "file-card";
+    const ext = f.name.split(".").pop();
+    const icons = {py:"🐍",js:"⚡",html:"🌐",css:"🎨",json:"📋",md:"📝",sh:"⚙️",sql:"🗄️"};
+    const icon = icons[ext]||"📄";
+    const size = new Blob([f.content]).size;
+    const sizeStr = size > 1024 ? `${(size/1024).toFixed(1)}KB` : `${size}B`;
+    card.innerHTML = `
+      <span class="file-icon">${icon}</span>
+      <div class="file-info">
+        <div class="file-name">${f.path||f.name}</div>
+        <div class="file-size">${sizeStr}</div>
+      </div>
+    `;
+    const dl = document.createElement("a");
+    dl.className = "file-dl";
+    dl.textContent = "↓ download";
+    const blob = new Blob([f.content],{type:"text/plain"});
+    dl.href = URL.createObjectURL(blob);
+    dl.download = f.name;
+    card.appendChild(dl);
+    container.appendChild(card);
+  });
+  return container;
+}
+
+function renderMath(el) {
+  if (window.renderMathInElement) {
+    try {
+      renderMathInElement(el, {
+        delimiters:[
+          {left:"$$",right:"$$",display:true},
+          {left:"$",right:"$",display:false},
+          {left:"\\[",right:"\\]",display:true},
+          {left:"\\(",right:"\\)",display:false},
+        ],
+        throwOnError:false,
+      });
+    } catch(e){}
+  }
 }
 function escH(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}
 function removeWelcome(){const w=document.getElementById("welcome");if(w)w.remove()}
@@ -374,9 +523,70 @@ function addAIMsg(data) {
     dn.onclick=()=>sendFeedback(rid,1,up,dn);
     fr.appendChild(up); fr.appendChild(dn); meta.appendChild(fr);
   }
+  // Action bar
+  const actions = document.createElement("div");
+  actions.className = "msg-actions";
+  const rawText = data.response||"";
+
+  function mkBtn(svg, label, fn) {
+    const b=document.createElement("button"); b.className="act-btn";
+    b.innerHTML=`<svg viewBox="0 0 24 24">${svg}</svg> ${label}`; b.onclick=fn; return b;
+  }
+
+  // Copy button
+  const copyB = mkBtn('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>','Copy',()=>{
+    navigator.clipboard.writeText(rawText).then(()=>{
+      copyB.innerHTML=`<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg> Copied!`;
+      copyB.classList.add("active");
+      setTimeout(()=>{copyB.innerHTML=`<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg> Copy`;copyB.classList.remove("active");},2000);
+    });
+  });
+
+  // Read aloud
+  let speaking=false;
+  const speakB = mkBtn('<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>','Read',()=>{
+    if(speaking){speechSynthesis.cancel();speaking=false;speakB.innerHTML=`<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg> Read`;speakB.classList.remove("active");return;}
+    const clean=rawText.replace(/```[\s\S]*?```/g,"[code]").replace(/[#*`]/g,"").trim();
+    const utt=new SpeechSynthesisUtterance(clean); utt.rate=0.95;
+    const vs=speechSynthesis.getVoices();
+    const pv=vs.find(v=>v.name.includes("Google")&&v.lang==="en-US")||vs.find(v=>v.lang==="en-US")||vs[0];
+    if(pv)utt.voice=pv;
+    utt.onend=()=>{speaking=false;speakB.innerHTML=`<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg> Read`;speakB.classList.remove("active");};
+    speechSynthesis.speak(utt); speaking=true;
+    speakB.innerHTML=`<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg> Stop`;
+    speakB.classList.add("active");
+  });
+
+  // Share
+  const shareB = mkBtn('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>','Share',()=>{
+    if(navigator.share){navigator.share({title:"WISDOM",text:rawText.substring(0,500)}).catch(()=>{});}
+    else{navigator.clipboard.writeText(rawText);shareB.innerHTML=`<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg> Copied!`;setTimeout(()=>{shareB.innerHTML=`<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/></svg> Share`;},2000);}
+  });
+
+  actions.appendChild(copyB); actions.appendChild(speakB); actions.appendChild(shareB);
+  mc.appendChild(actions);
   mc.appendChild(meta); row.appendChild(av); row.appendChild(mc); msgs.appendChild(row);
   scrollBot(); updateMetrics();
+  const lastMsg = msgs.lastElementChild;
+  if (lastMsg) setTimeout(()=>renderMath(lastMsg), 100);
 }
+
+// ── VOICE INPUT ──────────────────────────────────────────
+let _recognition=null, _isRec=false;
+function toggleVoice(){
+  const btn=document.getElementById("voiceBtn");
+  const box=document.getElementById("inputBox");
+  if(!("webkitSpeechRecognition" in window)&&!("SpeechRecognition" in window)){alert("Use Chrome or Edge for voice.");return;}
+  if(_isRec){_recognition&&_recognition.stop();return;}
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  _recognition=new SR(); _recognition.continuous=false; _recognition.interimResults=true; _recognition.lang="en-US";
+  _recognition.onstart=()=>{_isRec=true;btn.classList.add("recording");};
+  _recognition.onresult=(e)=>{box.value=Array.from(e.results).map(r=>r[0].transcript).join("");autoResize(box);};
+  _recognition.onend=()=>{_isRec=false;btn.classList.remove("recording");if(box.value.trim())setTimeout(()=>sendMessage(),300);};
+  _recognition.onerror=()=>{_isRec=false;btn.classList.remove("recording");};
+  _recognition.start();
+}
+if("speechSynthesis"in window){speechSynthesis.onvoiceschanged=()=>speechSynthesis.getVoices();}
 
 function showTyping(){
   removeTyping();
@@ -430,6 +640,72 @@ async function sendFeedback(rid,rating,up,dn) {
 
 function scrollBot(){const m=document.getElementById("messages");m.scrollTop=m.scrollHeight}
 function showToast(msg){const t=document.getElementById("toast");t.textContent=msg;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),3000)}
+
+// ── VOICE INPUT (Speech to Text) ────────────────────────
+let recognition = null;
+let isRecording = false;
+
+function toggleVoice() {
+  const btn = document.getElementById("voiceBtn");
+  const box = document.getElementById("inputBox");
+
+  if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+    alert("Voice input not supported in this browser. Try Chrome.");
+    return;
+  }
+
+  if (isRecording) {
+    recognition && recognition.stop();
+    isRecording = false;
+    btn.classList.remove("recording");
+    return;
+  }
+
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  recognition = new SpeechRecognition();
+  recognition.continuous = false;
+  recognition.interimResults = true;
+  recognition.lang = "en-US";
+
+  recognition.onstart = () => {
+    isRecording = true;
+    btn.classList.add("recording");
+    btn.title = "Recording... click to stop";
+  };
+
+  recognition.onresult = (e) => {
+    const transcript = Array.from(e.results)
+      .map(r => r[0].transcript).join("");
+    box.value = transcript;
+    autoResize(box);
+  };
+
+  recognition.onend = () => {
+    isRecording = false;
+    btn.classList.remove("recording");
+    btn.title = "Voice input";
+    // Auto-send if we got something
+    if (box.value.trim()) {
+      setTimeout(() => sendMessage(), 300);
+    }
+  };
+
+  recognition.onerror = (e) => {
+    isRecording = false;
+    btn.classList.remove("recording");
+    if (e.error !== "aborted") {
+      console.warn("Voice error:", e.error);
+    }
+  };
+
+  recognition.start();
+}
+
+// Pre-load voices for better TTS quality
+if ('speechSynthesis' in window) {
+  speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
+  speechSynthesis.getVoices();
+}
 </script>
 </body>
 </html>
