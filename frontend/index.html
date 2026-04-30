@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
-<title>SENTIENT AI v2</title>
+<title>WISDOM</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Inter:wght@300;400;500;600;700&display=swap');
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
@@ -86,6 +86,23 @@ header::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;back
 .file-size{font-size:10px;color:var(--steel)}
 .file-dl{background:var(--plat-dark);border:1px solid var(--plat-dim);color:var(--plat);font-size:10px;font-family:'Space Mono',monospace;padding:4px 10px;border-radius:4px;cursor:pointer;text-decoration:none}
 .file-dl:hover{background:var(--plat-dim);color:#000}
+/* Project generation */
+.project-btn{display:inline-flex;align-items:center;gap:6px;margin-top:12px;padding:8px 14px;background:var(--surface2);border:1px solid var(--plat-dark);border-radius:6px;color:var(--plat-dim);font-family:'Space Mono',monospace;font-size:10px;cursor:pointer;transition:all 0.15s;text-decoration:none}
+.project-btn:hover{border-color:var(--plat-dim);color:var(--plat)}
+/* Image gallery */
+.img-gallery{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 4px}
+.img-card{position:relative;border-radius:6px;overflow:hidden;border:1px solid var(--border2);cursor:pointer;transition:border-color 0.15s;flex:1;min-width:120px;max-width:200px}
+.img-card:hover{border-color:var(--plat-dim)}
+.img-card img{width:100%;height:100px;object-fit:cover;display:block;background:var(--surface2)}
+.img-caption{padding:4px 6px;font-size:9px;color:var(--steel);font-family:'Space Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:var(--surface2)}
+.img-section-label{font-family:'Space Mono',monospace;font-size:9px;color:var(--steel);letter-spacing:1.5px;margin-bottom:6px}
+/* Lightbox */
+.lightbox{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.92);z-index:9999;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px}
+.lightbox img{max-width:90vw;max-height:80vh;object-fit:contain;border-radius:8px}
+.lightbox-caption{color:var(--steel);font-size:11px;font-family:'Space Mono',monospace}
+.lightbox-close{position:absolute;top:16px;right:20px;color:var(--steel);font-size:24px;cursor:pointer;background:none;border:none}
+.project-btn svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:2}
+.project-generating{opacity:0.6;pointer-events:none}
 /* Message action bar */
 .msg-actions{display:flex;align-items:center;gap:4px;margin-top:6px;opacity:0;transition:opacity 0.15s}
 .msg-row:hover .msg-actions{opacity:1}
@@ -172,7 +189,7 @@ textarea::placeholder{color:var(--muted2)}
     <div class="logo">
       <div class="logo-icon">◈</div>
       <div>
-        <div class="logo-text">SENTIENT AI</div>
+        <div class="logo-text">WISDOM</div>
         <div class="logo-sub">KNOWLEDGE · REASONING · LEARNING</div>
       </div>
     </div>
@@ -207,7 +224,7 @@ textarea::placeholder{color:var(--muted2)}
   <div class="messages" id="messages">
     <div class="welcome" id="welcome">
       <div class="welcome-icon">◈</div>
-      <h1>SENTIENT AI v2</h1>
+      <h1>WISDOM</h1>
       <p class="welcome-tagline">Textbook Rational Agent — Knowledge Base, Inference Engine,<br>Analogical Reasoning, Real-time Learning.</p>
       <div class="welcome-features">
         <span class="feat">KB FACTS</span>
@@ -563,12 +580,72 @@ function addAIMsg(data) {
     else{navigator.clipboard.writeText(rawText);shareB.innerHTML=`<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg> Copied!`;setTimeout(()=>{shareB.innerHTML=`<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/></svg> Share`;},2000);}
   });
 
+  // Image gallery (if images returned from backend)
+  if (data.images && data.images.length > 0) {
+    const gallery = document.createElement("div");
+    const label = document.createElement("div");
+    label.className = "img-section-label";
+    label.textContent = "RELATED IMAGES";
+    gallery.appendChild(label);
+
+    const imgs = document.createElement("div");
+    imgs.className = "img-gallery";
+
+    data.images.forEach(img => {
+      const card = document.createElement("div");
+      card.className = "img-card";
+      card.title = img.title || "";
+      card.onclick = () => showLightbox(img.url, img.title, img.source);
+
+      const image = document.createElement("img");
+      image.src = img.thumbnail || img.url;
+      image.alt = img.title || "Related image";
+      image.onerror = () => card.style.display = "none"; // hide broken images
+
+      const caption = document.createElement("div");
+      caption.className = "img-caption";
+      caption.textContent = img.title || img.source || "";
+
+      card.appendChild(image);
+      card.appendChild(caption);
+      imgs.appendChild(card);
+    });
+
+    gallery.appendChild(imgs);
+    bub.appendChild(gallery);
+  }
+
   actions.appendChild(copyB); actions.appendChild(speakB); actions.appendChild(shareB);
   mc.appendChild(actions);
   mc.appendChild(meta); row.appendChild(av); row.appendChild(mc); msgs.appendChild(row);
   scrollBot(); updateMetrics();
   const lastMsg = msgs.lastElementChild;
   if (lastMsg) setTimeout(()=>renderMath(lastMsg), 100);
+}
+
+// ── LIGHTBOX ─────────────────────────────────────────────
+function showLightbox(url, title, source) {
+  const lb = document.createElement("div");
+  lb.className = "lightbox";
+  lb.onclick = (e) => { if(e.target===lb||e.target.className==="lightbox-close") lb.remove(); };
+
+  const closeBtn = document.createElement("button");
+  closeBtn.className = "lightbox-close";
+  closeBtn.textContent = "✕";
+  closeBtn.onclick = () => lb.remove();
+
+  const img = document.createElement("img");
+  img.src = url;
+  img.alt = title || "";
+
+  const cap = document.createElement("div");
+  cap.className = "lightbox-caption";
+  cap.textContent = [title, source].filter(Boolean).join(" · ");
+
+  lb.appendChild(closeBtn);
+  lb.appendChild(img);
+  lb.appendChild(cap);
+  document.body.appendChild(lb);
 }
 
 // ── VOICE INPUT ──────────────────────────────────────────
@@ -587,6 +664,93 @@ function toggleVoice(){
   _recognition.start();
 }
 if("speechSynthesis"in window){speechSynthesis.onvoiceschanged=()=>speechSynthesis.getVoices();}
+
+// ── PROJECT / ZIP GENERATION ─────────────────────────────
+async function generateProject(description, projectName) {
+  const btn = event.target.closest(".project-btn");
+  if (btn) {
+    btn.classList.add("project-generating");
+    btn.innerHTML = `<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg> Generating...`;
+  }
+
+  try {
+    const res = await fetch(`${API_URL}/generate/project`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        description: description,
+        project_name: projectName || "wisdom_project",
+        language: detectLanguage(description),
+      })
+    });
+
+    if (!res.ok) throw new Error(`Server error: ${res.status}`);
+
+    // Download the ZIP
+    const blob = await res.blob();
+    const fileCount = res.headers.get("X-Project-Files") || "?";
+    const name = res.headers.get("X-Project-Name") || "project";
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `${name}.zip`; a.click();
+    URL.revokeObjectURL(url);
+
+    if (btn) {
+      btn.innerHTML = `<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg> Downloaded! (${fileCount} files)`;
+      btn.classList.remove("project-generating");
+    }
+  } catch(e) {
+    console.error("Project generation failed:", e);
+    if (btn) {
+      btn.innerHTML = `<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg> Failed — retry`;
+      btn.classList.remove("project-generating");
+    }
+  }
+}
+
+function detectLanguage(text) {
+  const t = text.toLowerCase();
+  if (t.includes("react") || t.includes("next") || t.includes("vue")) return "javascript";
+  if (t.includes("flutter") || t.includes("dart")) return "dart";
+  if (t.includes("swift") || t.includes("ios")) return "swift";
+  if (t.includes("kotlin") || t.includes("android")) return "kotlin";
+  if (t.includes("rust")) return "rust";
+  if (t.includes("go ") || t.includes("golang")) return "go";
+  return "python";
+}
+
+// Auto-detect project requests in messages and add generate button
+function checkForProjectRequest(message, responseEl) {
+  const projectKeywords = [
+    "build me", "create a", "make a", "write a", "develop a",
+    "create an app", "build an app", "create a website", "build a website",
+    "write code for", "create a project", "build a project",
+  ];
+  const msg = message.toLowerCase();
+  if (projectKeywords.some(k => msg.includes(k))) {
+    const btn = document.createElement("a");
+    btn.className = "project-btn";
+    btn.href = "#";
+    btn.innerHTML = `<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Download as ZIP project`;
+    btn.onclick = (e) => {
+      e.preventDefault();
+      generateProject(message, extractProjectName(message));
+    };
+    responseEl.appendChild(btn);
+  }
+}
+
+function extractProjectName(text) {
+  const patterns = [
+    /(?:build|create|make|develop)\s+(?:a|an|the)\s+(.{5,40})(?:\s+(?:in|with|using))?/i,
+    /(.{5,40})\s+(?:app|website|system|tool|api|bot)/i,
+  ];
+  for (const p of patterns) {
+    const m = text.match(p);
+    if (m) return m[1].trim().replace(/[^a-zA-Z0-9\s]/g,"").trim().substring(0,30);
+  }
+  return "wisdom_project";
+}
 
 function showTyping(){
   removeTyping();
