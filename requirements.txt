@@ -7,3 +7,4 @@ chromadb==0.4.24
 supabase==2.4.0
 requests==2.31.0
 numpy<2.0
+duckduckgo-search==6.2.6
