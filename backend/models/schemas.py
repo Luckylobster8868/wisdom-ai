@@ -78,9 +78,10 @@ class ChatResponse(BaseModel):
     blocked:            bool      = False
     block_reason:       str       = ""
     memory_hits:        int       = 0
-    provider_used:      str       = ""    # Which AI provider answered
-    agent_steps:        int       = 0     # How many tool calls agent made
-    multimodal:         bool      = False # Whether image/file was processed
+    provider_used:      str       = ""
+    agent_steps:        int       = 0
+    multimodal:         bool      = False
+    images:             List[dict] = []   # [{url, title, source}] from image search
 
 class HealthResponse(BaseModel):
     status:         str
