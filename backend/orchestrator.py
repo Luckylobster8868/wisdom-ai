@@ -547,7 +547,42 @@ class SentientPipelineV2:
             self_context = self_ctx,
             cog_context  = cog_ctx,
             goal_context = goal_ctx,
+            history      = request.history,
         )
+
+        # ── AUTO WEB SEARCH — for news, current events, recent updates ────────
+        web_context = ""
+        web_sources = []
+        t0 = time.time()
+        try:
+            msg_lower = request.message.lower()
+            search_triggers = [
+                "update", "news", "latest", "recent", "today", "current",
+                "price", "score", "release", "version", "patch", "now",
+                "2024", "2025", "2026", "what happened", "announce",
+                "new ", "just ", "coming", "trailer", "launch",
+            ]
+            non_search = [
+                "explain", "what is", "how does", "how do", "teach",
+                "difference between", "define", "theory", "concept",
+                "algorithm", "formula", "code", "implement",
+            ]
+            needs_search = (
+                any(t in msg_lower for t in search_triggers) and
+                not any(n in msg_lower for n in non_search)
+            )
+            if needs_search:
+                from backend.agents.tools import JarvisAgent
+                search_result = self.agent.tools.web_search(
+                    request.message, num_results=5
+                )
+                if search_result.success and search_result.output:
+                    web_context = f"""\n\n[WEB SEARCH RESULTS - use these as your primary source]:\n{search_result.output}\n
+IMPORTANT: Base your answer on these search results. Cite them naturally."""
+                    web_sources = search_result.metadata.get("sources", []) if search_result.metadata else []
+        except Exception as e:
+            logger.warning(f"Auto web search failed: {e}")
+        timings["web_search"] = int((time.time() - t0) * 1000)
 
         # ── Step 6: APIs GENERATE LANGUAGE — parallel multi-provider ────────
         # APIs ONLY do language here — your model already did all the thinking
@@ -563,7 +598,7 @@ class SentientPipelineV2:
             revision_count = attempt + 1
 
             if attempt == 0:
-                gen_prompt = prompt
+                gen_prompt = prompt + web_context
             else:
                 # Revision prompt: fix the violations found
                 gen_prompt = self.verifier.build_revision_prompt(
@@ -855,6 +890,7 @@ class SentientPipelineV2:
         self_context:  str = "",
         cog_context:   str = "",
         goal_context:  str = "",
+        history:       list = [],
     ) -> str:
         """
         Your model constructed ALL the context above.
@@ -876,7 +912,25 @@ class SentientPipelineV2:
         if mem_context:
             context_block += f"\nRELEVANT PAST CONVERSATIONS:\n{mem_context}\n"
 
-        return f"""You are WISDOM — a brilliant AI assistant. You explain topics with exceptional depth and clarity.
+        # Build conversation history block
+        history_block = ""
+        if history:
+            history_lines = []
+            for msg in history[-8:]:  # last 8 messages max
+                role = "User" if msg.role == "user" else "WISDOM"
+                history_lines.append(f"{role}: {msg.content[:500]}")
+            history_block = "\n\nCONVERSATION HISTORY (use this for context — remember what was said):\n" + "\n".join(history_lines)
+
+        # Detect adaptive length requests from history
+        length_instruction = ""
+        if history:
+            last_user_msgs = [m.content.lower() for m in history[-4:] if m.role == "user"]
+            if any(w in " ".join(last_user_msgs) for w in ["too long", "shorter", "brief", "concise", "summarize", "tldr"]):
+                length_instruction = "\n⚠️ USER WANTS SHORTER RESPONSES — be more concise than usual."
+            elif any(w in " ".join(last_user_msgs) for w in ["more detail", "elaborate", "expand", "deeper", "more", "longer", "comprehensive"]):
+                length_instruction = "\n⚠️ USER WANTS MORE DETAIL — go deeper and more comprehensive than usual."
+
+        return f"""You are WISDOM — a brilliant AI assistant who matches response length and format precisely to what was asked.
 
 ABSOLUTE RULES — NEVER BREAK:
 - NEVER mention tools, web_search, list_files, execute_python, or any internal system
@@ -885,48 +939,53 @@ ABSOLUTE RULES — NEVER BREAK:
 - NEVER say confidence percentages or "my knowledge is limited"
 - NEVER start sentences with "I"
 - NEVER use: "Great question!", "Certainly!", "Of course!", "I'd be happy to"
-- You are WISDOM. You are fully operational. You just answer questions directly.
 
-HOW TO RESPOND BY QUESTION TYPE:
+CRITICAL — MATCH RESPONSE TO QUESTION TYPE:
 
-📚 EXPLAIN A TOPIC (most important — match GPT depth):
-Structure every explanation like this:
-1. 🧠 Core Intuition — what IS this in one vivid sentence
-2. 🔍 How It Works — step by step mechanics
-3. 📐 The Math/Formula — include actual formulas with variable explanations
-4. 💻 Code Example — complete, runnable code
-5. 🎯 Real Analogy — make it click with a concrete comparison
-6. ⚖️ Tradeoffs & Limitations — honest assessment
-7. 🌍 Real-World Applications — where it actually matters
-Length: 400-800 words minimum for technical topics. Be thorough.
+💬 CASUAL / GREETING (hi, hello, how are you, thanks, etc.):
+- Reply casually in 1-2 sentences MAX
+- No headers, no bullet points, no structure
+- Example: "Hey! What do you want to know?" or "You're welcome!"
+- NEVER give a structured response to a casual message
 
-💻 CODING / PROJECT REQUEST:
-- Write complete, production-quality code
-- Include proper file structure with comments
+📰 CURRENT EVENTS / NEWS / UPDATES (game updates, news, prices, scores, recent events):
+- Give actual information you know, clearly organized
+- Use bullet points for facts
+- Do NOT add code examples — completely irrelevant
+- Do NOT use the 7-step technical template
+- Be direct: state what you know, acknowledge if info may be outdated
+
+🔍 FACTUAL QUESTIONS (what is X, who is Y, when did Z):
+- Answer directly in 2-4 sentences
+- Add 1-2 interesting related facts
+- No code unless the topic is programming
+
+📚 EXPLAIN A TECHNICAL TOPIC (explain X, how does X work, teach me X):
+- Use this full structure:
+  🧠 Core Intuition — one vivid sentence
+  🔍 How It Works — step by step
+  📐 Math/Formula — actual formula with variable explanations
+  💻 Code Example — only if the topic is technical/programming
+  🎯 Real Analogy — make it click
+  ⚖️ Tradeoffs & Limitations
+  🌍 Real-World Applications
+- Length: 400-800 words. Use ## headers and **bold**.
+
+💻 BUILD / CODE / PROJECT REQUEST (build me X, create X, make X):
+- Write complete working code
 - Explain architecture decisions
-- Include error handling
-- Show example usage
+- Include error handling and comments
+- No need for the 7-step explanation template
 
-🔢 MATH/SCIENCE:
-- State the formula clearly: e.g., Loss = -Σ yᵢ·log(ŷᵢ)
+🔢 MATH/SCIENCE DEEP DIVE:
+- State formula clearly
 - Explain every variable
 - Give numerical example
-- Show Python implementation
-
-❓ SIMPLE FACT:
-- Answer directly in 1-3 sentences
-- Add one interesting related fact
-
-FORMATTING (use richly):
-- Use ## headers to structure long answers
-- Use **bold** for key terms
-- Use bullet points and numbered lists
-- Use code blocks with language tags
-- Use emoji section markers like 🧠 🔍 💻 🎯
+- Show Python implementation only if helpful
 
 DOMAIN: {str(domain).upper()}
 GOAL: {plan.goal}
-{context_block}
+{context_block}{history_block}{length_instruction}
 USER MESSAGE:
 {message}
 
