@@ -283,6 +283,7 @@ let isLoading = false;
 let agentMode = false;
 let imageB64  = null;
 let sessionId = "s-" + Math.random().toString(36).slice(2,10);
+let conversationHistory = [];  // Stores full chat history for memory
 
 async function checkHealth() {
   const dot = document.getElementById("statusDot");
@@ -667,11 +668,37 @@ if("speechSynthesis"in window){speechSynthesis.onvoiceschanged=()=>speechSynthes
 
 // ── PROJECT / ZIP GENERATION ─────────────────────────────
 async function generateProject(description, projectName) {
+  // Create progress panel
+  const progressPanel = document.createElement("div");
+  progressPanel.style.cssText = "margin:12px 0;padding:12px 14px;background:var(--surface2);border:1px solid var(--border2);border-radius:8px;font-family:'Space Mono',monospace;font-size:11px;";
+
+  const steps = [
+    "🔍 Analyzing requirements...",
+    "🏗️ Designing architecture...",
+    "📁 Planning file structure...",
+    "💻 Writing code files...",
+    "🔧 Adding error handling...",
+    "📝 Writing documentation...",
+    "📦 Packaging ZIP...",
+  ];
+
+  const stepEl = document.createElement("div");
+  stepEl.style.color = "var(--plat-dim)";
+  progressPanel.appendChild(stepEl);
+
   const btn = event.target.closest(".project-btn");
   if (btn) {
     btn.classList.add("project-generating");
-    btn.innerHTML = `<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg> Generating...`;
+    btn.parentElement.appendChild(progressPanel);
   }
+
+  // Animate through steps while request is in flight
+  let stepIdx = 0;
+  const stepInterval = setInterval(() => {
+    if (stepIdx < steps.length) {
+      stepEl.textContent = steps[stepIdx++];
+    }
+  }, 1800);
 
   try {
     const res = await fetch(`${API_URL}/generate/project`, {
@@ -684,9 +711,10 @@ async function generateProject(description, projectName) {
       })
     });
 
+    clearInterval(stepInterval);
+
     if (!res.ok) throw new Error(`Server error: ${res.status}`);
 
-    // Download the ZIP
     const blob = await res.blob();
     const fileCount = res.headers.get("X-Project-Files") || "?";
     const name = res.headers.get("X-Project-Name") || "project";
@@ -695,16 +723,15 @@ async function generateProject(description, projectName) {
     a.href = url; a.download = `${name}.zip`; a.click();
     URL.revokeObjectURL(url);
 
-    if (btn) {
-      btn.innerHTML = `<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg> Downloaded! (${fileCount} files)`;
-      btn.classList.remove("project-generating");
-    }
+    stepEl.innerHTML = `✅ Done! <strong>${fileCount} files</strong> packaged → <strong>${name}.zip</strong> downloaded`;
+    stepEl.style.color = "var(--plat)";
+    if (btn) btn.classList.remove("project-generating");
+
   } catch(e) {
-    console.error("Project generation failed:", e);
-    if (btn) {
-      btn.innerHTML = `<svg viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg> Failed — retry`;
-      btn.classList.remove("project-generating");
-    }
+    clearInterval(stepInterval);
+    stepEl.textContent = `❌ Failed: ${e.message} — try again`;
+    stepEl.style.color = "#ef4444";
+    if (btn) btn.classList.remove("project-generating");
   }
 }
 
@@ -770,14 +797,36 @@ async function sendMessage() {
   if(!txt||isLoading) return;
   isLoading=true; btn.disabled=true; box.value=""; box.style.height="auto";
   addUserMsg(txt); showTyping();
-  const body={message:txt,domain,user_id:"web-user",session_id:sessionId,agent_mode:agentMode};
+
+  // Add user message to history
+  conversationHistory.push({role:"user", content:txt});
+
+  const body={
+    message:txt,
+    domain,
+    user_id:"web-user",
+    session_id:sessionId,
+    agent_mode:agentMode,
+    history: conversationHistory.slice(-16), // send last 16 messages
+  };
   if(imageB64) body.image_b64=imageB64;
   try {
     const res=await fetch(`${API_URL}/chat`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     removeTyping();
     if(res.status===429){
       addAIMsg({response:"Rate limit — please wait.",blocked:true,block_reason:"Rate limit",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
-    } else { addAIMsg(await res.json()); }
+    } else {
+      const data = await res.json();
+      addAIMsg(data);
+      // Add assistant response to history
+      if(data.response && !data.blocked) {
+        conversationHistory.push({role:"assistant", content:data.response});
+        // Keep history manageable — max 30 messages
+        if(conversationHistory.length > 30) {
+          conversationHistory = conversationHistory.slice(-30);
+        }
+      }
+    }
   } catch(e) {
     removeTyping();
     addAIMsg({response:`Connection error: ${e.message}`,blocked:true,block_reason:"Network error",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
