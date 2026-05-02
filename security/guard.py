@@ -84,7 +84,19 @@ class InputGuard:
         return GuardResult(safe=True)
 
 class OutputGuard:
+
+    HALLUCINATED_TOOL_PHRASES = [
+    "list_files",
+    "execute_python", 
+    "web_search tool",
+    "tool result",
+    "unexpected error: 'str' object",
+    "the task appears to have started",
+    "testing phase",
+    "jarvis",
+]
     def __init__(self):
+        
         self.patterns = [re.compile(p, re.I | re.DOTALL) for p in OUTPUT_HARMFUL]
 
     def check(self, text: str) -> GuardResult:
