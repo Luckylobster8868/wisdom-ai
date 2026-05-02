@@ -11,19 +11,23 @@ class Domain(str, Enum):
 class ResponseStatus(str, Enum):
     OK = "ok"; BLOCKED = "blocked"; ERROR = "error"; MAINTENANCE = "maintenance"
 
+class ChatMessage(BaseModel):
+    role:    str  # "user" or "assistant"
+    content: str
+
 class ChatRequest(BaseModel):
-    message:    str    = Field(..., min_length=2, max_length=4000)
+    message:    str    = Field(..., min_length=1, max_length=8000)
     user_id:    str    = Field(default="anonymous", max_length=128)
     session_id: str    = Field(default="default",   max_length=128)
     domain:     Domain = Field(default=Domain.GENERAL)
     context:    Optional[str] = Field(default=None, max_length=2000)
     stream:     bool   = False
-    # Agent mode — enables tool use (web search, file ops, code exec)
     agent_mode: bool   = Field(default=False, description="Enable Jarvis agent with tools")
-    # Multimodal — base64 encoded image or URL
     image_b64:  Optional[str] = Field(default=None, description="Base64 encoded image")
     image_url:  Optional[str] = Field(default=None, description="URL of image to analyze")
     file_url:   Optional[str] = Field(default=None, description="URL to fetch and include")
+    # Conversation history for context
+    history:    List[ChatMessage] = Field(default=[], description="Previous messages in conversation")
 
     @field_validator("message")
     @classmethod
