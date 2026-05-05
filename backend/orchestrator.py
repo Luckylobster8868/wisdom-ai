@@ -1,5 +1,5 @@
 """
-WISDOM AI — Main Orchestrator
+SENTIENT AI v2 — Main Orchestrator
 =====================================
 
 YOUR EXACT VISION, implemented:
