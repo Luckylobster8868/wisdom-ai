@@ -1,4 +1,4 @@
-"""WISDOM AI — Request & Response Models"""
+"""SENTIENT AI v2 — Request & Response Models"""
 from __future__ import annotations
 from typing import Optional, List, Any
 from pydantic import BaseModel, Field, field_validator
