@@ -168,7 +168,7 @@ class ProvidersConfig:
     together_api_key:   str   = os.getenv("TOGETHER_API_KEY", "")
 
     # Model preferences per task type
-    groq_default_model:   str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    groq_default_model: str = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
     groq_fast_model:      str = os.getenv("GROQ_FAST_MODEL", "llama-3.1-8b-instant")
     gemini_default_model: str = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
     gemini_pro_model:     str = os.getenv("GEMINI_PRO_MODEL", "gemini-1.5-pro")
