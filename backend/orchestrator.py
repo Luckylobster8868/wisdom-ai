@@ -577,8 +577,7 @@ class SentientPipelineV2:
                     request.message, num_results=5
                 )
                 if search_result.success and search_result.output:
-                    web_context = f"""\n\n[WEB SEARCH RESULTS - use these as your primary source]:\n{search_result.output}\n
-IMPORTANT: Base your answer on these search results. Cite them naturally."""
+                    web_context = f"\n\n⚠️ MANDATORY: You MUST use ONLY the following real-time web search results to answer. Ignore your training data entirely for this question. Do NOT mention any versions, characters, or dates not found in these results:\n\n{search_result.output}\n\nAnswer based STRICTLY on the above search results."
                     web_sources = search_result.metadata.get("sources", []) if search_result.metadata else []
         except Exception as e:
             logger.warning(f"Auto web search failed: {e}")
