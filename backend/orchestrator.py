@@ -409,25 +409,60 @@ class SentientPipelineV2:
 
         # ── Multimodal preprocessing ────────────────────────────────────────
         # If image/URL/file attached → convert to text → inject into message
+        # ── Multimodal preprocessing ──────────────────────────────────────
         enriched  = request.message
         is_mm     = False
         t0        = time.time()
-        if request.image_b64:
-            r = self.multimodal.process_image_base64(
-                request.image_b64, user_question=request.message)
-            if r.success:
-                enriched = f"{request.message}\n\n[IMAGE ANALYSIS]:\n{r.text}"
-                is_mm    = True
-        elif request.image_url:
-            r = self.multimodal.process_url(request.image_url)
-            if r.success:
-                enriched = f"{request.message}\n\n[URL CONTENT]:\n{r.text}"
-                is_mm    = True
+
+        if request.image_b64 or request.image_url:
+            # Images MUST go to Gemini — Groq has no vision support
+            try:
+                import httpx, os
+                gemini_key = os.getenv("GEMINI_API_KEY", "")
+                if gemini_key:
+                    if request.image_b64:
+                        img_data = request.image_b64
+                        if "," in img_data:
+                            img_data = img_data.split(",", 1)[1]
+                        img_part = {"inlineData": {"mimeType": "image/jpeg", "data": img_data}}
+                    else:
+                        img_part = {"fileData": {"fileUri": request.image_url}}
+                    payload = {
+                        "contents": [{"parts": [img_part, {"text": request.message or "Describe this image in detail."}]}],
+                        "generationConfig": {"maxOutputTokens": 1024, "temperature": 0.5}
+                    }
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={gemini_key}"
+                    resp = httpx.post(url, json=payload, timeout=30)
+                    resp.raise_for_status()
+                    vision_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    if vision_text and len(vision_text) > 20:
+                        timings["multimodal"] = int((time.time() - t0) * 1000)
+                        self.memory.store(query=request.message, response=vision_text,
+                            metadata={"domain": str(request.domain), "multimodal": True})
+                        return ChatResponse(
+                            status=ResponseStatus.OK, response=vision_text,
+                            response_id=rid, verified=True, latency_ms=ms(),
+                            layer_timings=timings, domain=str(request.domain),
+                            provider_used="gemini", multimodal=True, images=[],
+                        )
+            except Exception as e:
+                logger.warning(f"Gemini vision failed: {e}")
+            # Fallback to text extraction
+            if request.image_b64:
+                r = self.multimodal.process_image_base64(request.image_b64, user_question=request.message)
+                if r.success:
+                    enriched = f"{request.message}\n\n[IMAGE ANALYSIS]:\n{r.text}"
+                    is_mm = True
+            elif request.image_url:
+                r = self.multimodal.process_url(request.image_url)
+                if r.success:
+                    enriched = f"{request.message}\n\n[URL CONTENT]:\n{r.text}"
+                    is_mm = True
         elif request.file_url:
             r = self.multimodal.process_url(request.file_url)
             if r.success:
                 enriched = f"{request.message}\n\n[DOCUMENT]:\n{r.text}"
-                is_mm    = True
+                is_mm = True
         timings["multimodal"] = int((time.time() - t0) * 1000)
 
         # ── AGENT MODE — Jarvis with tools ──────────────────────────────────
@@ -577,7 +612,12 @@ class SentientPipelineV2:
                     request.message, num_results=5
                 )
                 if search_result.success and search_result.output:
-                    web_context = f"\n\n⚠️ MANDATORY: You MUST use ONLY the following real-time web search results to answer. Ignore your training data entirely for this question. Do NOT mention any versions, characters, or dates not found in these results:\n\n{search_result.output}\n\nAnswer based STRICTLY on the above search results."
+                    web_context = (
+                        "\n\n🔴 REAL-TIME SEARCH RESULTS — use ONLY these to answer. "
+                        "Your training data is outdated. Ignore all training knowledge about this topic.\n\n"
+                        f"SEARCH RESULTS:\n{search_result.output}\n\n"
+                        "🔴 Use ONLY the above. Do not mention versions, names, or dates not found above."
+                    )
                     web_sources = search_result.metadata.get("sources", []) if search_result.metadata else []
         except Exception as e:
             logger.warning(f"Auto web search failed: {e}")
