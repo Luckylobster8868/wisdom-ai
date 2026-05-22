@@ -73,9 +73,15 @@ def _gemini_vision(image_b64: str, question: str) -> str:
     if not gemini_key:
         return ""
     try:
+        # Replace with:
         img_data = image_b64
-        if "," in img_data:
-            img_data = img_data.split(",", 1)[1]
+        # Strip any data URL prefix
+        if "base64," in img_data:
+             img_data = img_data.split("base64,", 1)[1]
+        elif "," in img_data and len(img_data.split(",")[0]) < 100:
+             img_data = img_data.split(",", 1)[1]
+        # Clean whitespace
+        img_data = img_data.strip().replace("\n", "").replace(" ", "")
         payload = {
             "contents": [{
                 "parts": [
@@ -92,9 +98,10 @@ def _gemini_vision(image_b64: str, question: str) -> str:
         resp = httpx.post(url, json=payload, timeout=30)
         resp.raise_for_status()
         return resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+    # Replace with:
     except Exception as e:
-        logger.warning(f"Gemini vision failed: {e}")
-        return ""
+            logger.warning(f"Gemini vision failed: {e} | img_data_length: {len(img_data) if 'img_data' in dir() else 'N/A'} | status: {getattr(resp, 'status_code', 'N/A') if 'resp' in dir() else 'N/A'}")
+            return ""
 
 
 # ── Direct web search ─────────────────────────────────────────────────────────
