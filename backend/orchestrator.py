@@ -97,6 +97,10 @@ def _gemini_vision(image_b64: str, question: str) -> str:
         )
         resp = httpx.post(url, json=payload, timeout=30)
         resp.raise_for_status()
+        if resp.status_code == 429:
+            time.sleep(2)
+            resp = httpx.post(url, json=payload, timeout=30)
+            resp.raise_for_status()
         return resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
     # Replace with:
     except Exception as e:
