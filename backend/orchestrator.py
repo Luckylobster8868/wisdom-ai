@@ -93,7 +93,7 @@ def _gemini_vision(image_b64: str, question: str) -> str:
         }
         url = (
             "https://generativelanguage.googleapis.com/v1beta"
-            f"/models/gemini-1.5-flash:generateContent?key={gemini_key}"
+            f"/models/gemini-2.0-flash:generateContent?key={gemini_key}"
         )
         resp = httpx.post(url, json=payload, timeout=30)
         resp.raise_for_status()
