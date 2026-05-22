@@ -103,25 +103,26 @@ def _web_search(query: str, num_results: int = 6) -> str:
     import re
 
     # Method 1: DDG HTML (works on some IPs)
-    try:
-        resp = httpx.get(
-            "https://html.duckduckgo.com/html/",
-            params={"q": query},
-            headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
-            timeout=8, follow_redirects=True,
-        )
-        snippets = re.findall(r'class="result__snippet">(.*?)</a>', resp.text, re.DOTALL)
-        titles   = re.findall(r'class="result__a"[^>]*>(.*?)</a>', resp.text, re.DOTALL)
+    serper_key = os.getenv("SERPER_API_KEY", "")
+    if serper_key:
+      try:
+          resp = httpx.post(
+             "https://google.serper.dev/search",
+             json={"q": query, "num": num_results},
+             headers={"X-API-KEY": serper_key},
+             timeout=8,
+         )
+        data = resp.json()
         parts = []
-        for t, s in zip(titles[:num_results], snippets[:num_results]):
-            tc = re.sub(r'<[^>]+>', '', t).strip()
-            sc = re.sub(r'<[^>]+>', '', s).strip()
-            if tc and sc:
-                parts.append(f"• {tc}: {sc}")
-        if len(parts) >= 2:
+        for r in data.get("organic", [])[:num_results]:
+            title   = r.get("title", "")
+            snippet = r.get("snippet", "")
+            if title and snippet:
+                parts.append(f"• {title}: {snippet}")
+        if parts:
             return "\n\n".join(parts)
     except Exception as e:
-        logger.warning(f"DDG HTML failed: {e}")
+        logger.warning(f"Serper failed: {e}")
 
     # Method 2: Bing scrape
     try:
