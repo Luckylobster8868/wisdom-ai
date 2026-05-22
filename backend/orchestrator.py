@@ -104,14 +104,14 @@ def _web_search(query: str, num_results: int = 6) -> str:
 
     # Method 1: DDG HTML (works on some IPs)
     serper_key = os.getenv("SERPER_API_KEY", "")
-    if serper_key:
-      try:
-          resp = httpx.post(
-             "https://google.serper.dev/search",
-             json={"q": query, "num": num_results},
-             headers={"X-API-KEY": serper_key},
-             timeout=8,
-         )
+ if serper_key:
+    try:
+        resp = httpx.post(
+            "https://google.serper.dev/search",
+            json={"q": query, "num": num_results},
+            headers={"X-API-KEY": serper_key},
+            timeout=8,
+        )
         data = resp.json()
         parts = []
         for r in data.get("organic", [])[:num_results]:
@@ -121,7 +121,7 @@ def _web_search(query: str, num_results: int = 6) -> str:
                 parts.append(f"• {title}: {snippet}")
         if parts:
             return "\n\n".join(parts)
-      except Exception as e:
+    except Exception as e:
         logger.warning(f"Serper failed: {e}")
 
     # Method 2: Bing scrape
