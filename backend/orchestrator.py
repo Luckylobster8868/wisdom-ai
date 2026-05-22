@@ -99,62 +99,70 @@ def _gemini_vision(image_b64: str, question: str) -> str:
 
 # ── Direct web search ─────────────────────────────────────────────────────────
 def _web_search(query: str, num_results: int = 6) -> str:
-    """Search using multiple fallbacks since DDG blocks Render IPs."""
-    # Try SerpAPI-style DuckDuckGo HTML scraping
+    """Search using multiple methods."""
+    import re
+
+    # Method 1: DDG HTML (works on some IPs)
     try:
         resp = httpx.get(
             "https://html.duckduckgo.com/html/",
             params={"q": query},
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept": "text/html",
-            },
-            timeout=10,
-            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"},
+            timeout=8, follow_redirects=True,
         )
-        import re
-        # Extract result snippets from HTML
-        snippets = re.findall(
-            r'class="result__snippet"[^>]*>(.*?)</a>',
-            resp.text, re.DOTALL
-        )
-        titles = re.findall(
-            r'class="result__a"[^>]*>(.*?)</a>',
-            resp.text, re.DOTALL
-        )
+        snippets = re.findall(r'class="result__snippet">(.*?)</a>', resp.text, re.DOTALL)
+        titles   = re.findall(r'class="result__a"[^>]*>(.*?)</a>', resp.text, re.DOTALL)
         parts = []
-        for i, (t, s) in enumerate(zip(titles[:num_results], snippets[:num_results])):
-            t_clean = re.sub(r'<[^>]+>', '', t).strip()
-            s_clean = re.sub(r'<[^>]+>', '', s).strip()
-            if t_clean and s_clean:
-                parts.append(f"• {t_clean}\n  {s_clean}")
-        if parts:
+        for t, s in zip(titles[:num_results], snippets[:num_results]):
+            tc = re.sub(r'<[^>]+>', '', t).strip()
+            sc = re.sub(r'<[^>]+>', '', s).strip()
+            if tc and sc:
+                parts.append(f"• {tc}: {sc}")
+        if len(parts) >= 2:
             return "\n\n".join(parts)
     except Exception as e:
         logger.warning(f"DDG HTML failed: {e}")
 
-    # Fallback: Wikipedia API for factual queries
+    # Method 2: Bing scrape
     try:
-        search_resp = httpx.get(
+        resp = httpx.get(
+            "https://www.bing.com/search",
+            params={"q": query},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            timeout=8, follow_redirects=True,
+        )
+        captions = re.findall(r'<p class="b_algoSlug">(.*?)</p>', resp.text, re.DOTALL)
+        titles   = re.findall(r'<h2><a[^>]*>(.*?)</a></h2>', resp.text, re.DOTALL)
+        parts = []
+        for t, c in zip(titles[:num_results], captions[:num_results]):
+            tc = re.sub(r'<[^>]+>', '', t).strip()
+            cc = re.sub(r'<[^>]+>', '', c).strip()
+            if tc and cc:
+                parts.append(f"• {tc}: {cc}")
+        if len(parts) >= 2:
+            return "\n\n".join(parts)
+    except Exception as e:
+        logger.warning(f"Bing scrape failed: {e}")
+
+    # Method 3: Wikipedia
+    try:
+        resp = httpx.get(
             "https://en.wikipedia.org/w/api.php",
-            params={
-                "action": "opensearch", "search": query,
-                "limit": 3, "format": "json"
-            },
+            params={"action": "opensearch", "search": query, "limit": 5, "format": "json"},
             timeout=8,
         )
-        data = search_resp.json()
-        if data and len(data) >= 3:
-            results = []
-            for title, snippet in zip(data[1], data[2]):
-                if snippet:
-                    results.append(f"• {title}: {snippet}")
-            if results:
-                return "\n".join(results)
+        data = resp.json()
+        results = []
+        for title, snippet in zip(data[1], data[2]):
+            if snippet:
+                results.append(f"• {title}: {snippet}")
+        if results:
+            return "\n".join(results)
     except Exception as e:
-        logger.warning(f"Wikipedia fallback failed: {e}")
+        logger.warning(f"Wikipedia failed: {e}")
 
     return ""
+
 
 def _needs_search(message: str) -> bool:
     msg = message.lower()
