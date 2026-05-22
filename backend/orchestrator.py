@@ -99,32 +99,64 @@ def _gemini_vision(image_b64: str, question: str) -> str:
 
 # ── Direct web search ─────────────────────────────────────────────────────────
 def _web_search(query: str, num_results: int = 6) -> str:
-    """Search using multiple methods."""
+    """Search using Serper (primary) → DDG HTML → Bing → Wikipedia."""
     import re
 
-    # Method 1: DDG HTML (works on some IPs)
+    # Method 1: Serper API (Google results, most reliable)
     serper_key = os.getenv("SERPER_API_KEY", "")
- if serper_key:
+    if serper_key:
+        try:
+            resp = httpx.post(
+                "https://google.serper.dev/search",
+                json={"q": query, "num": num_results},
+                headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                timeout=10,
+            )
+            data = resp.json()
+            parts = []
+            # Answer box (most direct answer)
+            if data.get("answerBox"):
+                ab = data["answerBox"]
+                if ab.get("answer"):
+                    parts.append(f"Direct answer: {ab['answer']}")
+                elif ab.get("snippet"):
+                    parts.append(f"Summary: {ab['snippet']}")
+            # Organic results
+            for r in data.get("organic", [])[:num_results]:
+                title   = r.get("title", "")
+                snippet = r.get("snippet", "")
+                date    = r.get("date", "")
+                if title and snippet:
+                    date_str = f" ({date})" if date else ""
+                    parts.append(f"• {title}{date_str}: {snippet}")
+            if len(parts) >= 2:
+                logger.info(f"Serper returned {len(parts)} results")
+                return "\n\n".join(parts)
+        except Exception as e:
+            logger.warning(f"Serper failed: {e}")
+
+    # Method 2: DDG HTML scraping
     try:
-        resp = httpx.post(
-            "https://google.serper.dev/search",
-            json={"q": query, "num": num_results},
-            headers={"X-API-KEY": serper_key},
-            timeout=8,
+        resp = httpx.get(
+            "https://html.duckduckgo.com/html/",
+            params={"q": query},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            timeout=8, follow_redirects=True,
         )
-        data = resp.json()
+        snippets = re.findall(r'class="result__snippet">(.*?)</a>', resp.text, re.DOTALL)
+        titles   = re.findall(r'class="result__a"[^>]*>(.*?)</a>', resp.text, re.DOTALL)
         parts = []
-        for r in data.get("organic", [])[:num_results]:
-            title   = r.get("title", "")
-            snippet = r.get("snippet", "")
-            if title and snippet:
-                parts.append(f"• {title}: {snippet}")
-        if parts:
+        for t, s in zip(titles[:num_results], snippets[:num_results]):
+            tc = re.sub(r'<[^>]+>', '', t).strip()
+            sc = re.sub(r'<[^>]+>', '', s).strip()
+            if tc and sc:
+                parts.append(f"• {tc}: {sc}")
+        if len(parts) >= 2:
             return "\n\n".join(parts)
     except Exception as e:
-        logger.warning(f"Serper failed: {e}")
+        logger.warning(f"DDG HTML failed: {e}")
 
-    # Method 2: Bing scrape
+    # Method 3: Bing scrape
     try:
         resp = httpx.get(
             "https://www.bing.com/search",
@@ -132,7 +164,7 @@ def _web_search(query: str, num_results: int = 6) -> str:
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
             timeout=8, follow_redirects=True,
         )
-        captions = re.findall(r'<p class="b_algoSlug">(.*?)</p>', resp.text, re.DOTALL)
+        captions = re.findall(r'<p class="b_algoSlug"[^>]*>(.*?)</p>', resp.text, re.DOTALL)
         titles   = re.findall(r'<h2><a[^>]*>(.*?)</a></h2>', resp.text, re.DOTALL)
         parts = []
         for t, c in zip(titles[:num_results], captions[:num_results]):
@@ -143,27 +175,32 @@ def _web_search(query: str, num_results: int = 6) -> str:
         if len(parts) >= 2:
             return "\n\n".join(parts)
     except Exception as e:
-        logger.warning(f"Bing scrape failed: {e}")
+        logger.warning(f"Bing failed: {e}")
 
-    # Method 3: Wikipedia
+    # Method 4: Wikipedia opensearch
     try:
         resp = httpx.get(
             "https://en.wikipedia.org/w/api.php",
-            params={"action": "opensearch", "search": query, "limit": 5, "format": "json"},
+            params={
+                "action": "query", "list": "search",
+                "srsearch": query, "srlimit": num_results,
+                "format": "json", "utf8": 1,
+            },
             timeout=8,
         )
         data = resp.json()
         results = []
-        for title, snippet in zip(data[1], data[2]):
-            if snippet:
+        for item in data.get("query", {}).get("search", []):
+            title   = item.get("title", "")
+            snippet = re.sub(r'<[^>]+>', '', item.get("snippet", "")).strip()
+            if title and snippet:
                 results.append(f"• {title}: {snippet}")
         if results:
             return "\n".join(results)
     except Exception as e:
-        logger.warning(f"Wikipedia failed: {e}")
+        logger.warning(f"Wikipedia search failed: {e}")
 
     return ""
-
 
 def _needs_search(message: str) -> bool:
     msg = message.lower()
