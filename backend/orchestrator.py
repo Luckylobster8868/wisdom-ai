@@ -121,7 +121,7 @@ def _web_search(query: str, num_results: int = 6) -> str:
                 parts.append(f"• {title}: {snippet}")
         if parts:
             return "\n\n".join(parts)
-    except Exception as e:
+      except Exception as e:
         logger.warning(f"Serper failed: {e}")
 
     # Method 2: Bing scrape
