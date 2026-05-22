@@ -99,41 +99,62 @@ def _gemini_vision(image_b64: str, question: str) -> str:
 
 # ── Direct web search ─────────────────────────────────────────────────────────
 def _web_search(query: str, num_results: int = 6) -> str:
-    """Search DuckDuckGo and return formatted results. Falls back to instant API."""
-    try:
-        from duckduckgo_search import DDGS
-        results = []
-        with DDGS() as ddgs:
-            for r in ddgs.text(query, max_results=num_results):
-                title = r.get("title", "")
-                body  = r.get("body", "")[:400]
-                href  = r.get("href", "")
-                results.append(f"• {title}\n  {body}\n  Source: {href}")
-        if results:
-            return "\n\n".join(results[:num_results])
-    except Exception as e:
-        logger.warning(f"DDGS failed: {e}")
-
-    # Fallback: DuckDuckGo instant API
+    """Search using multiple fallbacks since DDG blocks Render IPs."""
+    # Try SerpAPI-style DuckDuckGo HTML scraping
     try:
         resp = httpx.get(
-            "https://api.duckduckgo.com/",
-            params={"q": query, "format": "json", "no_html": "1"},
+            "https://html.duckduckgo.com/html/",
+            params={"q": query},
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "text/html",
+            },
             timeout=10,
-            headers={"User-Agent": "WISDOM-AI/2.0"},
+            follow_redirects=True,
         )
-        data  = resp.json()
+        import re
+        # Extract result snippets from HTML
+        snippets = re.findall(
+            r'class="result__snippet"[^>]*>(.*?)</a>',
+            resp.text, re.DOTALL
+        )
+        titles = re.findall(
+            r'class="result__a"[^>]*>(.*?)</a>',
+            resp.text, re.DOTALL
+        )
         parts = []
-        if data.get("AbstractText"):
-            parts.append(data["AbstractText"])
-        for topic in data.get("RelatedTopics", [])[:5]:
-            if isinstance(topic, dict) and topic.get("Text"):
-                parts.append(f"• {topic['Text'][:300]}")
-        return "\n".join(parts)
+        for i, (t, s) in enumerate(zip(titles[:num_results], snippets[:num_results])):
+            t_clean = re.sub(r'<[^>]+>', '', t).strip()
+            s_clean = re.sub(r'<[^>]+>', '', s).strip()
+            if t_clean and s_clean:
+                parts.append(f"• {t_clean}\n  {s_clean}")
+        if parts:
+            return "\n\n".join(parts)
     except Exception as e:
-        logger.warning(f"DDG instant API also failed: {e}")
-        return ""
+        logger.warning(f"DDG HTML failed: {e}")
 
+    # Fallback: Wikipedia API for factual queries
+    try:
+        search_resp = httpx.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "opensearch", "search": query,
+                "limit": 3, "format": "json"
+            },
+            timeout=8,
+        )
+        data = search_resp.json()
+        if data and len(data) >= 3:
+            results = []
+            for title, snippet in zip(data[1], data[2]):
+                if snippet:
+                    results.append(f"• {title}: {snippet}")
+            if results:
+                return "\n".join(results)
+    except Exception as e:
+        logger.warning(f"Wikipedia fallback failed: {e}")
+
+    return ""
 
 def _needs_search(message: str) -> bool:
     msg = message.lower()
