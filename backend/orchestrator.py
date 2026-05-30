@@ -88,29 +88,22 @@ def _vision_analyze(image_b64: str, question: str) -> str:
         if not groq_key:
             return ""
 
-        resp = httpx.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            json={
-                "model": "llama-3.1-8b-instant",
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "You are WISDOM. The user has shared an image. Based on their question, provide a helpful educational response."
-                    },
-                    {
+            resp = httpx.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                json={
+                    "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+                    "messages": [{
                         "role": "user",
-                        "content": f"Image size: {width}x{height}px. User question: {question or 'Please describe and explain this image.'}"
-                    }
-                ],
-                "max_tokens": 800,
-                "temperature": 0.5,
-            },
-            headers={
-                "Authorization": f"Bearer {groq_key}",
-                "Content-Type": "application/json",
-            },
-            timeout=20,
-        )
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_data}"}},
+                            {"type": "text", "text": question or "Explain this image in detail."}
+                        ]
+                    }],
+                    "max_tokens": 1024,
+                },
+                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                timeout=30,
+           )
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"].strip()
 
