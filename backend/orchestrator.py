@@ -68,50 +68,81 @@ def _keywords(text: str, max_kw: int = 5) -> list[str]:
 
 # ── Direct Gemini vision ──────────────────────────────────────────────────────
 def _vision_analyze(image_b64: str, question: str) -> str:
-    """Vision via Mistral on OpenRouter — European AI, no Big Tech."""
-    openrouter_key = os.getenv("OPENROUTER_API_KEY", "")
-    if not openrouter_key:
-        return ""
+    """
+    Extract text/content from image using pytesseract OCR,
+    then analyze with Groq. Fully self-contained, no vision API.
+    """
     try:
+        import base64
+        from PIL import Image
+        import pytesseract
+        import io
+
+        # Decode base64 image
         img_data = image_b64
         if "base64," in img_data:
             img_data = img_data.split("base64,", 1)[1]
         elif "," in img_data and len(img_data.split(",")[0]) < 100:
             img_data = img_data.split(",", 1)[1]
 
-        payload = {
-            "model": "mistralai/mistral-small-3.1-24b-instruct:free",
-            "messages": [{
-                "role": "user",
-                "content": [
+        img_bytes = base64.b64decode(img_data)
+        img = Image.open(io.BytesIO(img_bytes))
+
+        # Extract text via OCR
+        extracted_text = pytesseract.image_to_string(img).strip()
+
+        # Get image basic info
+        width, height = img.size
+        mode = img.mode
+
+        # Build context for Groq
+        if extracted_text:
+            context = (
+                f"Image dimensions: {width}x{height}\n"
+                f"Text found in image:\n{extracted_text}\n\n"
+                f"Based on the above extracted text and image info, answer: {question}"
+            )
+        else:
+            context = (
+                f"Image dimensions: {width}x{height}, mode: {mode}\n"
+                f"No text was found in the image.\n"
+                f"Question about this image: {question}\n"
+                f"Describe what you can infer from the image metadata."
+            )
+
+        # Send to Groq for intelligent response
+        groq_key = os.getenv("GROQ_API_KEY", "")
+        if not groq_key:
+            return extracted_text or ""
+
+        resp = httpx.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            json={
+                "model": "llama-3.1-8b-instant",
+                "messages": [
                     {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:image/jpeg;base64,{img_data}"
-                        }
+                        "role": "system",
+                        "content": "You are WISDOM. Analyze the image information provided and give a helpful, detailed response."
                     },
                     {
-                        "type": "text",
-                        "text": question or "Describe and analyze this image in detail."
+                        "role": "user",
+                        "content": context
                     }
-                ]
-            }],
-            "max_tokens": 1500,
-        }
-        resp = httpx.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            json=payload,
-            headers={
-                "Authorization": f"Bearer {openrouter_key}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": "https://wisdom-ai-99q1.onrender.com",
+                ],
+                "max_tokens": 1000,
+                "temperature": 0.4,
             },
-            timeout=30,
+            headers={
+                "Authorization": f"Bearer {groq_key}",
+                "Content-Type": "application/json",
+            },
+            timeout=20,
         )
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"].strip()
+
     except Exception as e:
-        logger.warning(f"Mistral vision failed: {e}")
+        logger.warning(f"Vision analyze failed: {e}")
         return ""
 # ── Direct web search ─────────────────────────────────────────────────────────
 def _web_search(query: str, num_results: int = 6) -> str:
