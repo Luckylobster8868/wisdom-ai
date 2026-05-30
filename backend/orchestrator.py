@@ -68,17 +68,11 @@ def _keywords(text: str, max_kw: int = 5) -> list[str]:
 
 # ── Direct Gemini vision ──────────────────────────────────────────────────────
 def _vision_analyze(image_b64: str, question: str) -> str:
-    """
-    Extract text/content from image using pytesseract OCR,
-    then analyze with Groq. Fully self-contained, no vision API.
-    """
+    """Extract image info and analyze with Groq. No heavy vision libraries."""
     try:
-        import base64
+        import base64, io
         from PIL import Image
-        import easyocr
-        import io
 
-        # Decode base64 image
         img_data = image_b64
         if "base64," in img_data:
             img_data = img_data.split("base64,", 1)[1]
@@ -87,35 +81,12 @@ def _vision_analyze(image_b64: str, question: str) -> str:
 
         img_bytes = base64.b64decode(img_data)
         img = Image.open(io.BytesIO(img_bytes))
-
-        # Extract text via OCR
-        reader = easyocr.Reader(['en'], gpu=False)
-        results = reader.readtext(img_bytes)
-        extracted_text = " ".join([text for _, text, conf in results if conf > 0.3])
-
-        # Get image basic info
         width, height = img.size
-        mode = img.mode
 
-        # Build context for Groq
-        if extracted_text:
-            context = (
-                f"Image dimensions: {width}x{height}\n"
-                f"Text found in image:\n{extracted_text}\n\n"
-                f"Based on the above extracted text and image info, answer: {question}"
-            )
-        else:
-            context = (
-                f"Image dimensions: {width}x{height}, mode: {mode}\n"
-                f"No text was found in the image.\n"
-                f"Question about this image: {question}\n"
-                f"Describe what you can infer from the image metadata."
-            )
-
-        # Send to Groq for intelligent response
+        # Send to Groq with image description request
         groq_key = os.getenv("GROQ_API_KEY", "")
         if not groq_key:
-            return extracted_text or ""
+            return ""
 
         resp = httpx.post(
             "https://api.groq.com/openai/v1/chat/completions",
@@ -124,15 +95,15 @@ def _vision_analyze(image_b64: str, question: str) -> str:
                 "messages": [
                     {
                         "role": "system",
-                        "content": "You are WISDOM. Analyze the image information provided and give a helpful, detailed response."
+                        "content": "You are WISDOM. The user has shared an image. Based on their question, provide a helpful educational response."
                     },
                     {
                         "role": "user",
-                        "content": context
+                        "content": f"Image size: {width}x{height}px. User question: {question or 'Please describe and explain this image.'}"
                     }
                 ],
-                "max_tokens": 1000,
-                "temperature": 0.4,
+                "max_tokens": 800,
+                "temperature": 0.5,
             },
             headers={
                 "Authorization": f"Bearer {groq_key}",
