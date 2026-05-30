@@ -67,47 +67,52 @@ def _keywords(text: str, max_kw: int = 5) -> list[str]:
 
 
 # ── Direct Gemini vision ──────────────────────────────────────────────────────
-def _gemini_vision(image_b64: str, question: str) -> str:
-    """Call Gemini vision directly. Returns answer string or empty."""
-    gemini_key = os.getenv("GEMINI_API_KEY", "")
-    if not gemini_key:
+def _vision_analyze(image_b64: str, question: str) -> str:
+    """Vision via Mistral on OpenRouter — European AI, no Big Tech."""
+    openrouter_key = os.getenv("OPENROUTER_API_KEY", "")
+    if not openrouter_key:
         return ""
     try:
-        # Replace with:
         img_data = image_b64
-        # Strip any data URL prefix
         if "base64," in img_data:
-             img_data = img_data.split("base64,", 1)[1]
+            img_data = img_data.split("base64,", 1)[1]
         elif "," in img_data and len(img_data.split(",")[0]) < 100:
-             img_data = img_data.split(",", 1)[1]
-        # Clean whitespace
-        img_data = img_data.strip().replace("\n", "").replace(" ", "")
+            img_data = img_data.split(",", 1)[1]
+
         payload = {
-            "contents": [{
-                "parts": [
-                    {"inlineData": {"mimeType": "image/jpeg", "data": img_data}},
-                    {"text": question or "Describe and analyze this image in detail."}
+            "model": "mistralai/mistral-small-3.1-24b-instruct:free",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/jpeg;base64,{img_data}"
+                        }
+                    },
+                    {
+                        "type": "text",
+                        "text": question or "Describe and analyze this image in detail."
+                    }
                 ]
             }],
-            "generationConfig": {"maxOutputTokens": 1500, "temperature": 0.4}
+            "max_tokens": 1500,
         }
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta"
-            f"/models/gemini-2.0-flash:generateContent?key={gemini_key}"
+        resp = httpx.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {openrouter_key}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://wisdom-ai-99q1.onrender.com",
+            },
+            timeout=30,
         )
-        resp = httpx.post(url, json=payload, timeout=30)
         resp.raise_for_status()
-        if resp.status_code == 429:
-            time.sleep(2)
-            resp = httpx.post(url, json=payload, timeout=30)
-            resp.raise_for_status()
-        return resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-    # Replace with:
+        return resp.json()["choices"][0]["message"]["content"].strip()
     except Exception as e:
-            logger.warning(f"Gemini vision failed: {e} | img_data_length: {len(img_data) if 'img_data' in dir() else 'N/A'} | status: {getattr(resp, 'status_code', 'N/A') if 'resp' in dir() else 'N/A'}")
-            return ""
-
-
+        logger.warning(f"Mistral vision failed: {e}")
+        return ""
 # ── Direct web search ─────────────────────────────────────────────────────────
 def _web_search(query: str, num_results: int = 6) -> str:
     """Search using Serper (primary) → DDG HTML → Bing → Wikipedia."""
@@ -418,7 +423,7 @@ class SentientPipelineV2:
         t0       = time.time()
 
         if request.image_b64:
-            vision_text = _gemini_vision(request.image_b64, request.message)
+            vision_text = _vision_analyze(request.image_b64, request.message)
             if vision_text and len(vision_text) > 20:
                 timings["multimodal"] = int((time.time() - t0) * 1000)
                 self.memory.store(
