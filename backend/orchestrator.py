@@ -68,45 +68,47 @@ def _keywords(text: str, max_kw: int = 5) -> list[str]:
 
 # ── Direct Gemini vision ──────────────────────────────────────────────────────
 def _vision_analyze(image_b64: str, question: str) -> str:
-    """Extract image info and analyze with Groq. No heavy vision libraries."""
+    """Vision via Groq llama vision model."""
+    groq_key = os.getenv("GROQ_API_KEY", "")
+    if not groq_key:
+        return ""
     try:
-        import base64, io
-        from PIL import Image
-
         img_data = image_b64
         if "base64," in img_data:
             img_data = img_data.split("base64,", 1)[1]
         elif "," in img_data and len(img_data.split(",")[0]) < 100:
             img_data = img_data.split(",", 1)[1]
+        img_data = img_data.strip()
 
-        img_bytes = base64.b64decode(img_data)
-        img = Image.open(io.BytesIO(img_bytes))
-        width, height = img.size
-
-        # Send to Groq with image description request
-        groq_key = os.getenv("GROQ_API_KEY", "")
-        if not groq_key:
-            return ""
-
-            resp = httpx.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                json={
-                    "model": "llama-3.2-11b-vision-preview",
-                    "messages": [{
-                        "role": "user",
-                        "content": [
-                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_data}"}},
-                            {"type": "text", "text": question or "Explain this image in detail."}
-                        ]
-                    }],
-                    "max_tokens": 1024,
-                },
-                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                timeout=30,
-           )
+        payload = {
+            "model": "llama-3.2-11b-vision-preview",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{img_data}"}
+                    },
+                    {
+                        "type": "text",
+                        "text": question or "Describe and explain this image in detail."
+                    }
+                ]
+            }],
+            "max_tokens": 1024,
+            "temperature": 0.4,
+        }
+        resp = httpx.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {groq_key}",
+                "Content-Type": "application/json",
+            },
+            timeout=30,
+        )
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"].strip()
-
     except Exception as e:
         logger.warning(f"Vision analyze failed: {e}")
         return ""
