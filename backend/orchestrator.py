@@ -75,7 +75,7 @@ def _vision_analyze(image_b64: str, question: str) -> str:
     try:
         import base64
         from PIL import Image
-        import pytesseract
+        import easyocr
         import io
 
         # Decode base64 image
@@ -89,7 +89,9 @@ def _vision_analyze(image_b64: str, question: str) -> str:
         img = Image.open(io.BytesIO(img_bytes))
 
         # Extract text via OCR
-        extracted_text = pytesseract.image_to_string(img).strip()
+        reader = easyocr.Reader(['en'], gpu=False)
+        results = reader.readtext(img_bytes)
+        extracted_text = " ".join([text for _, text, conf in results if conf > 0.3])
 
         # Get image basic info
         width, height = img.size
