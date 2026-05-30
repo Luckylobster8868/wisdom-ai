@@ -91,7 +91,7 @@ def _vision_analyze(image_b64: str, question: str) -> str:
             resp = httpx.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 json={
-                    "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+                    "model": "llama-3.2-11b-vision-preview",
                     "messages": [{
                         "role": "user",
                         "content": [
