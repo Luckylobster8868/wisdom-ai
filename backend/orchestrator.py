@@ -463,7 +463,7 @@ class SentientPipelineV2:
                        multimodal    = True,
                        images        = [],
                     )
-                is_mm = True
+                
 
         elif request.image_url:
             r = self.multimodal.process_url(request.image_url)
