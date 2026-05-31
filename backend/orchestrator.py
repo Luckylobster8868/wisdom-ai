@@ -68,31 +68,42 @@ def _keywords(text: str, max_kw: int = 5) -> list[str]:
 
 # ── Direct Gemini vision ──────────────────────────────────────────────────────
 def _vision_analyze(image_b64: str, question: str) -> str:
-    """Vision via Groq llama vision model."""
     groq_key = os.getenv("GROQ_API_KEY", "")
     if not groq_key:
         return ""
     try:
+        import base64, io
+        from PIL import Image
+
+        # Decode and resize image to max 512px
         img_data = image_b64
         if "base64," in img_data:
             img_data = img_data.split("base64,", 1)[1]
         elif "," in img_data and len(img_data.split(",")[0]) < 100:
             img_data = img_data.split(",", 1)[1]
-        img_data = img_data.strip()
+
+        img_bytes = base64.b64decode(img_data.strip())
+        img = Image.open(io.BytesIO(img_bytes))
+
+        # Resize to max 512px on longest side
+        max_size = 512
+        ratio = min(max_size / img.width, max_size / img.height)
+        if ratio < 1:
+            new_size = (int(img.width * ratio), int(img.height * ratio))
+            img = img.resize(new_size, Image.LANCZOS)
+
+        # Convert back to base64
+        buffer = io.BytesIO()
+        img.save(buffer, format="JPEG", quality=85)
+        img_data = base64.b64encode(buffer.getvalue()).decode()
 
         payload = {
             "model": "llama-3.2-11b-vision-preview",
             "messages": [{
                 "role": "user",
                 "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{img_data}"}
-                    },
-                    {
-                        "type": "text",
-                        "text": question or "Describe and explain this image in detail."
-                    }
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_data}"}},
+                    {"type": "text", "text": question or "Explain this image in detail."}
                 ]
             }],
             "max_tokens": 1024,
@@ -101,10 +112,7 @@ def _vision_analyze(image_b64: str, question: str) -> str:
         resp = httpx.post(
             "https://api.groq.com/openai/v1/chat/completions",
             json=payload,
-            headers={
-                "Authorization": f"Bearer {groq_key}",
-                "Content-Type": "application/json",
-            },
+            headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
             timeout=30,
         )
         resp.raise_for_status()
