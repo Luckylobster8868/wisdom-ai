@@ -12,7 +12,7 @@ class GroqClient:
         if not cfg.providers.groq_api_key:
             raise RuntimeError("GROQ_API_KEY not set.")
         self.client  = Groq(api_key=cfg.providers.groq_api_key)
-        self.model   = cfg.providers.groq_default_model
+        self.model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
         self._tokens_used        = 0
         self._requests_this_min  = 0
         self._minute_start       = time.time()
