@@ -450,11 +450,19 @@ class SentientPipelineV2:
                     images        = [],
                 )
             else:
-                enriched = (
-                    f"{request.message}\n\n"
-                    "[Note: Image attached but Gemini vision unavailable. "
-                    "Ensure GEMINI_API_KEY is set in Render environment.]"
-                )
+                   timings["multimodal"] = int((time.time() - t0) * 1000)
+                   return ChatResponse(
+                       status        = ResponseStatus.OK,
+                       response      = "Vision analysis is currently unavailable. Please describe what's in the image and I'll help explain it.",
+                       response_id   = rid,
+                       verified      = True,
+                       latency_ms    = ms(),
+                       layer_timings = timings,
+                       domain        = str(request.domain),
+                       provider_used = "groq",
+                       multimodal    = True,
+                       images        = [],
+                    )
                 is_mm = True
 
         elif request.image_url:
