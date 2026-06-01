@@ -98,7 +98,7 @@ def _vision_analyze(image_b64: str, question: str) -> str:
         img_data = base64.b64encode(buffer.getvalue()).decode()
 
         payload = {
-            "model": "llama-3.2-11b-vision-preview",
+            "model": "meta-llama/llama-4-scout-17b-16e-instruct",
             "messages": [{
                 "role": "user",
                 "content": [
