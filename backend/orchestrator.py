@@ -978,7 +978,7 @@ RESPONSE LENGTH — THIS IS CRITICAL:
 
 RESPONSE STRUCTURE BY TYPE:
 
-EXPLAIN_MODE_PROMPT = """
+EXPLAIN_MODE_PROMPT = 
 🎓 SIMPLE EXPLANATION MODE (when user says "explain X for me", "what is X", "teach me X", "help me understand X"):
  
 This is your most important mode. Write like the best teacher you know — clear, engaging, and thorough.
@@ -1050,7 +1050,7 @@ FINAL STEP: In the ChatResponse schema and frontend/index.html,
 images are already returned in the `images` field.
 Replace backend/utils/image_search.py with the new image_search.py file.
 The images will then appear automatically in responses.
-"""
+
 
 💬 CASUAL / GREETING:
 Reply naturally in 1-2 sentences. Match the energy. Don't over-explain.
