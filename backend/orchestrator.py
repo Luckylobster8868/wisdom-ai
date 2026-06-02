@@ -995,7 +995,6 @@ GOAL: {plan.goal}
 {context_block}{history_block}{length_instruction}
 USER MESSAGE:
 {message}
-write with depth, clarity, and genuine expertise — minimum 500 words for any technical topic if asked for explain or in detail like words used only otherwise use simple words for conversation
 
 RESPONSE ():"""
 
