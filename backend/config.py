@@ -64,7 +64,7 @@ class Limits:
     # Text limits
     MAX_INPUT_CHARS:       int   = 4_000
     MIN_INPUT_CHARS:       int   = 2
-    MAX_RESPONSE_TOKENS:   int   = 2_048
+    MAX_RESPONSE_TOKENS:   int   = 4_096
     MAX_CONTEXT_CHARS:     int   = 6_000
     MAX_MEMORY_CONTEXT:    int   = 500    # words in episodic context
     MAX_KB_FACTS_IN_PROMPT:int   = 8
