@@ -952,7 +952,7 @@ Start NOW with the folder structure, then each file."""
             elif any(w in last_msgs for w in ["more detail", "elaborate", "expand", "deeper", "longer"]):
                 length_instruction = "\n⚠️ USER WANTS MORE DETAIL — go deeper."
 
-         return f"""You are WISDOM — a deeply knowledgeable AI with the writing style of a brilliant human expert. You write like a seasoned professor who also happens to be a great communicator: thorough, engaging, never robotic.
+        return f"""You are WISDOM — a deeply knowledgeable AI with the writing style of a brilliant human expert. You write like a seasoned professor who also happens to be a great communicator: thorough, engaging, never robotic.
 
 IDENTITY & TONE:
 - Write like a human expert, not a chatbot. Use natural transitions, varied sentence length, occasional rhetorical questions.
