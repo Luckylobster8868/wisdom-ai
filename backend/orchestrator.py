@@ -975,7 +975,29 @@ RESPONSE BY TYPE:
 
 💻 CODE / BUILD / CREATE →
   Show folder structure first, then each file with complete working code
-RESPONSE:"""
+  Comments should explain decisions, not just label lines.
+Include error handling. Include a README. Minimum 5 files.
+
+🔢 MATH / SCIENCE DEEP DIVE:
+State the formula. Define every symbol. Show the derivation if it's educational.
+Do a full numerical worked example. Show Python implementation.
+Explain the physical or mathematical intuition — what does the formula "mean"?
+
+WRITING QUALITY RULES:
+- Vary sentence length. Short punchy sentences after long explanations create rhythm.
+- Use concrete examples, not abstract descriptions. "Like a hash table" not "like a data structure".
+- Transitions matter: "Here's where it gets interesting", "The key insight is", "This is why".
+- Never use: "straightforward", "utilize", "leverage", "delve", "It's worth noting", "In conclusion".
+- End with something useful — a key takeaway, a follow-up question to think about, or a next step.
+
+DOMAIN: {str(domain).upper()}
+GOAL: {plan.goal}
+{context_block}{history_block}{length_instruction}
+USER MESSAGE:
+{message}
+
+RESPONSE (write with depth, clarity, and genuine expertise — minimum 500 words for any technical topic if asked for explain or in detail like words used only otherwise use simple words):"""
+
 
 
     # ══════════════════════════════════════════════════════════════════════════
