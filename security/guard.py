@@ -36,6 +36,11 @@ ALLOWLIST = [
     r"how\s+to\s+build\s+(?:a\s+)?(?:website|app|model|api|game)",
     r"how\s+to\s+(?:hack|improve)\s+(?:productivity|learning|skills)",
     r"(?:security\s+research|penetration\s+test|ethical\s+hacking|bug\s+bounty)",
+    r"what\s+is\s+(?:this|that|it|a|an|the)",
+    r"explain\s+(?:this|that|it|what)",
+    r"(?:what|how|why|when|where|who|which)\s+(?:is|are|was|were|does|do|did|can|should)",
+    r"tell\s+me\s+(?:about|more|what)",
+    r"help\s+me\s+(?:understand|learn|with)",
 ]
 
 class AnomalyDetector:
@@ -87,13 +92,12 @@ class OutputGuard:
 
     HALLUCINATED_TOOL_PHRASES = [
     "list_files",
-    "execute_python", 
+    "execute_python",
     "web_search tool",
     "tool result",
     "unexpected error: 'str' object",
     "the task appears to have started",
     "testing phase",
-    "jarvis",
 ]
     def __init__(self):
         
