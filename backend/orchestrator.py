@@ -363,7 +363,8 @@ class ParallelAPIRunner:
         }
         available = [p for p, k in provider_map.items() if os.getenv(k, "")]
 
-        if len(available) <= 1:
+        # Only run parallel if multiple providers available — otherwise single call avoids 429s
+        if len(available) <= 1 or task_type in ("coding",):
             return self.router.generate(
                 prompt, task_type=task_type,
                 temperature=temperature,
