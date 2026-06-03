@@ -56,7 +56,7 @@ class HippoRAG:
         self._init()
         logger.info("HippoRAG ready", extra={"backend": self._backend})
 
-   def _init(self):
+    def _init(self):
         if cfg.memory.use_supabase:
             try:
                 from supabase import create_client
@@ -77,7 +77,7 @@ class HippoRAG:
             self._backend   = "dict"
             self._store: dict = {}
 
-   def store(self, query: str, response: str, metadata: dict = None) -> str:
+    def store(self, query: str, response: str, metadata: dict = None) -> str:
         content = f"Q: {query}\nA: {response}"
         doc_id  = hashlib.sha256(content.encode()).hexdigest()[:16]
         meta    = metadata or {}
