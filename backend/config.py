@@ -62,7 +62,7 @@ class Limits:
     """All numeric constants in one place. Import this instead of hardcoding."""
 
     # Text limits
-    MAX_INPUT_CHARS:       int   = 4_000
+    MAX_INPUT_CHARS:       int   = 32_000
     MIN_INPUT_CHARS:       int   = 2
     MAX_RESPONSE_TOKENS:   int   = 4_096
     MAX_CONTEXT_CHARS:     int   = 6_000
