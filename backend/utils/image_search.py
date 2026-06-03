@@ -44,7 +44,7 @@ def get_topic_images(query: str, response_text: str, max_images: int = 3) -> lis
 
         resp = httpx.post(
             "https://google.serper.dev/images",
-            json={"q": search_query, "num": max_images + 2},
+            json={"q": search_query, "num": max_images + 2, "gl": "us", "hl": "en"},
             headers={
                 "X-API-KEY": serper_key,
                 "Content-Type": "application/json",
