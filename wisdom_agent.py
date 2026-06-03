@@ -1,0 +1,1133 @@
+"""
+WISDOM Jarvis Agent
+===================
+Run this on your LAPTOP. Gives WISDOM full Jarvis-level control.
+
+Capabilities:
+  - Open/close/switch any app
+  - Write, read, edit, delete files
+  - Run terminal commands, scripts
+  - Write & execute code on the fly
+  - Monitor processes, fix errors, retry
+  - Click, type, scroll, hotkeys (GUI)
+  - Web search, open URLs
+  - Take screenshots & read screen content
+  - Android phone control via ADB
+  - Multi-step task execution with monitoring
+  - File creation: .py, .js, .html, .txt, .md, .csv, .json, .yaml, .sh
+
+Install:
+    pip install fastapi uvicorn pyautogui pillow pyngrok psutil pyperclip adb-shell
+
+Run:
+    python wisdom_agent.py
+
+Prints a public URL — add to Render as DEVICE_AGENT_URL
+"""
+
+import os, sys, json, time, base64, subprocess, platform, threading, shutil, tempfile, re
+from typing import Optional, List, Dict, Any
+from fastapi import FastAPI, HTTPException, Header, Request
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+import uvicorn
+
+# ── Optional imports ─────────────────────────────────────────
+try:
+    import pyautogui
+    pyautogui.FAILSAFE = True
+    pyautogui.PAUSE = 0.05
+    PYAUTOGUI_OK = True
+except ImportError:
+    PYAUTOGUI_OK = False
+    print("⚠ pyautogui not installed — GUI control disabled")
+
+try:
+    from PIL import ImageGrab, Image
+    PIL_OK = True
+except ImportError:
+    PIL_OK = False
+
+try:
+    import psutil
+    PSUTIL_OK = True
+except ImportError:
+    PSUTIL_OK = False
+
+try:
+    import pyperclip
+    PYPERCLIP_OK = True
+except ImportError:
+    PYPERCLIP_OK = False
+
+# ── Config ────────────────────────────────────────────────────
+SECRET_KEY  = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
+PLATFORM    = platform.system()   # Windows / Darwin / Linux
+ADB_PATH    = os.getenv("ADB_PATH", "adb")
+
+app = FastAPI(title="WISDOM Jarvis Agent", version="2.0")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+# ── Task monitor state ────────────────────────────────────────
+_task_log: List[Dict] = []
+_running_procs: Dict[str, subprocess.Popen] = {}
+
+
+# ══════════════════════════════════════════════════════════════
+# MODELS
+# ══════════════════════════════════════════════════════════════
+
+class ActionRequest(BaseModel):
+    action: str
+    params: dict = {}
+    device: str = "laptop"
+
+class TaskRequest(BaseModel):
+    task: str           # natural language task description
+    steps: List[dict]   # pre-parsed steps from backend
+    device: str = "laptop"
+
+class ActionResult(BaseModel):
+    success: bool
+    output: str = ""
+    screenshot: Optional[str] = None
+    error: str = ""
+    data: Optional[dict] = None
+
+
+# ══════════════════════════════════════════════════════════════
+# SECURITY
+# ══════════════════════════════════════════════════════════════
+
+def verify_secret(x_secret: str = Header(None)):
+    if x_secret != SECRET_KEY:
+        raise HTTPException(status_code=403, detail="Invalid secret key")
+
+
+# ══════════════════════════════════════════════════════════════
+# HELPERS
+# ══════════════════════════════════════════════════════════════
+
+def take_screenshot_b64(resize=(1280, 720)) -> Optional[str]:
+    try:
+        if PIL_OK:
+            img = ImageGrab.grab()
+        elif PYAUTOGUI_OK:
+            img = pyautogui.screenshot()
+        else:
+            return None
+        img = img.resize(resize)
+        import io
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=70)
+        return base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return None
+
+
+def run_cmd(cmd: str, timeout: int = 30, cwd: str = None) -> tuple:
+    """Run shell command, return (success, output)."""
+    try:
+        result = subprocess.run(
+            cmd, shell=True, capture_output=True,
+            text=True, timeout=timeout, cwd=cwd
+        )
+        out = (result.stdout + result.stderr).strip()
+        return result.returncode == 0, out[:4000]
+    except subprocess.TimeoutExpired:
+        return False, "Command timed out"
+    except Exception as e:
+        return False, str(e)
+
+
+def find_window(title_substr: str) -> bool:
+    """Bring a window to focus by partial title match."""
+    if not PYAUTOGUI_OK:
+        return False
+    try:
+        import pygetwindow as gw
+        wins = gw.getWindowsWithTitle(title_substr)
+        if wins:
+            wins[0].activate()
+            time.sleep(0.3)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+# ══════════════════════════════════════════════════════════════
+# LAPTOP ACTIONS
+# ══════════════════════════════════════════════════════════════
+
+def laptop_action(action: str, params: dict) -> ActionResult:
+
+    # ── Open Application ──────────────────────────────────────
+    if action == "open_app":
+        app_name = params.get("app", "")
+        common = {
+            "chrome":    {"win": "chrome.exe",             "mac": "Google Chrome",    "lin": "google-chrome"},
+            "firefox":   {"win": "firefox.exe",            "mac": "Firefox",          "lin": "firefox"},
+            "edge":      {"win": "msedge.exe",             "mac": "Microsoft Edge",   "lin": "microsoft-edge"},
+            "vscode":    {"win": "code.exe",               "mac": "Visual Studio Code","lin": "code"},
+            "terminal":  {"win": "cmd.exe",                "mac": "Terminal",         "lin": "gnome-terminal"},
+            "notepad":   {"win": "notepad.exe",            "mac": "TextEdit",         "lin": "gedit"},
+            "explorer":  {"win": "explorer.exe",           "mac": "Finder",           "lin": "nautilus"},
+            "spotify":   {"win": "spotify.exe",            "mac": "Spotify",          "lin": "spotify"},
+            "discord":   {"win": "discord.exe",            "mac": "Discord",          "lin": "discord"},
+            "slack":     {"win": "slack.exe",              "mac": "Slack",            "lin": "slack"},
+            "zoom":      {"win": "zoom.exe",               "mac": "zoom.us",          "lin": "zoom"},
+            "calculator":{"win": "calc.exe",               "mac": "Calculator",       "lin": "gnome-calculator"},
+            "paint":     {"win": "mspaint.exe",            "mac": "Preview",          "lin": "gimp"},
+            "word":      {"win": "WINWORD.EXE",            "mac": "Microsoft Word",   "lin": "libreoffice --writer"},
+            "excel":     {"win": "EXCEL.EXE",              "mac": "Microsoft Excel",  "lin": "libreoffice --calc"},
+            "powerpoint":{"win": "POWERPNT.EXE",           "mac": "Microsoft PowerPoint","lin": "libreoffice --impress"},
+            "outlook":   {"win": "OUTLOOK.EXE",            "mac": "Microsoft Outlook","lin": "thunderbird"},
+            "task manager":{"win": "taskmgr.exe",          "mac": "Activity Monitor", "lin": "htop"},
+            "settings":  {"win": "ms-settings:",           "mac": "System Preferences","lin": "gnome-control-center"},
+            "whatsapp":  {"win": "WhatsApp.exe",           "mac": "WhatsApp",         "lin": "whatsapp-desktop"},
+            "telegram":  {"win": "Telegram.exe",           "mac": "Telegram",         "lin": "telegram-desktop"},
+        }
+        an_lower = app_name.lower()
+        matched = None
+        for key, paths in common.items():
+            if key in an_lower:
+                matched = paths
+                break
+
+        try:
+            if PLATFORM == "Windows":
+                cmd = matched["win"] if matched else app_name
+                if cmd.startswith("ms-"):
+                    os.startfile(cmd)
+                else:
+                    subprocess.Popen(cmd, shell=True)
+            elif PLATFORM == "Darwin":
+                cmd = matched["mac"] if matched else app_name
+                subprocess.Popen(["open", "-a", cmd])
+            else:
+                cmd = matched["lin"] if matched else app_name
+                subprocess.Popen(cmd.split(), shell=False)
+            time.sleep(0.8)
+            return ActionResult(success=True, output=f"Opened {app_name}")
+        except Exception as e:
+            return ActionResult(success=False, error=f"Could not open {app_name}: {e}")
+
+    # ── Close Application ─────────────────────────────────────
+    elif action == "close_app":
+        app_name = params.get("app", "")
+        try:
+            if PLATFORM == "Windows":
+                ok, out = run_cmd(f'taskkill /IM "{app_name}" /F')
+            elif PLATFORM == "Darwin":
+                ok, out = run_cmd(f'osascript -e \'quit app "{app_name}"\'')
+            else:
+                ok, out = run_cmd(f'pkill -f "{app_name}"')
+            return ActionResult(success=ok, output=out)
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Run Command ───────────────────────────────────────────
+    elif action == "run_command":
+        cmd     = params.get("command", "")
+        timeout = params.get("timeout", 30)
+        cwd     = params.get("cwd", None)
+        if not cmd:
+            return ActionResult(success=False, error="No command provided")
+        ok, out = run_cmd(cmd, timeout=timeout, cwd=cwd)
+        return ActionResult(success=ok, output=out)
+
+    # ── Run Command in Background ─────────────────────────────
+    elif action == "run_background":
+        cmd     = params.get("command", "")
+        name    = params.get("name", f"proc_{int(time.time())}")
+        cwd     = params.get("cwd", None)
+        try:
+            proc = subprocess.Popen(cmd, shell=True, cwd=cwd,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            _running_procs[name] = proc
+            return ActionResult(success=True, output=f"Started background task '{name}' (PID {proc.pid})")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Check Background Process Output ──────────────────────
+    elif action == "check_process":
+        name = params.get("name", "")
+        proc = _running_procs.get(name)
+        if not proc:
+            return ActionResult(success=False, error=f"No process '{name}'")
+        returncode = proc.poll()
+        if returncode is None:
+            return ActionResult(success=True, output=f"Process '{name}' still running (PID {proc.pid})")
+        try:
+            out, err = proc.stdout.read().decode()[:2000], proc.stderr.read().decode()[:500]
+        except Exception:
+            out, err = "", ""
+        return ActionResult(success=returncode == 0, output=out, error=err,
+                           data={"returncode": returncode})
+
+    # ── Kill Background Process ───────────────────────────────
+    elif action == "kill_process":
+        name = params.get("name", "")
+        proc = _running_procs.get(name)
+        if proc:
+            proc.terminate()
+            del _running_procs[name]
+            return ActionResult(success=True, output=f"Killed '{name}'")
+        # Try by PID
+        pid = params.get("pid")
+        if pid and PSUTIL_OK:
+            try:
+                psutil.Process(int(pid)).terminate()
+                return ActionResult(success=True, output=f"Killed PID {pid}")
+            except Exception as e:
+                return ActionResult(success=False, error=str(e))
+        return ActionResult(success=False, error=f"Process '{name}' not found")
+
+    # ── Write / Create File ───────────────────────────────────
+    elif action == "write_file":
+        path    = params.get("path", "")
+        content = params.get("content", "")
+        mode    = params.get("mode", "w")  # w=overwrite, a=append
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+            with open(path, mode, encoding="utf-8") as f:
+                f.write(content)
+            size = os.path.getsize(path)
+            return ActionResult(success=True, output=f"Written {size} bytes → {path}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Read File ─────────────────────────────────────────────
+    elif action == "read_file":
+        path    = params.get("path", "")
+        max_len = params.get("max_len", 5000)
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read(max_len)
+            return ActionResult(success=True, output=content,
+                               data={"size": os.path.getsize(path), "path": path})
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Edit File (find & replace) ────────────────────────────
+    elif action == "edit_file":
+        path    = params.get("path", "")
+        find    = params.get("find", "")
+        replace = params.get("replace", "")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+            if find not in content:
+                return ActionResult(success=False, error=f"Text not found in {path}")
+            new_content = content.replace(find, replace, 1)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(new_content)
+            return ActionResult(success=True, output=f"Edited {path}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Delete File ───────────────────────────────────────────
+    elif action == "delete_file":
+        path = params.get("path", "")
+        try:
+            if os.path.isfile(path):
+                os.remove(path)
+            elif os.path.isdir(path):
+                shutil.rmtree(path)
+            return ActionResult(success=True, output=f"Deleted {path}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── List Directory ────────────────────────────────────────
+    elif action == "list_dir":
+        path = params.get("path", ".")
+        try:
+            items = os.listdir(path)
+            details = []
+            for item in sorted(items)[:50]:
+                full = os.path.join(path, item)
+                kind = "dir" if os.path.isdir(full) else "file"
+                size = os.path.getsize(full) if kind == "file" else "-"
+                details.append(f"{kind:4}  {size:>10}  {item}")
+            return ActionResult(success=True, output="\n".join(details))
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Write + Run Code ──────────────────────────────────────
+    elif action == "run_code":
+        language = params.get("language", "python").lower()
+        code     = params.get("code", "")
+        timeout  = params.get("timeout", 30)
+
+        ext_map = {"python": "py", "javascript": "js", "bash": "sh",
+                   "node": "js", "typescript": "ts"}
+        ext = ext_map.get(language, "py")
+
+        with tempfile.NamedTemporaryFile(mode="w", suffix=f".{ext}",
+                                         delete=False, encoding="utf-8") as f:
+            f.write(code)
+            tmp_path = f.name
+
+        try:
+            if language in ("python", "py"):
+                cmd = f'python "{tmp_path}"'
+            elif language in ("javascript", "node", "js"):
+                cmd = f'node "{tmp_path}"'
+            elif language == "bash":
+                cmd = f'bash "{tmp_path}"'
+            elif language == "typescript":
+                cmd = f'ts-node "{tmp_path}"'
+            else:
+                cmd = f'python "{tmp_path}"'
+
+            ok, out = run_cmd(cmd, timeout=timeout)
+            return ActionResult(success=ok, output=out,
+                               data={"file": tmp_path, "language": language})
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass
+
+    # ── Monitor File for Changes ──────────────────────────────
+    elif action == "watch_file":
+        path     = params.get("path", "")
+        duration = params.get("duration", 5)
+        try:
+            mtime_before = os.path.getmtime(path)
+            time.sleep(duration)
+            mtime_after = os.path.getmtime(path)
+            changed = mtime_after != mtime_before
+            return ActionResult(success=True,
+                output=f"File {'CHANGED' if changed else 'unchanged'}: {path}",
+                data={"changed": changed})
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Type Text ─────────────────────────────────────────────
+    elif action == "type_text":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        text  = params.get("text", "")
+        delay = params.get("delay", 0.03)
+        try:
+            time.sleep(0.4)
+            # Use pyperclip for speed when possible
+            if PYPERCLIP_OK and len(text) > 20:
+                pyperclip.copy(text)
+                pyautogui.hotkey("ctrl", "v")
+            else:
+                pyautogui.typewrite(text, interval=delay)
+            return ActionResult(success=True, output=f"Typed: {text[:80]}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Click ─────────────────────────────────────────────────
+    elif action == "click":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        x      = params.get("x")
+        y      = params.get("y")
+        button = params.get("button", "left")
+        double = params.get("double", False)
+        try:
+            if x is not None and y is not None:
+                if double:
+                    pyautogui.doubleClick(x, y)
+                else:
+                    pyautogui.click(x, y, button=button)
+            else:
+                pyautogui.click(button=button)
+            return ActionResult(success=True, output=f"Clicked ({x}, {y})")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Right Click ───────────────────────────────────────────
+    elif action == "right_click":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        x = params.get("x", 0)
+        y = params.get("y", 0)
+        try:
+            pyautogui.rightClick(x, y)
+            return ActionResult(success=True, output=f"Right-clicked ({x}, {y})")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Press Key / Hotkey ────────────────────────────────────
+    elif action == "press_key":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        key    = params.get("key", "")
+        hotkey = params.get("hotkey", [])
+        try:
+            if hotkey:
+                pyautogui.hotkey(*hotkey)
+                return ActionResult(success=True, output=f"Hotkey: {'+'.join(hotkey)}")
+            else:
+                pyautogui.press(key)
+                return ActionResult(success=True, output=f"Pressed: {key}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Scroll ────────────────────────────────────────────────
+    elif action == "scroll":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        amount = params.get("amount", 3)
+        x      = params.get("x")
+        y      = params.get("y")
+        try:
+            if x and y:
+                pyautogui.scroll(amount, x=x, y=y)
+            else:
+                pyautogui.scroll(amount)
+            return ActionResult(success=True, output=f"Scrolled {amount}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Move Mouse ────────────────────────────────────────────
+    elif action == "move_mouse":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        x = params.get("x", 0)
+        y = params.get("y", 0)
+        try:
+            pyautogui.moveTo(x, y, duration=0.3)
+            return ActionResult(success=True, output=f"Mouse at ({x}, {y})")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Drag ──────────────────────────────────────────────────
+    elif action == "drag":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        try:
+            pyautogui.moveTo(params["x1"], params["y1"])
+            pyautogui.dragTo(params["x2"], params["y2"], duration=0.5, button="left")
+            return ActionResult(success=True, output="Dragged")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Screenshot ────────────────────────────────────────────
+    elif action == "screenshot":
+        b64 = take_screenshot_b64()
+        if b64:
+            return ActionResult(success=True, output="Screenshot taken", screenshot=b64)
+        return ActionResult(success=False, error="Screenshot failed — install Pillow")
+
+    # ── Screenshot Region ─────────────────────────────────────
+    elif action == "screenshot_region":
+        x1 = params.get("x1", 0)
+        y1 = params.get("y1", 0)
+        x2 = params.get("x2", 800)
+        y2 = params.get("y2", 600)
+        try:
+            if PIL_OK:
+                img = ImageGrab.grab(bbox=(x1, y1, x2, y2))
+            elif PYAUTOGUI_OK:
+                img = pyautogui.screenshot(region=(x1, y1, x2-x1, y2-y1))
+            else:
+                return ActionResult(success=False, error="PIL not installed")
+            import io
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=80)
+            b64 = base64.b64encode(buf.getvalue()).decode()
+            return ActionResult(success=True, output="Region screenshot taken", screenshot=b64)
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Read Screen Text (OCR) ────────────────────────────────
+    elif action == "read_screen":
+        try:
+            import pytesseract
+            if PIL_OK:
+                img = ImageGrab.grab()
+            else:
+                return ActionResult(success=False, error="PIL not installed")
+            text = pytesseract.image_to_string(img)
+            return ActionResult(success=True, output=text[:3000])
+        except ImportError:
+            return ActionResult(success=False, error="pytesseract not installed — pip install pytesseract")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Get/Set Clipboard ─────────────────────────────────────
+    elif action == "get_clipboard":
+        if not PYPERCLIP_OK:
+            return ActionResult(success=False, error="pyperclip not installed")
+        try:
+            return ActionResult(success=True, output=pyperclip.paste()[:2000])
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    elif action == "set_clipboard":
+        if not PYPERCLIP_OK:
+            return ActionResult(success=False, error="pyperclip not installed")
+        text = params.get("text", "")
+        try:
+            pyperclip.copy(text)
+            return ActionResult(success=True, output="Clipboard set")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Open URL ──────────────────────────────────────────────
+    elif action == "open_url":
+        url = params.get("url", "")
+        try:
+            import webbrowser
+            webbrowser.open(url)
+            return ActionResult(success=True, output=f"Opened: {url}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Web Search (opens browser) ────────────────────────────
+    elif action == "search_web":
+        query = params.get("query", "").replace(" ", "+")
+        engine = params.get("engine", "google")
+        urls = {
+            "google": f"https://www.google.com/search?q={query}",
+            "youtube": f"https://www.youtube.com/results?search_query={query}",
+            "github": f"https://github.com/search?q={query}",
+        }
+        url = urls.get(engine, urls["google"])
+        import webbrowser
+        webbrowser.open(url)
+        return ActionResult(success=True, output=f"Searching: {query}")
+
+    # ── System Info ───────────────────────────────────────────
+    elif action == "system_info":
+        info = {"platform": PLATFORM}
+        if PSUTIL_OK:
+            mem = psutil.virtual_memory()
+            disk = psutil.disk_usage("/")
+            bat = psutil.sensors_battery()
+            info.update({
+                "cpu_percent":    psutil.cpu_percent(interval=0.5),
+                "cpu_cores":      psutil.cpu_count(),
+                "memory_total_gb": round(mem.total / 1e9, 1),
+                "memory_used_pct": mem.percent,
+                "disk_total_gb":  round(disk.total / 1e9, 1),
+                "disk_used_pct":  disk.percent,
+                "battery":        f"{bat.percent:.0f}% {'charging' if bat.power_plugged else 'on battery'}" if bat else "no battery",
+                "running_processes": len(psutil.pids()),
+            })
+        return ActionResult(success=True, output=json.dumps(info, indent=2), data=info)
+
+    # ── List Running Processes ────────────────────────────────
+    elif action == "list_processes":
+        if not PSUTIL_OK:
+            ok, out = run_cmd("tasklist" if PLATFORM == "Windows" else "ps aux")
+            return ActionResult(success=ok, output=out)
+        procs = []
+        for p in psutil.process_iter(["pid", "name", "cpu_percent", "memory_percent"]):
+            try:
+                procs.append(f"{p.info['pid']:>6}  {p.info['cpu_percent']:>5.1f}%  {p.info['memory_percent']:>5.1f}%  {p.info['name']}")
+            except Exception:
+                pass
+        top = sorted(procs, key=lambda x: float(x.split()[1].rstrip("%")), reverse=True)[:20]
+        return ActionResult(success=True, output="PID    CPU%  MEM%  NAME\n" + "\n".join(top))
+
+    # ── Wait ──────────────────────────────────────────────────
+    elif action == "wait":
+        seconds = params.get("seconds", 1)
+        time.sleep(min(seconds, 10))
+        return ActionResult(success=True, output=f"Waited {seconds}s")
+
+    # ── Focus Window ──────────────────────────────────────────
+    elif action == "focus_window":
+        title = params.get("title", "")
+        ok = find_window(title)
+        return ActionResult(success=ok, output=f"Focused '{title}'" if ok else f"Window '{title}' not found")
+
+    # ── Send Notification ─────────────────────────────────────
+    elif action == "notify":
+        title   = params.get("title", "WISDOM")
+        message = params.get("message", "")
+        try:
+            if PLATFORM == "Windows":
+                run_cmd(f'powershell -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show(\'{message}\', \'{title}\')"')
+            elif PLATFORM == "Darwin":
+                run_cmd(f'osascript -e \'display notification "{message}" with title "{title}"\'')
+            else:
+                run_cmd(f'notify-send "{title}" "{message}"')
+            return ActionResult(success=True, output=f"Notification sent: {message}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Install Python Package ────────────────────────────────
+    elif action == "pip_install":
+        package = params.get("package", "")
+        ok, out = run_cmd(f'pip install {package}', timeout=60)
+        return ActionResult(success=ok, output=out)
+
+    # ── Git Operations ────────────────────────────────────────
+    elif action == "git":
+        subcmd  = params.get("subcmd", "status")  # status, add, commit, push, pull, clone
+        args    = params.get("args", "")
+        cwd     = params.get("cwd", ".")
+        ok, out = run_cmd(f"git {subcmd} {args}", cwd=cwd, timeout=30)
+        return ActionResult(success=ok, output=out)
+
+    # ── Read ZIP / Archive ────────────────────────────────────
+    elif action == "read_zip":
+        path     = params.get("path", "")
+        mode     = params.get("mode", "list")   # list | read | extract
+        filename = params.get("filename", "")   # specific file inside zip to read
+        dest     = params.get("dest", "")       # extract destination
+        max_len  = params.get("max_len", 4000)
+        try:
+            import zipfile, io
+            if not zipfile.is_zipfile(path):
+                return ActionResult(success=False, error=f"{path} is not a valid zip file")
+
+            with zipfile.ZipFile(path, "r") as zf:
+                members = zf.infolist()
+
+                if mode == "list":
+                    lines = []
+                    total_size = 0
+                    for m in members:
+                        kb = m.file_size / 1024
+                        lines.append(f"{'DIR ' if m.is_dir() else 'FILE'}  {kb:>8.1f} KB  {m.filename}")
+                        total_size += m.file_size
+                    summary = (
+                        f"Archive: {path}\n"
+                        f"Files: {len([m for m in members if not m.is_dir()])}, "
+                        f"Dirs: {len([m for m in members if m.is_dir()])}, "
+                        f"Total: {total_size/1024:.1f} KB\n\n"
+                        + "\n".join(lines[:200])
+                    )
+                    return ActionResult(success=True, output=summary,
+                                       data={"count": len(members),
+                                             "files": [m.filename for m in members if not m.is_dir()]})
+
+                elif mode == "read":
+                    if not filename:
+                        # Auto-read all readable text files up to max_len total
+                        readable_exts = {
+                            ".py", ".js", ".ts", ".html", ".css", ".json", ".yaml", ".yml",
+                            ".md", ".txt", ".sh", ".sql", ".go", ".rs", ".java", ".cpp",
+                            ".c", ".rb", ".php", ".xml", ".toml", ".csv", ".env",
+                            ".gitignore", ".dockerfile", "dockerfile", "makefile",
+                        }
+                        parts = []
+                        chars_used = 0
+                        for m in members:
+                            if m.is_dir():
+                                continue
+                            ext = os.path.splitext(m.filename)[1].lower()
+                            if ext not in readable_exts and m.filename.lower() not in readable_exts:
+                                continue
+                            if m.file_size > 200 * 1024:   # skip files > 200 KB
+                                parts.append(f"\n### {m.filename} (skipped — {m.file_size//1024} KB)\n")
+                                continue
+                            try:
+                                raw  = zf.read(m.filename)
+                                text = raw.decode("utf-8", errors="replace")
+                                remaining = max_len - chars_used
+                                if remaining <= 0:
+                                    parts.append(f"\n### {m.filename} (truncated — limit reached)\n")
+                                    continue
+                                snippet = text[:remaining]
+                                parts.append(f"\n### {m.filename}\n```\n{snippet}\n```")
+                                chars_used += len(snippet)
+                            except Exception as e:
+                                parts.append(f"\n### {m.filename} (read error: {e})\n")
+
+                        if not parts:
+                            return ActionResult(success=False,
+                                error="No readable text files found in zip")
+                        return ActionResult(success=True, output="".join(parts))
+
+                    else:
+                        # Read one specific file
+                        names = [m.filename for m in members]
+                        match = next((n for n in names if n == filename or n.endswith("/" + filename)), None)
+                        if not match:
+                            return ActionResult(success=False,
+                                error=f"'{filename}' not found in zip. Files: {', '.join(names[:20])}")
+                        raw  = zf.read(match)
+                        text = raw.decode("utf-8", errors="replace")[:max_len]
+                        return ActionResult(success=True, output=text,
+                                           data={"filename": match, "size": len(raw)})
+
+                elif mode == "extract":
+                    out_dir = dest or os.path.splitext(path)[0]
+                    zf.extractall(out_dir)
+                    return ActionResult(success=True,
+                        output=f"Extracted {len(members)} items to {out_dir}",
+                        data={"dest": out_dir, "count": len(members)})
+
+                else:
+                    return ActionResult(success=False, error=f"Unknown mode '{mode}'. Use: list | read | extract")
+
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Read TAR / GZ archive ─────────────────────────────────
+    elif action == "read_tar":
+        path     = params.get("path", "")
+        mode     = params.get("mode", "list")
+        filename = params.get("filename", "")
+        dest     = params.get("dest", "")
+        max_len  = params.get("max_len", 4000)
+        try:
+            import tarfile
+            with tarfile.open(path, "r:*") as tf:
+                members = tf.getmembers()
+
+                if mode == "list":
+                    lines = [
+                        f"{'DIR ' if m.isdir() else 'FILE'}  {m.size/1024:>8.1f} KB  {m.name}"
+                        for m in members
+                    ]
+                    return ActionResult(success=True,
+                        output=f"Archive: {path}\nItems: {len(members)}\n\n" + "\n".join(lines[:200]),
+                        data={"count": len(members)})
+
+                elif mode == "read":
+                    if filename:
+                        member = next((m for m in members if m.name == filename or m.name.endswith("/" + filename)), None)
+                        if not member:
+                            return ActionResult(success=False, error=f"'{filename}' not found")
+                        f = tf.extractfile(member)
+                        text = f.read().decode("utf-8", errors="replace")[:max_len] if f else ""
+                        return ActionResult(success=True, output=text)
+                    else:
+                        readable = {".py",".js",".ts",".html",".css",".json",".yaml",".yml",".md",".txt",".sh"}
+                        parts = []
+                        chars = 0
+                        for m in members:
+                            if m.isdir() or chars >= max_len: continue
+                            ext = os.path.splitext(m.name)[1].lower()
+                            if ext not in readable: continue
+                            try:
+                                f = tf.extractfile(m)
+                                if f:
+                                    text = f.read().decode("utf-8", errors="replace")
+                                    parts.append(f"\n### {m.name}\n```\n{text[:max_len - chars]}\n```")
+                                    chars += len(text)
+                            except Exception:
+                                pass
+                        return ActionResult(success=True, output="".join(parts) or "No readable files")
+
+                elif mode == "extract":
+                    out_dir = dest or os.path.splitext(os.path.splitext(path)[0])[0]
+                    tf.extractall(out_dir)
+                    return ActionResult(success=True, output=f"Extracted to {out_dir}")
+
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Unknown ───────────────────────────────────────────────
+    else:
+        return ActionResult(success=False, error=f"Unknown action: {action}")
+
+
+# ══════════════════════════════════════════════════════════════
+# PHONE ACTIONS (via ADB)
+# ══════════════════════════════════════════════════════════════
+
+def adb(cmd: list, timeout: int = 15) -> tuple:
+    try:
+        result = subprocess.run([ADB_PATH] + cmd, capture_output=True,
+                                text=True, timeout=timeout)
+        return result.returncode == 0, (result.stdout + result.stderr).strip()
+    except Exception as e:
+        return False, str(e)
+
+
+def phone_action(action: str, params: dict) -> ActionResult:
+    ok, out = adb(["devices"])
+    if "device" not in out:
+        return ActionResult(success=False,
+            error="Phone not connected. Enable wireless debugging and run: adb connect <phone-ip>:5555")
+
+    packages = {
+        "youtube": "com.google.android.youtube", "whatsapp": "com.whatsapp",
+        "instagram": "com.instagram.android", "chrome": "com.android.chrome",
+        "settings": "com.android.settings", "camera": "com.android.camera2",
+        "spotify": "com.spotify.music", "maps": "com.google.android.apps.maps",
+        "gmail": "com.google.android.gm", "photos": "com.google.android.apps.photos",
+        "calculator": "com.android.calculator2", "clock": "com.android.deskclock",
+        "messages": "com.google.android.apps.messaging", "phone": "com.android.dialer",
+        "play": "com.android.vending", "twitter": "com.twitter.android",
+        "telegram": "org.telegram.messenger", "netflix": "com.netflix.mediaclient",
+        "facebook": "com.facebook.katana", "tiktok": "com.zhiliaoapp.musically",
+        "files": "com.google.android.apps.nbu.files", "contacts": "com.android.contacts",
+    }
+    keycodes = {
+        "home": "KEYCODE_HOME", "back": "KEYCODE_BACK",
+        "volume_up": "KEYCODE_VOLUME_UP", "volume_down": "KEYCODE_VOLUME_DOWN",
+        "power": "KEYCODE_POWER", "enter": "KEYCODE_ENTER",
+        "recent": "KEYCODE_APP_SWITCH", "menu": "KEYCODE_MENU",
+        "brightness_up": "KEYCODE_BRIGHTNESS_UP", "brightness_down": "KEYCODE_BRIGHTNESS_DOWN",
+    }
+
+    if action == "open_app":
+        app_name = params.get("app", "").lower()
+        package  = packages.get(app_name, params.get("package", app_name))
+        ok, out  = adb(["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"])
+        return ActionResult(success=ok, output=f"Opened {app_name}" if ok else "", error=out if not ok else "")
+
+    elif action == "close_app":
+        app_name = params.get("app", "").lower()
+        package  = packages.get(app_name, app_name)
+        ok, out  = adb(["shell", "am", "force-stop", package])
+        return ActionResult(success=ok, output=f"Closed {app_name}" if ok else "", error=out if not ok else "")
+
+    elif action == "tap":
+        ok, out = adb(["shell", "input", "tap", str(params.get("x", 500)), str(params.get("y", 500))])
+        return ActionResult(success=ok, output="Tapped" if ok else "", error=out if not ok else "")
+
+    elif action == "long_press":
+        x = params.get("x", 500); y = params.get("y", 500); dur = params.get("duration", 1000)
+        ok, out = adb(["shell", "input", "swipe", str(x), str(y), str(x), str(y), str(dur)])
+        return ActionResult(success=ok, output="Long pressed" if ok else "", error=out if not ok else "")
+
+    elif action == "swipe":
+        ok, out = adb(["shell", "input", "swipe",
+            str(params.get("x1", 500)), str(params.get("y1", 800)),
+            str(params.get("x2", 500)), str(params.get("y2", 200)),
+            str(params.get("duration", 300))])
+        return ActionResult(success=ok, output="Swiped" if ok else "", error=out if not ok else "")
+
+    elif action == "type_text":
+        text = params.get("text", "").replace(" ", "%s").replace("'", "\\'")
+        ok, out = adb(["shell", "input", "text", text])
+        return ActionResult(success=ok, output="Typed on phone" if ok else "", error=out if not ok else "")
+
+    elif action == "press_key":
+        key     = params.get("key", "")
+        keycode = keycodes.get(key.lower(), key.upper())
+        ok, out = adb(["shell", "input", "keyevent", keycode])
+        return ActionResult(success=ok, output=f"Pressed {key}" if ok else "", error=out if not ok else "")
+
+    elif action == "screenshot":
+        ok, _ = adb(["shell", "screencap", "-p", "/sdcard/wisdom_shot.png"])
+        if ok:
+            ok2, _ = adb(["pull", "/sdcard/wisdom_shot.png", "/tmp/wisdom_shot.png"])
+            if ok2:
+                with open("/tmp/wisdom_shot.png", "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode()
+                return ActionResult(success=True, output="Phone screenshot taken", screenshot=b64)
+        return ActionResult(success=False, error="Screenshot failed")
+
+    elif action == "get_screen_text":
+        ok, _ = adb(["shell", "uiautomator", "dump", "/sdcard/wisdom_ui.xml"])
+        if ok:
+            ok2, _ = adb(["pull", "/sdcard/wisdom_ui.xml", "/tmp/wisdom_ui.xml"])
+            if ok2:
+                try:
+                    import xml.etree.ElementTree as ET
+                    tree  = ET.parse("/tmp/wisdom_ui.xml")
+                    texts = [n.get("text", "") for n in tree.iter() if n.get("text")]
+                    return ActionResult(success=True, output="\n".join(t for t in texts if t)[:2000])
+                except Exception:
+                    pass
+        return ActionResult(success=False, error="UI dump failed")
+
+    elif action == "run_shell":
+        cmd     = params.get("command", "")
+        ok, out = adb(["shell", cmd])
+        return ActionResult(success=ok, output=out)
+
+    elif action == "push_file":
+        local_path  = params.get("local", "")
+        remote_path = params.get("remote", "/sdcard/")
+        ok, out     = adb(["push", local_path, remote_path])
+        return ActionResult(success=ok, output=out)
+
+    elif action == "pull_file":
+        remote_path = params.get("remote", "")
+        local_path  = params.get("local", "/tmp/wisdom_pull")
+        ok, out     = adb(["pull", remote_path, local_path])
+        return ActionResult(success=ok, output=out)
+
+    elif action == "wake_screen":
+        adb(["shell", "input", "keyevent", "KEYCODE_WAKEUP"])
+        return ActionResult(success=True, output="Screen woken")
+
+    elif action == "connect_wifi":
+        ip   = params.get("ip", "")
+        port = params.get("port", "5555")
+        ok, out = adb(["connect", f"{ip}:{port}"])
+        return ActionResult(success=ok, output=out)
+
+    elif action == "install_apk":
+        ok, out = adb(["install", params.get("path", "")])
+        return ActionResult(success=ok, output=out)
+
+    elif action == "get_battery":
+        ok, out = adb(["shell", "dumpsys", "battery"])
+        return ActionResult(success=ok, output=out[:500])
+
+    else:
+        return ActionResult(success=False, error=f"Unknown phone action: {action}")
+
+
+# ══════════════════════════════════════════════════════════════
+# MULTI-STEP TASK EXECUTOR (Jarvis mode)
+# ══════════════════════════════════════════════════════════════
+
+def execute_task(task_req: TaskRequest) -> dict:
+    """
+    Execute a sequence of steps, monitor results, retry on failure.
+    Returns full execution log.
+    """
+    results = []
+    screenshot_b64 = None
+    failed_steps   = []
+
+    for i, step in enumerate(task_req.steps):
+        action  = step.get("action", "")
+        params  = step.get("params", {})
+        device  = step.get("device", task_req.device)
+        retries = step.get("retries", 1)
+
+        for attempt in range(retries):
+            if device == "phone":
+                result = phone_action(action, params)
+            else:
+                result = laptop_action(action, params)
+
+            if result.success:
+                results.append({
+                    "step": i + 1, "action": action, "status": "ok",
+                    "output": result.output[:200]
+                })
+                if result.screenshot:
+                    screenshot_b64 = result.screenshot
+                break
+            else:
+                if attempt < retries - 1:
+                    time.sleep(0.5)
+                else:
+                    results.append({
+                        "step": i + 1, "action": action, "status": "failed",
+                        "error": result.error[:200]
+                    })
+                    failed_steps.append(action)
+
+        # Small delay between steps
+        if i < len(task_req.steps) - 1:
+            time.sleep(step.get("delay", 0.3))
+
+    all_ok = len(failed_steps) == 0
+    summary = (
+        f"✅ All {len(task_req.steps)} steps completed"
+        if all_ok else
+        f"⚠️ {len(task_req.steps) - len(failed_steps)}/{len(task_req.steps)} steps succeeded"
+    )
+
+    return {
+        "success": all_ok,
+        "summary": summary,
+        "results": results,
+        "screenshot": screenshot_b64,
+        "failed": failed_steps,
+    }
+
+
+# ══════════════════════════════════════════════════════════════
+# API ROUTES
+# ══════════════════════════════════════════════════════════════
+
+@app.get("/")
+def health():
+    caps = ["file_ops", "terminal", "screenshots", "web_search", "code_execution"]
+    if PYAUTOGUI_OK:  caps.append("gui_control")
+    if PSUTIL_OK:     caps.append("process_monitor")
+    if PYPERCLIP_OK:  caps.append("clipboard")
+    ok, out = adb(["devices"])
+    if "device" in out: caps.append("phone_adb")
+    return {
+        "status":       "online",
+        "platform":     PLATFORM,
+        "pyautogui":    PYAUTOGUI_OK,
+        "capabilities": caps,
+        "running_procs": list(_running_procs.keys()),
+    }
+
+@app.post("/action", response_model=ActionResult)
+def execute_action(req: ActionRequest, x_secret: str = Header(None)):
+    verify_secret(x_secret)
+    _task_log.append({"time": time.time(), "action": req.action, "device": req.device})
+    if req.device == "phone":
+        return phone_action(req.action, req.params)
+    return laptop_action(req.action, req.params)
+
+@app.post("/task")
+def execute_task_route(req: TaskRequest, x_secret: str = Header(None)):
+    verify_secret(x_secret)
+    return execute_task(req)
+
+@app.get("/screenshot")
+def quick_screenshot(x_secret: str = Header(None)):
+    verify_secret(x_secret)
+    return laptop_action("screenshot", {})
+
+@app.get("/status")
+def agent_status(x_secret: str = Header(None)):
+    verify_secret(x_secret)
+    result = laptop_action("system_info", {})
+    return {
+        "system": json.loads(result.output) if result.success else {},
+        "running_tasks": list(_running_procs.keys()),
+        "recent_actions": _task_log[-10:],
+    }
+
+@app.get("/processes")
+def list_processes(x_secret: str = Header(None)):
+    verify_secret(x_secret)
+    return laptop_action("list_processes", {})
+
+@app.delete("/process/{name}")
+def kill_process(name: str, x_secret: str = Header(None)):
+    verify_secret(x_secret)
+    return laptop_action("kill_process", {"name": name})
+
+
+# ══════════════════════════════════════════════════════════════
+# STARTUP
+# ══════════════════════════════════════════════════════════════
+
+def start_ngrok():
+    try:
+        from pyngrok import ngrok
+        token = os.getenv("NGROK_TOKEN", "")
+        if token:
+            ngrok.set_auth_token(token)
+        tunnel = ngrok.connect(8765, "http")
+        url = tunnel.public_url
+        print(f"\n{'='*60}")
+        print(f"  WISDOM Jarvis Agent is ONLINE!")
+        print(f"  Public URL : {url}")
+        print(f"  Render env : DEVICE_AGENT_URL={url}")
+        print(f"  Secret key : {SECRET_KEY}")
+        print(f"  Capabilities: {', '.join(['gui', 'files', 'code', 'monitor', 'phone'])}")
+        print(f"{'='*60}\n")
+        return url
+    except ImportError:
+        print(f"\n⚠  pyngrok not installed — running locally at http://localhost:8765")
+        print(f"   pip install pyngrok")
+    except Exception as e:
+        print(f"\n⚠  ngrok failed: {e} — running locally at http://localhost:8765")
+
+
+if __name__ == "__main__":
+    print(f"\n🤖 WISDOM Jarvis Agent starting...")
+    print(f"   Platform  : {PLATFORM}")
+    print(f"   GUI control: {'✓' if PYAUTOGUI_OK else '✗  pip install pyautogui'}")
+    print(f"   Monitoring : {'✓' if PSUTIL_OK else '✗  pip install psutil'}")
+    print(f"   Clipboard  : {'✓' if PYPERCLIP_OK else '✗  pip install pyperclip'}")
+
+    # Check phone
+    ok, out = adb(["devices"])
+    print(f"   Phone (ADB): {'✓ connected' if 'device' in out else '✗  run: adb connect <phone-ip>:5555'}")
+
+    threading.Thread(target=start_ngrok, daemon=True).start()
+    time.sleep(2)
+    uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning")
