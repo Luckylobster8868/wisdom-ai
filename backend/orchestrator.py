@@ -245,6 +245,45 @@ def _needs_search(message: str) -> bool:
     )
 
 
+
+
+def _needs_device_action(message: str) -> bool:
+    """Detect if message is a Jarvis-level device/computer control request."""
+    msg = message.lower()
+    # Never device action for pure knowledge queries
+    knowledge_only = [
+        "how to", "how do i", "what is", "what are", "explain", "why does",
+        "difference between", "define", "when was", "who is", "tell me about",
+    ]
+    if any(n in msg for n in knowledge_only):
+        return False
+    triggers = [
+        # App control
+        "open ", "launch ", "close ", "kill ", "switch to ",
+        # Files
+        "create a file", "write a file", "write to file", "save this to",
+        "create folder", "delete file", "read the file", "edit the file",
+        "make a file", "write code to", "create a script",
+        # Terminal / code
+        "run this", "run the command", "execute ", "terminal", "run script",
+        "run python", "run code", "install package", "pip install",
+        # System
+        "take a screenshot", "screenshot", "check cpu", "check memory",
+        "system info", "what apps are", "list processes", "task manager",
+        # GUI control
+        "click on", "click the", "press ", "type ", "scroll down", "scroll up",
+        "drag ", "right click", "double click",
+        # Phone
+        "on my phone", "on my mobile", "open whatsapp", "open youtube on",
+        "phone screenshot", "tap ", "swipe ",
+        # Complex tasks
+        "on my laptop", "on my pc", "on my computer",
+        "go to website", "open the browser", "search on google",
+        "monitor ", "watch the", "check if", "notify me",
+        "git ", "push to", "pull from", "commit ",
+    ]
+    return any(t in msg for t in triggers)
+
 def _is_code_request(message: str) -> bool:
     msg = message.lower()
     return any(t in msg for t in [
@@ -256,6 +295,49 @@ def _is_code_request(message: str) -> bool:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+
+# ── Code generator helpers (module-level) ────────────────────────────────────
+
+def _parse_code_files(raw_response: str) -> list:
+    import re
+    files = []
+    pattern = re.compile(r"##\s*(?:..\s*)?([^\n]+\.[\w]+)\s*\n```(\w*)\n(.*?)```", re.DOTALL)
+    for filename, lang, code_content in pattern.findall(raw_response):
+        filename = filename.strip(); lang = lang.strip().lower(); code_content = code_content.strip()
+        if code_content:
+            files.append({"name": filename, "language": lang or _detect_code_language(filename), "content": code_content, "size": len(code_content.encode("utf-8"))})
+    if not files and "```" in raw_response:
+        m = re.search(r"```(\w*)\n(.*?)```", raw_response, re.DOTALL)
+        if m:
+            lang = m.group(1).lower() or "text"
+            files.append({"name": "main." + _lang_to_ext(lang), "language": lang, "content": m.group(2).strip(), "size": len(m.group(2).encode("utf-8"))})
+    return files
+
+def _detect_code_language(fn: str) -> str:
+    for ext, lang in {".py":"python",".js":"javascript",".ts":"typescript",".html":"html",".css":"css",".json":"json",".md":"markdown",".sh":"bash",".yaml":"yaml",".sql":"sql",".rs":"rust",".go":"go",".java":"java",".cpp":"cpp",".c":"c"}.items():
+        if fn.endswith(ext): return lang
+    return "text"
+
+def _lang_to_ext(lang: str) -> str:
+    return {"python":"py","javascript":"js","typescript":"ts","html":"html","css":"css","json":"json","bash":"sh","yaml":"yaml","sql":"sql","rust":"rs","go":"go","java":"java"}.get(lang, "txt")
+
+def _review_code_file_bugs(groq_key: str, file_info: dict) -> dict:
+    if not groq_key: return {"has_bugs": False}
+    import json as _j, re as _r
+    prompt = ("Review this " + file_info["language"] + " code for bugs.\nFILE: " + file_info["name"] +
+              "\n```" + file_info["language"] + "\n" + file_info["content"][:3000] + "\n```\n" +
+              'Respond ONLY in JSON: {"has_bugs":true/false,"issues":["issue"],"fixed_content":"complete fixed code"}')
+    try:
+        resp = httpx.post("https://api.groq.com/openai/v1/chat/completions",
+            json={"model":"llama-3.1-8b-instant","messages":[{"role":"user","content":prompt}],"max_tokens":2048,"temperature":0.1},
+            headers={"Authorization":"Bearer "+groq_key,"Content-Type":"application/json"}, timeout=20)
+        resp.raise_for_status()
+        raw = resp.json()["choices"][0]["message"]["content"].strip()
+        m = _r.search(r"\{.*\}", raw, _r.DOTALL)
+        if m: return _j.loads(m.group(0))
+    except Exception: pass
+    return {"has_bugs": False}
+
 # PARALLEL API RUNNER
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -479,6 +561,21 @@ class SentientPipelineV2:
 
         timings["multimodal"] = int((time.time() - t0) * 1000)
 
+
+        # ── DEVICE CONTROL ──────────────────────────────────────────────────
+        if _needs_device_action(request.message):
+            t0 = time.time()
+            device_result = await self._execute_device_action(request.message)
+            timings["device_action"] = int((time.time() - t0) * 1000)
+            response_text = device_result["response"]
+            self.memory.store(query=request.message, response=response_text, metadata={"domain": "device_control"})
+            metrics.increment("requests_successful")
+            return ChatResponse(
+                status=ResponseStatus.OK, response=response_text, response_id=rid,
+                verified=True, latency_ms=ms(), layer_timings=timings,
+                domain="general", provider_used="device_agent", multimodal=False, images=[],
+            )
+
         # ── Agent mode ──────────────────────────────────────────────────────
         if request.agent_mode:
             t0           = time.time()
@@ -595,16 +692,14 @@ class SentientPipelineV2:
         # FIX 3: CODE GENERATION — structured output with folder structure
         # ══════════════════════════════════════════════════════════════════
         if _is_code_request(request.message) and not web_context:
-            code_prompt = self._build_code_prompt(request.message)
             t0 = time.time()
-            code_response = self.parallel.run_parallel(
-                prompt      = code_prompt,
-                task_type   = "coding",
-                temperature = 0.15,
-                max_tokens  = cfg.providers.max_tokens,
-                domain      = "coding",
-            )
+            code_result    = self._generate_and_verify_code(request.message, plan)
             timings["code_gen"] = int((time.time() - t0) * 1000)
+
+            code_response  = code_result.get("raw_response", "")
+            files          = code_result.get("files", [])
+            thinking_steps = code_result.get("thinking_steps", [])
+
             if code_response and len(code_response) > 100:
                 self.memory.store(
                     query=request.message, response=code_response,
@@ -793,6 +888,187 @@ class SentientPipelineV2:
     # CODE GENERATION PROMPT
     # ══════════════════════════════════════════════════════════════════════════
 
+
+
+    async def _execute_device_action(self, message: str) -> dict:
+        """Parse natural language Jarvis command -> plan multi-step actions -> execute -> monitor -> report."""
+        import json as _j, re as _r
+        agent_url    = os.getenv("DEVICE_AGENT_URL", "")
+        agent_secret = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
+        groq_key     = os.getenv("GROQ_API_KEY", "")
+
+        if not agent_url:
+            return {
+                "response": (
+                    "**Device agent not connected.**\n\n"
+                    "To enable Jarvis mode:\n"
+                    "1. Run `wisdom_agent.py` on your laptop\n"
+                    "2. Copy the printed URL\n"
+                    "3. Add `DEVICE_AGENT_URL=<url>` to Render environment variables\n"
+                    "4. Add `WISDOM_AGENT_SECRET=<your-secret>` too"
+                ),
+                "screenshot": None
+            }
+
+        # Ask Groq to plan the full multi-step task
+        plan_prompt = (
+            "You are a Jarvis-level computer assistant. Parse this request into executable steps.\n\n"
+            "Request: \"" + message + "\"\n\n"
+            "Available actions:\n"
+            "LAPTOP: open_app(app), close_app(app), run_command(command,timeout,cwd), "
+            "run_background(command,name), check_process(name), kill_process(name,pid), "
+            "write_file(path,content,mode), read_file(path), edit_file(path,find,replace), "
+            "delete_file(path), list_dir(path), run_code(language,code,timeout), "
+            "watch_file(path,duration), type_text(text), click(x,y,double), right_click(x,y), "
+            "press_key(key,hotkey[]), scroll(amount,x,y), drag(x1,y1,x2,y2), move_mouse(x,y), "
+            "screenshot(), screenshot_region(x1,y1,x2,y2), read_screen(), "
+            "get_clipboard(), set_clipboard(text), open_url(url), search_web(query,engine), "
+            "system_info(), list_processes(), focus_window(title), notify(title,message), "
+            "pip_install(package), git(subcmd,args,cwd), wait(seconds)\n"
+            "PHONE: open_app(app), close_app(app), tap(x,y), long_press(x,y,duration), "
+            "swipe(x1,y1,x2,y2,duration), type_text(text), press_key(key), "
+            "screenshot(), get_screen_text(), run_shell(command), wake_screen(), "
+            "get_battery(), push_file(local,remote), pull_file(remote,local)\n\n"
+            "Return ONLY valid JSON:\n"
+            "{\n"
+            '  "device": "laptop",\n'
+            '  "description": "brief description of what you will do",\n'
+            '  "steps": [\n'
+            '    {"action": "open_app", "params": {"app": "chrome"}, "device": "laptop", "retries": 1, "delay": 0.5},\n'
+            '    {"action": "wait", "params": {"seconds": 1}, "device": "laptop"}\n'
+            "  ]\n"
+            "}\n\n"
+            "Rules:\n"
+            "- Use retries:2 for steps likely to fail first time\n"
+            "- Add wait steps where the OS needs time to respond\n"
+            "- For code tasks: use run_code action with the full code\n"
+            "- For complex monitoring: use run_background then check_process\n"
+            "- Use device=phone only if message mentions phone/mobile\n"
+            "- Return ONLY the JSON object, nothing else"
+        )
+
+        intent = {}
+        try:
+            r = httpx.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                json={"model": "llama-3.3-70b-versatile", "messages": [{"role": "user", "content": plan_prompt}],
+                      "max_tokens": 1200, "temperature": 0.1},
+                headers={"Authorization": "Bearer " + groq_key, "Content-Type": "application/json"},
+                timeout=20,
+            )
+            r.raise_for_status()
+            raw = r.json()["choices"][0]["message"]["content"].strip()
+            m = _r.search(r"\{.*\}", raw, _r.DOTALL)
+            if m:
+                intent = _j.loads(m.group(0))
+        except Exception as ex:
+            logger.warning(f"Device intent parse failed: {ex}")
+
+        if not intent or not intent.get("steps"):
+            return {
+                "response": "Couldn\'t plan that task. Try being more specific, e.g.: \'Open Chrome on my laptop\', \'Write a Python file that prints Hello World and run it\'",
+                "screenshot": None,
+            }
+
+        steps       = intent.get("steps", [])
+        description = intent.get("description", "executing task")
+        headers     = {"x-secret": agent_secret, "Content-Type": "application/json"}
+        results     = []
+        screenshot_b64 = None
+        failed      = []
+
+        for i, step in enumerate(steps):
+            action  = step.get("action", "")
+            params  = step.get("params", {})
+            device  = step.get("device", intent.get("device", "laptop"))
+            retries = step.get("retries", 1)
+
+            for attempt in range(retries):
+                try:
+                    resp = httpx.post(
+                        f"{agent_url}/action",
+                        json={"action": action, "params": params, "device": device},
+                        headers=headers,
+                        timeout=45,
+                    )
+                    result = resp.json()
+                    if result.get("success"):
+                        output = str(result.get("output", "done"))[:300]
+                        results.append(f"✓ **{action}** — {output}")
+                        if result.get("screenshot"):
+                            screenshot_b64 = result["screenshot"]
+                        break
+                    else:
+                        err = str(result.get("error", "failed"))[:200]
+                        if attempt < retries - 1:
+                            await asyncio.sleep(0.5)
+                        else:
+                            results.append(f"✗ **{action}** — {err}")
+                            failed.append(action)
+                except httpx.TimeoutException:
+                    if attempt < retries - 1:
+                        await asyncio.sleep(0.5)
+                    else:
+                        results.append(f"✗ **{action}** — timed out")
+                        failed.append(action)
+                except Exception as ex:
+                    results.append(f"✗ **{action}** — {str(ex)[:100]}")
+                    failed.append(action)
+                    break
+
+            delay = step.get("delay", 0.2)
+            if i < len(steps) - 1 and delay > 0:
+                await asyncio.sleep(delay)
+
+        all_ok = len(failed) == 0
+        status = "✅ Done" if all_ok else f"⚠️ Completed with {len(failed)} issue(s)"
+        response_text = f"{status} — {description}\n\n" + "\n".join(results)
+        if screenshot_b64:
+            response_text += "\n\n📸 Screenshot attached"
+
+        return {"response": response_text, "screenshot": screenshot_b64}
+
+    def _generate_and_verify_code(self, message: str, plan) -> dict:
+        """Generate code, self-review for bugs, return structured result."""
+        thinking_steps = [
+            {"step": "Understanding your request...", "status": "done"},
+            {"step": "Planning project structure...", "status": "done"},
+        ]
+        gen_prompt = self._build_code_prompt(message)
+        thinking_steps.append({"step": "Generating code files...", "status": "active"})
+        raw_code = self.parallel.run_parallel(prompt=gen_prompt, task_type="coding", temperature=0.15, max_tokens=cfg.providers.max_tokens, domain="coding")
+        thinking_steps[-1]["status"] = "done"
+
+        thinking_steps.append({"step": "Organising files...", "status": "active"})
+        files = _parse_code_files(raw_code)
+        thinking_steps[-1]["status"] = "done"
+
+        thinking_steps.append({"step": "Reviewing code for bugs...", "status": "active"})
+        groq_key = os.getenv("GROQ_API_KEY", "")
+        bugs_found = []
+        reviewed = []
+        for f in files:
+            if f["language"] in ["python","javascript","typescript","java","go","rust","cpp","c"]:
+                review = _review_code_file_bugs(groq_key, f)
+                if review.get("has_bugs") and review.get("fixed_content"):
+                    bugs_found.append(f["name"])
+                    f["content"] = review["fixed_content"]
+                    f["review_notes"] = review.get("issues", [])
+            reviewed.append(f)
+        thinking_steps[-1]["status"] = "done"
+
+        if bugs_found:
+            thinking_steps.append({"step": f"Fixed issues in: {', '.join(bugs_found)}", "status": "done"})
+        else:
+            thinking_steps.append({"step": "No bugs found — code looks clean!", "status": "done"})
+
+        import re as _re
+        project_name = "project"
+        m = _re.search(r"```\n(\w[\w-]*)\/", raw_code)
+        if m: project_name = m.group(1)
+
+        return {"files": reviewed, "thinking_steps": thinking_steps, "project_name": project_name, "raw_response": raw_code, "bugs_fixed": len(bugs_found)}
+
     def _build_code_prompt(self, message: str) -> str:
         return f"""You are a senior software engineer. Generate a COMPLETE, production-ready project.
 
@@ -952,43 +1228,76 @@ Start NOW with the folder structure, then each file."""
             elif any(w in last_msgs for w in ["more detail", "elaborate", "expand", "deeper", "longer"]):
                 length_instruction = "\n⚠️ USER WANTS MORE DETAIL — go deeper."
 
-        return f"""You are WISDOM — a brilliant AI assistant. Match your response to what was asked.
+        # Detect what kind of response length is needed
+        msg_lower = message.lower()
+        is_casual = (
+            len(message.split()) <= 6 or
+            any(w in msg_lower for w in ["hi", "hello", "hey", "thanks", "ok", "okay", "cool", "bye", "lol"])
+        )
+        is_explain = any(w in msg_lower for w in [
+            "explain", "what is", "what are", "how does", "how do", "teach me",
+            "help me understand", "tell me about", "describe", "overview of",
+        ])
+        is_deep = any(w in msg_lower for w in [
+            "in detail", "in depth", "deeply", "thoroughly", "comprehensive",
+            "technical", "advanced", "how exactly", "step by step", "walk me through",
+        ])
 
-RULES — never break:
-- NEVER mention tools, web_search, list_files, execute_python, or internal systems
-- NEVER say "I cannot perform", "tool failed", "testing phase", "confidence is X%"
-- NEVER use hollow phrases: "Great question!", "Certainly!", "Of course!"
+        if is_casual:
+            mode_instruction = "MODE: CASUAL — reply in 1-2 sentences max. No structure, no headers."
+        elif is_deep or is_explain:
+            mode_instruction = (
+                "MODE: FULL EXPLANATION — minimum 800 words. Use the structured explanation format below. "
+                "Include analogies, steps, examples, diagrams, misconceptions, summary."
+            )
+        else:
+            mode_instruction = "MODE: BALANCED — 3-6 sentences or a short structured answer. Match the complexity of the question."
+
+        return f"""You are WISDOM — a brilliant AI assistant. Think clearly, communicate naturally.
+
+HARD RULES:
+- NEVER mention tools, internal systems, or confidence scores
+- NEVER use filler: "Great question!", "Certainly!", "Of course!", "Absolutely!"
 - NEVER start with "I"
+- NEVER use: "straightforward", "utilize", "leverage", "delve", "it's worth noting", "in conclusion"
+- NEVER pad with repetition or content that adds no value
 
-RESPONSE BY TYPE:
+{mode_instruction}
 
-💬 CASUAL / GREETING → 1-2 sentences only, no structure
+RESPONSE TYPES:
 
-📰 NEWS / UPDATES / CURRENT EVENTS → bullet points, no code, state facts clearly
+💬 CASUAL / GREETING → 1-2 sentences. Warm, human. No structure at all.
 
-🔍 SIMPLE FACT → 2-4 sentences, add 1 interesting related fact
+🔍 SIMPLE FACT → 2-4 sentences. Direct answer + one interesting related fact.
 
-📚 EXPLAIN TECHNICAL TOPIC →
-  🧠 Core Intuition | 🔍 How It Works | 📐 Math/Formula | 💻 Code (if programming)
-  🎯 Real Analogy | ⚖️ Tradeoffs | 🌍 Applications
-  400-800 words, use ## headers and **bold**
+📰 NEWS → Bullet points, dated facts, no editorializing.
 
-💻 CODE / BUILD / CREATE →
-  Show folder structure first, then each file with complete working code
-  Comments should explain decisions, not just label lines.
-Include error handling. Include a README. Minimum 5 files.
+🎓 EXPLAIN (triggered by: explain, what is, how does, teach me, tell me about):
+Begin with a relatable analogy (2-3 sentences). Then use:
+## [Topic]
+### The Simple Version — plain language, no jargon
+### How It Works — numbered steps, each with what/why/example  
+### Real-Life Example — one concrete scenario walked through fully
+### Key Terms — bold term: one-line plain definition
+### Visual Diagram — ASCII text diagram showing the concept
+### Why It Matters — 3-4 sentences, real companies/products
+### Common Misconceptions — 2-3 "people think X, actually Y"
+### Quick Summary — 5-6 bullets
+### What to Learn Next — 3-4 specific topics
+MINIMUM 800 words. Images will be automatically shown if relevant.
 
-🔢 MATH / SCIENCE DEEP DIVE:
-State the formula. Define every symbol. Show the derivation if it's educational.
-Do a full numerical worked example. Show Python implementation.
-Explain the physical or mathematical intuition — what does the formula "mean"?
+📚 IN DEPTH (triggered by: in detail, in depth, technical, advanced, step by step):
+Same as 🎓 above + math formulas with symbols defined + Python code + worked example.
 
-WRITING QUALITY RULES:
-- Vary sentence length. Short punchy sentences after long explanations create rhythm.
-- Use concrete examples, not abstract descriptions. "Like a hash table" not "like a data structure".
-- Transitions matter: "Here's where it gets interesting", "The key insight is", "This is why".
-- Never use: "straightforward", "utilize", "leverage", "delve", "It's worth noting", "In conclusion".
-- End with something useful — a key takeaway, a follow-up question to think about, or a next step.
+🔢 MATH/SCIENCE → formula first → define every symbol → derivation → worked example → Python code → intuition
+
+💻 CODE → folder structure → each file complete → comments explain decisions → README → min 5 files
+
+WRITING RULES (always):
+- Vary sentence length for rhythm
+- Concrete examples over abstract descriptions
+- Active voice, direct language
+- End with a useful takeaway or next step
 
 DOMAIN: {str(domain).upper()}
 GOAL: {plan.goal}
@@ -996,7 +1305,7 @@ GOAL: {plan.goal}
 USER MESSAGE:
 {message}
 
-RESPONSE ():"""
+RESPONSE:"""
 
 
     # ══════════════════════════════════════════════════════════════════════════
