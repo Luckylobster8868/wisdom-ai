@@ -56,25 +56,38 @@ class HippoRAG:
         self._init()
         logger.info("HippoRAG ready", extra={"backend": self._backend})
 
-    def _init(self):
+   def _init(self):
         if cfg.memory.use_supabase:
-            from supabase import create_client
-            self._supabase = None; return
-            self._backend  = "supabase"
-        else:
+            try:
+                from supabase import create_client
+                self._supabase = create_client(cfg.memory.supabase_url, cfg.memory.supabase_key)
+                self._backend  = "supabase"
+                return
+            except Exception as e:
+                logger.warning(f"Supabase failed, falling back to chromadb: {e}")
+        try:
             import chromadb
             Path(cfg.memory.chromadb_path).mkdir(parents=True, exist_ok=True)
             self._chroma    = chromadb.PersistentClient(path=cfg.memory.chromadb_path)
             self.collection = self._chroma.get_or_create_collection(
                 name=cfg.memory.collection_name, metadata={"hnsw:space": "cosine"})
             self._backend   = "chromadb"
+        except Exception as e:
+            logger.warning(f"ChromaDB failed, using in-memory: {e}")
+            self._backend   = "dict"
+            self._store: dict = {}
 
-    def store(self, query: str, response: str, metadata: dict = None) -> str:
+   def store(self, query: str, response: str, metadata: dict = None) -> str:
         content = f"Q: {query}\nA: {response}"
         doc_id  = hashlib.sha256(content.encode()).hexdigest()[:16]
         meta    = metadata or {}
         meta.update({"timestamp": datetime.now(timezone.utc).isoformat(), "query": query[:200], "type": "interaction"})
         try:
+            if self._backend == "dict":
+                self._store[doc_id] = {"content": content, "meta": meta}
+                self.graph.add_document(doc_id, content, meta)
+                metrics.increment("memory_stores")
+                return doc_id
             if self._backend == "chromadb":
                 self.collection.upsert(documents=[content], ids=[doc_id], metadatas=[meta])
             self.graph.add_document(doc_id, content, meta)
@@ -85,6 +98,12 @@ class HippoRAG:
     def retrieve(self, query: str, top_k: int = None) -> list:
         top_k = top_k or cfg.memory.top_k
         try:
+            if self._backend == "dict":
+                results = [
+                    {"content": v["content"], "score": 0.5, "source": "dict", "meta": v["meta"]}
+                    for v in list(self._store.values())[-(top_k):]
+                ]
+                return results
             if self._backend == "chromadb":
                 count = self.collection.count()
                 if count == 0: return []
@@ -113,7 +132,7 @@ class HippoRAG:
                 return results[:top_k]
         except Exception as e: logger.error(f"Retrieve failed: {e}")
         return []
-
+        
     def format_context(self, memories: list) -> str:
         if not memories: return ""
         lines = ["Relevant past knowledge:"]; total = 0
