@@ -181,6 +181,26 @@ textarea::placeholder{color:var(--muted2)}
 ::-webkit-scrollbar{width:3px;height:3px}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:var(--border2);border-radius:4px}
+
+/* ── File Attachment Chips ───────────────────────────────────── */
+.attach-preview{display:flex;flex-wrap:wrap;gap:5px;padding:0 0 6px 0}
+.attach-chip{display:flex;align-items:center;gap:5px;padding:3px 10px 3px 8px;background:rgba(212,216,226,.07);border:1px solid rgba(212,216,226,.18);border-radius:20px;font-family:'Space Mono',monospace;font-size:9px;color:var(--plat-dim);max-width:180px}
+.attach-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attach-chip button{background:none;border:none;color:var(--muted2);cursor:pointer;padding:0;font-size:13px;line-height:1;flex-shrink:0}
+.attach-chip button:hover{color:#ef4444}
+.attach-btn{width:36px;height:36px;border-radius:8px;border:1px solid var(--border2);background:transparent;color:var(--muted2);cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:all .15s}
+.attach-btn:hover{border-color:var(--plat-dim);color:var(--plat-dim);background:rgba(212,216,226,.05)}
+.attach-btn svg{pointer-events:none}
+/* ── Thinking Steps ──────────────────────────────────────────── */
+.thinking-box{background:rgba(99,102,241,.07);border:1px solid rgba(99,102,241,.2);border-radius:10px;padding:12px 14px;margin:6px 0;max-width:85%}
+.thinking-hdr{font-family:'Space Mono',monospace;font-size:9px;color:#a5b4fc;font-weight:700;letter-spacing:.5px;display:flex;align-items:center;gap:6px;margin-bottom:8px}
+.thinking-step{display:flex;align-items:center;gap:8px;font-size:12px;color:#94a3b8;padding:3px 0;animation:stepIn .25s ease}
+.thinking-step.done{color:#86efac}
+.thinking-step.active{color:#e2e8f0}
+.step-spinner{width:12px;height:12px;border:2px solid rgba(99,102,241,.3);border-top-color:#818cf8;border-radius:50%;animation:spin .7s linear infinite;flex-shrink:0}
+@keyframes stepIn{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:translateX(0)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+
 </style>
 </head>
 <body>
@@ -246,8 +266,16 @@ textarea::placeholder{color:var(--muted2)}
   </div>
 
   <div class="input-area">
+    <div class="attach-preview" id="attachPreview"></div>
     <div class="input-row">
-      <textarea id="inputBox" placeholder="Ask anything..." rows="1"
+      <button class="attach-btn" id="attachBtn" title="Attach file (images, PDF, Word, Excel, PowerPoint, CSV, code...)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/>
+        </svg>
+      </button>
+      <input type="file" id="fileAttachInput" style="display:none" multiple
+        accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.md,.py,.js,.ts,.html,.css,.json,.yaml,.yml,.sh,.sql,.go,.rs,.java,.cpp,.c,.rb,.php,.zip,.tar,.gz,.rar,.7z"/>
+      <textarea id="inputBox" placeholder="Ask anything, attach files, or give Jarvis a task..." rows="1"
         onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
       <button class="voice-btn" id="voiceBtn" onclick="toggleVoice()" title="Voice input">
         <svg viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none">
@@ -790,6 +818,167 @@ function showTyping(){
 }
 function removeTyping(){const e=document.getElementById("typingRow");if(e)e.remove()}
 
+
+// ── File Attachment System ────────────────────────────────────
+let attachedFiles = [];
+
+const FILE_ICONS = {
+  pdf:'📄', doc:'📝', docx:'📝', xls:'📊', xlsx:'📊',
+  ppt:'📋', pptx:'📋', csv:'📊', txt:'📄', md:'📝',
+  py:'🐍', js:'🟨', ts:'🔷', html:'🌐', css:'🎨',
+  json:'{}', yaml:'⚙️', sh:'⚡', sql:'🗄️', jpg:'🖼️',
+  jpeg:'🖼️', png:'🖼️', gif:'🖼️', webp:'🖼️',
+};
+
+function getFileIcon(name) {
+  const ext = name.split('.').pop().toLowerCase();
+  return FILE_ICONS[ext] || '📎';
+}
+
+function formatFileSize(bytes) {
+  if (bytes < 1024) return bytes + 'B';
+  if (bytes < 1024*1024) return (bytes/1024).toFixed(1) + 'KB';
+  return (bytes/1024/1024).toFixed(1) + 'MB';
+}
+
+document.getElementById('attachBtn').addEventListener('click', () => {
+  document.getElementById('fileAttachInput').click();
+});
+
+document.getElementById('fileAttachInput').addEventListener('change', async (e) => {
+  for (const file of Array.from(e.target.files)) {
+    if (file.size > 20 * 1024 * 1024) { showToast(`${file.name} too large (max 20MB)`); continue; }
+    try {
+      const content = await readAnyFile(file);
+      const idx = attachedFiles.length;
+      attachedFiles.push({ name: file.name, content, type: file.type, size: file.size });
+      addAttachChip(file.name, file.size, idx);
+    } catch(err) {
+      showToast(`Could not read ${file.name}`);
+    }
+  }
+  e.target.value = '';
+});
+
+async function readAnyFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const ext = file.name.split('.').pop().toLowerCase();
+    const imageTypes = ['jpg','jpeg','png','gif','webp','bmp','svg'];
+    const binaryTypes = ['zip','tar','gz','rar','7z','pdf','doc','docx','xls','xlsx','ppt','pptx'];
+
+    if (imageTypes.includes(ext) || file.type.startsWith('image/')) {
+      reader.onload = e => resolve(e.target.result); // data URL base64
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    } else if (binaryTypes.includes(ext)) {
+      // Binary files — store as data URL, mark as binary for backend
+      reader.onload = e => resolve({ dataUrl: e.target.result, isBinary: true, ext });
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    } else {
+      // Plain text / code files
+      reader.onload = e => resolve(e.target.result);
+      reader.onerror = reject;
+      reader.readAsText(file);
+    }
+  });
+}
+
+function addAttachChip(name, size, idx) {
+  const preview = document.getElementById('attachPreview');
+  const chip = document.createElement('div');
+  chip.className = 'attach-chip';
+  chip.id = `chip-${idx}`;
+  chip.innerHTML = `
+    <span>${getFileIcon(name)}</span>
+    <span title="${name}">${name.length > 22 ? name.slice(0,20)+'…' : name}</span>
+    <span style="color:var(--muted2);font-size:8px">${formatFileSize(size)}</span>
+    <button onclick="removeAttach(${idx})" title="Remove">×</button>
+  `;
+  preview.appendChild(chip);
+}
+
+function removeAttach(idx) {
+  attachedFiles[idx] = null;
+  document.getElementById(`chip-${idx}`)?.remove();
+}
+
+function buildMessageBody(txt) {
+  const body = {
+    message: txt,
+    domain,
+    user_id: "web-user",
+    session_id: sessionId,
+    agent_mode: agentMode,
+    history: conversationHistory.slice(-16),
+  };
+
+  // Existing image
+  if (imageB64) body.image_b64 = imageB64;
+
+  const active = attachedFiles.filter(f => f !== null);
+  if (active.length > 0) {
+    // Find first image file
+    const imgFile = active.find(f => f.type?.startsWith('image/') || f.content?.startsWith('data:image'));
+    if (imgFile && !body.image_b64) {
+      body.image_b64 = imgFile.content.includes(',') ? imgFile.content.split(',')[1] : imgFile.content;
+    }
+    // Text/doc files — append as context
+    const textFiles = active.filter(f => {
+      if (!f) return false;
+      if (f.type?.startsWith('image/') || (typeof f.content === 'string' && f.content?.startsWith('data:image'))) return false;
+      return true;
+    });
+    if (textFiles.length > 0) {
+      const ctx = textFiles.map(f => {
+        const ext = f.name.split('.').pop().toLowerCase();
+        const binaryArchives = ['zip','tar','gz','rar','7z'];
+        const binaryDocs = ['pdf','doc','docx','xls','xlsx','ppt','pptx'];
+        if (binaryArchives.includes(ext)) {
+          return `\n\n[Attached archive: ${f.name} (${formatFileSize(f.size)}) — WISDOM: use read_zip or read_tar action on the agent to inspect this file's contents]`;
+        } else if (binaryDocs.includes(ext)) {
+          return `\n\n[Attached document: ${f.name} (${formatFileSize(f.size)}) — binary format, describe what you need from this file]`;
+        }
+        const preview = (f.content && typeof f.content === 'object' && f.content.isBinary)
+          ? '[binary file]'
+          : (typeof f.content === 'string' ? f.content.slice(0, 4000) : '[unreadable]');
+        return `\n\n[Attached: ${f.name} (${formatFileSize(f.size)})]\n\`\`\`${ext}\n${preview}\n\`\`\``;
+      }).join('');
+      body.message = txt + ctx;
+    }
+    // Clear after building
+    attachedFiles = [];
+    document.getElementById('attachPreview').innerHTML = '';
+  }
+
+  return body;
+}
+
+// ── Thinking Steps ────────────────────────────────────────────
+function showThinkingBox(container, steps) {
+  const box = document.createElement('div');
+  box.className = 'thinking-box';
+  box.innerHTML = `
+    <div class="thinking-hdr"><div class="step-spinner"></div>WISDOM is working...</div>
+    <div id="tSteps"></div>
+  `;
+  container.appendChild(box);
+  const stepsEl = box.querySelector('#tSteps');
+  let i = 0;
+  function next() {
+    if (i >= steps.length) return;
+    const s = steps[i++];
+    const el = document.createElement('div');
+    el.className = 'thinking-step ' + (s.status || 'done');
+    el.innerHTML = `<span>${s.status === 'done' ? '✓' : '◦'}</span><span>${s.step}</span>`;
+    stepsEl.appendChild(el);
+    if (i < steps.length) setTimeout(next, 350);
+    else box.querySelector('.thinking-hdr').innerHTML = '<span style="color:#86efac">✓</span> Done';
+  }
+  setTimeout(next, 150);
+}
+
 async function sendMessage() {
   const box=document.getElementById("inputBox");
   const btn=document.getElementById("sendBtn");
@@ -801,15 +990,7 @@ async function sendMessage() {
   // Add user message to history
   conversationHistory.push({role:"user", content:txt});
 
-  const body={
-    message:txt,
-    domain,
-    user_id:"web-user",
-    session_id:sessionId,
-    agent_mode:agentMode,
-    history: conversationHistory.slice(-16), // send last 16 messages
-  };
-  if(imageB64) body.image_b64=imageB64;
+  const body = buildMessageBody(txt);
   try {
     const res=await fetch(`${API_URL}/chat`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     removeTyping();
