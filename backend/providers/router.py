@@ -1016,11 +1016,11 @@ class AIRouter:
             headers["X-Title"]      = "SENTIENT AI v2"
 
         messages = []
-        # Split prompt at USER MESSAGE: marker if present — put instructions in system
         if "\nUSER MESSAGE:\n" in prompt and not system:
+            # Split at the USER MESSAGE: marker — instructions go to system role
             parts = prompt.split("\nUSER MESSAGE:\n", 1)
             messages.append({"role": "system", "content": parts[0].strip()})
-            messages.append({"role": "user",   "content": parts[1].strip()})
+            messages.append({"role": "user",   "content": parts[1].replace("\nRESPONSE:","").strip()})
         else:
             if system:
                 messages.append({"role": "system", "content": system})
