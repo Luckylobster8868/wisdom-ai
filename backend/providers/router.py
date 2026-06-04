@@ -1016,9 +1016,15 @@ class AIRouter:
             headers["X-Title"]      = "SENTIENT AI v2"
 
         messages = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
+        # Split prompt at USER MESSAGE: marker if present — put instructions in system
+        if "\nUSER MESSAGE:\n" in prompt and not system:
+            parts = prompt.split("\nUSER MESSAGE:\n", 1)
+            messages.append({"role": "system", "content": parts[0].strip()})
+            messages.append({"role": "user",   "content": parts[1].strip()})
+        else:
+            if system:
+                messages.append({"role": "system", "content": system})
+            messages.append({"role": "user", "content": prompt})
 
         r = requests.post(
             self._PROVIDER_URLS[candidate.provider_name],
