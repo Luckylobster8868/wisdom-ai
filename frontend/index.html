@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0,interactive-widget=resizes-content"/>
 <title>WISDOM</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
@@ -19,7 +19,7 @@
 ::-webkit-scrollbar{width:4px;height:4px}
 ::-webkit-scrollbar-thumb{background:var(--border2);border-radius:4px}
 html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;-webkit-font-smoothing:antialiased;overflow:hidden}
-.app{height:100vh;display:flex;flex-direction:column;max-width:760px;margin:0 auto}
+.app{height:100vh;height:100dvh;display:flex;flex-direction:column;max-width:760px;margin:0 auto}
 
 /* HEADER */
 header{display:flex;align-items:center;justify-content:space-between;padding:14px 22px;flex-shrink:0;border-bottom:1px solid var(--border)}
@@ -81,13 +81,42 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .aibub blockquote{border-left:2px solid var(--border2);padding-left:12px;color:var(--text3);margin:8px 0}
 
 /* CODE BLOCKS */
-.cblock{background:#0d0d0d;border:1px solid var(--border2);border-radius:10px;margin:10px 0;overflow:hidden}
-.chdr{display:flex;align-items:center;justify-content:space-between;padding:7px 12px;border-bottom:1px solid var(--border)}
-.clang{font-family:var(--mono);font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.5px}
-.cacts{display:flex;gap:4px}
-.cbtn{background:transparent;border:1px solid var(--border);color:var(--text3);font-size:10px;font-family:var(--mono);padding:2px 8px;border-radius:4px;cursor:pointer;transition:all .12s}
-.cbtn:hover{border-color:var(--border2);color:var(--text2)}
-.cblock pre{padding:13px;overflow-x:auto;font-family:var(--mono);font-size:12px;line-height:1.6;color:#dde1f0;margin:0}
+.cblock{background:#0d0d0d;border:1px solid var(--border2);border-radius:12px;margin:14px 0;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+.chdr{display:flex;align-items:center;justify-content:space-between;padding:9px 14px;border-bottom:1px solid #1e1e1e;background:#111}
+.cfile{font-family:var(--mono);font-size:12px;color:var(--text2);font-weight:500;display:flex;align-items:center;gap:7px}
+.cfile-icon{font-size:13px}
+.clang-badge{font-family:var(--mono);font-size:9px;padding:1px 6px;border-radius:3px;font-weight:500;letter-spacing:.4px;text-transform:uppercase}
+/* language colors */
+.lang-python{background:#1a2a1a;color:#4ade80}
+.lang-javascript,.lang-js{background:#2a2200;color:#fbbf24}
+.lang-typescript,.lang-ts{background:#1a1a2a;color:#60a5fa}
+.lang-html{background:#2a1a10;color:#fb923c}
+.lang-css{background:#1a1a2a;color:#a78bfa}
+.lang-json{background:#1a2020;color:#34d399}
+.lang-bash,.lang-sh{background:#1a1a1a;color:#94a3b8}
+.lang-sql{background:#2a1a20;color:#f472b6}
+.lang-rust{background:#2a1800;color:#fb923c}
+.lang-go{background:#001a2a;color:#38bdf8}
+.lang-java{background:#2a1a00;color:#fbbf24}
+.lang-cpp,.lang-c{background:#1a001a;color:#e879f9}
+.lang-default{background:#1e1e1e;color:var(--text3)}
+.cacts{display:flex;gap:5px}
+.cbtn{background:transparent;border:1px solid #2a2a2a;color:var(--text3);font-size:10px;font-family:var(--mono);padding:3px 9px;border-radius:5px;cursor:pointer;transition:all .12s}
+.cbtn:hover{border-color:#444;color:var(--text2);background:#1a1a1a}
+.cblock pre{padding:16px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.65;color:#dde1f0;margin:0;tab-size:2}
+/* syntax highlight colors */
+.cblock .kw{color:#c792ea}
+.cblock .st{color:#c3e88d}
+.cblock .cm{color:#546e7a;font-style:italic}
+.cblock .nm{color:#82aaff}
+.cblock .fn{color:#82aaff}
+/* file section header — for ## 📄 filename.py style */
+.fcard{margin:16px 0 0;border:1px solid var(--border2);border-radius:12px;overflow:hidden}
+.fcard-hdr{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#111;border-bottom:1px solid #1e1e1e;cursor:pointer}
+.fcard-title{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:12px;color:var(--text2);font-weight:500}
+.fcard-acts{display:flex;gap:5px}
+.fcard-body{background:#0d0d0d}
+.fcard-body pre{padding:16px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.65;color:#dde1f0;margin:0}
 
 /* IMAGES */
 .igallery{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0 4px}
@@ -142,7 +171,7 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .tylbl{font-family:var(--mono);font-size:10px;color:var(--text3);margin-top:4px}
 
 /* INPUT */
-.inpout{padding:10px 20px 14px;flex-shrink:0;position:relative}
+.inpout{padding:10px 20px 14px;flex-shrink:0;position:relative;background:var(--bg)}
 .inpout::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,var(--border),transparent)}
 .aprev{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px}
 .achip{display:flex;align-items:center;gap:5px;padding:3px 10px 3px 8px;background:var(--surface2);border:1px solid var(--border2);border-radius:16px;font-family:var(--mono);font-size:10px;color:var(--text2);max-width:180px}
@@ -223,7 +252,7 @@ textarea::placeholder{color:var(--text3)}
         </svg>
       </div>
       <h1>Wisdom</h1>
-      <p>Your intelligent assistant — reasoning, learning, coding, and creating.</p>
+      <p>Ask anything. Build anything. Learn anything.</p>
       <div class="wchips">
         <span class="wchip" onclick="quickSend(this)">Explain machine learning</span>
         <span class="wchip" onclick="quickSend(this)">Build a REST API in Python</span>
@@ -307,18 +336,45 @@ function handleImg(inp){
 function autoResize(el){el.style.height="auto";el.style.height=Math.min(el.scrollHeight,150)+"px";}
 function handleKey(e){if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendMessage();}}
 
+// ── HELPERS ───────────────────────────────────────────────
+const _EXT={python:"py",javascript:"js",typescript:"ts",bash:"sh",shell:"sh",html:"html",css:"css",json:"json",sql:"sql",rust:"rs",go:"go",java:"java",cpp:"cpp",c:"c",ruby:"rb",php:"php",yaml:"yaml",markdown:"md",text:"txt"};
+const _ICONS={py:"🐍",js:"⚡",ts:"🔷",html:"🌐",css:"🎨",json:"{}",sh:"⚡",sql:"🗄",rs:"🦀",go:"🐹",java:"☕",cpp:"⚙",c:"⚙",rb:"💎",php:"🐘",md:"📝",yaml:"⚙",txt:"📄"};
+const _LANGCLS={python:"lang-python",javascript:"lang-javascript",js:"lang-js",typescript:"lang-typescript",ts:"lang-ts",html:"lang-html",css:"lang-css",json:"lang-json",bash:"lang-bash",sh:"lang-sh",sql:"lang-sql",rust:"lang-rust",go:"lang-go",java:"lang-java",cpp:"lang-cpp",c:"lang-c"};
+
+function _fileIcon(name){
+  const ext=name.split(".").pop().toLowerCase();
+  return _ICONS[ext]||"📄";
+}
+function _langClass(lang){
+  return _LANGCLS[lang?.toLowerCase()]||"lang-default";
+}
+function _ext(lang){return _EXT[lang?.toLowerCase()]||"txt";}
+
 // ── MARKDOWN ──────────────────────────────────────────────
 function md(text){
   const esc=t=>String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
   const uid=()=>Math.random().toString(36).slice(2,8);
-  // code blocks
+  window._cb=window._cb||{};
+
+  // Detect multi-file pattern: ## 📄 filename.ext or ## filename.ext followed by ```
+  // Pre-process: turn file section headers into fcard wrappers
+  text=text.replace(/^##\s*(?:📄\s*)?`?([^\n`]+\.[a-zA-Z0-9]+)`?\s*\n```(\w*)\n([\s\S]*?)```/gm,
+    (_,fname,lang,code)=>{
+      fname=fname.trim();
+      const id=uid(), lbl=lang||_ext2lang(fname)||"code";
+      const ext=_ext(lbl), icon=_fileIcon(fname), lc=_langClass(lbl);
+      window._cb[id]={code:code.trim(),lang:lbl,ext,name:fname};
+      return `<div class="fcard"><div class="fcard-hdr" onclick="toggleFcard(this)"><div class="fcard-title"><span>${icon}</span><span>${fname}</span><span class="clang-badge ${lc}">${lbl}</span></div><div class="fcard-acts"><button class="cbtn" onclick="event.stopPropagation();cc('${id}')">copy</button><button class="cbtn" onclick="event.stopPropagation();dc('${id}')">↓</button></div></div><div class="fcard-body"><pre><code>${esc(code.trim())}</code></pre></div></div>`;
+    });
+
+  // Regular code blocks
   text=text.replace(/```(\w*)\n?([\s\S]*?)```/g,(_,lang,code)=>{
     const id=uid(), lbl=lang||"code";
-    const extMap={python:"py",javascript:"js",typescript:"ts",bash:"sh",html:"html",css:"css",json:"json",sql:"sql",rust:"rs",go:"go"};
-    const ext=extMap[lang?.toLowerCase()]||"txt";
-    window._cb=window._cb||{}; window._cb[id]={code:code.trim(),lang:lbl,ext};
-    return `<div class="cblock"><div class="chdr"><span class="clang">${lbl}</span><div class="cacts"><button class="cbtn" onclick="cc('${id}')">copy</button><button class="cbtn" onclick="dc('${id}')">download</button></div></div><pre><code>${esc(code.trim())}</code></pre></div>`;
+    const ext=_ext(lbl), lc=_langClass(lbl);
+    window._cb[id]={code:code.trim(),lang:lbl,ext};
+    return `<div class="cblock"><div class="chdr"><div class="cfile"><span class="clang-badge ${lc}">${lbl}</span></div><div class="cacts"><button class="cbtn" onclick="cc('${id}')">copy</button><button class="cbtn" onclick="dc('${id}')">↓</button></div></div><pre><code>${esc(code.trim())}</code></pre></div>`;
   });
+
   text=text.replace(/`([^`\n]+)`/g,(_,c)=>`<code>${esc(c)}</code>`);
   text=text.replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>");
   text=text.replace(/\*(.+?)\*/g,"<em>$1</em>");
@@ -341,8 +397,27 @@ function md(text){
   if(!text.startsWith("<"))text="<p>"+text+"</p>";
   return text;
 }
+
+function _ext2lang(fname){
+  const ext=fname.split(".").pop().toLowerCase();
+  const m={py:"python",js:"javascript",ts:"typescript",html:"html",css:"css",json:"json",sh:"bash",sql:"sql",rs:"rust",go:"go",java:"java",cpp:"cpp",c:"c",rb:"ruby",php:"php",yaml:"yaml",md:"markdown"};
+  return m[ext]||"code";
+}
+
+function toggleFcard(hdr){
+  const body=hdr.nextElementSibling;
+  body.style.display=body.style.display==="none"?"block":"none";
+}
+
 function cc(id){const b=window._cb&&window._cb[id];if(!b)return;navigator.clipboard.writeText(b.code).then(()=>showToast("Copied"));}
-function dc(id){const b=window._cb&&window._cb[id];if(!b)return;const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([b.code],{type:"text/plain"}));a.download="code."+b.ext;a.click();}
+function dc(id){
+  const b=window._cb&&window._cb[id];if(!b)return;
+  const fname=b.name||("code."+b.ext);
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([b.code],{type:"text/plain"}));
+  a.download=fname;a.click();
+  showToast("Downloaded "+fname);
+}
 
 // ── MESSAGES ──────────────────────────────────────────────
 function rmWelcome(){document.getElementById("welcome")?.remove();}
@@ -362,6 +437,16 @@ function addAI(data){
   const av=document.createElement("div");av.className="aiav";av.innerHTML='<svg viewBox="0 0 20 20" fill="none" width="16" height="16"><path d="M3 5L6 15L10 8L14 15L17 5" stroke="#ececec" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const cont=document.createElement("div");cont.className="aicont";
   const bub=document.createElement("div");bub.className="aibub";
+
+  // Clean leaked internal phrases from response
+  if(data.response) {
+    data.response = data.response
+      .replace(/it is not possible to provide a more detailed response based on the tool results[.,]?/gi, "")
+      .replace(/this serves as a basic structure for a complete answer[.,]?/gi, "")
+      .replace(/based on the tool results[.,]?/gi, "")
+      .replace(/\[tool_result\].*?\[\/tool_result\]/gs, "")
+      .trim();
+  }
 
   if(data.blocked){
     bub.innerHTML=`<span style="color:var(--text3)">${data.response||"Blocked."}</span>`;
@@ -416,9 +501,9 @@ function addAI(data){
   const meta=document.createElement("div");meta.className="mmeta";
   const sc=data.verification_score||0;
   const vc=data.verified?"ok":"warn", vt=data.verified?`✓ ${sc}/10`:`◇ ${sc}/10`;
-  let mh=`<span class="mbadge ${vc}">${vt}</span>`;
+  let mh = sc > 0 ? `<span class="mbadge ${vc}">${vt}</span>` : "";
   if(data.provider_used)mh+=`<span class="mbadge">${data.provider_used}</span>`;
-  if(data.latency_ms)mh+=`<span class="mbadge">${data.latency_ms}ms</span>`;
+  if(data.latency_ms && data.latency_ms > 0)mh+=`<span class="mbadge">${data.latency_ms}ms</span>`;
   meta.innerHTML=mh;
   const fr=document.createElement("div");fr.style.cssText="display:flex;gap:3px;margin-left:2px";
   const rid=data.response_id||"";
@@ -443,7 +528,7 @@ function addAI(data){
   });
   const shb=ab("Share",()=>{if(navigator.share)navigator.share({title:"Wisdom",text:raw.substring(0,400)}).catch(()=>{});else{navigator.clipboard.writeText(raw);showToast("Copied");}});
   acts.appendChild(cpb);acts.appendChild(spb);acts.appendChild(shb);
-  cont.appendChild(acts);
+  if(!data._fromHistory) cont.appendChild(acts);
   wrap.appendChild(av);wrap.appendChild(cont);row.appendChild(wrap);msgs.appendChild(row);scrollBot();
 }
 
@@ -636,7 +721,7 @@ function loadHist(){
 }
 function clearHistory(){
   localStorage.removeItem(HK);history=[];
-  document.getElementById("msgs").innerHTML=`<div class="welcome" id="welcome"><div class="wmark">W</div><h1>Wisdom</h1><p>Your intelligent assistant — reasoning, learning, coding, and creating.</p><div class="wchips"><span class="wchip" onclick="quickSend(this)">Explain machine learning</span><span class="wchip" onclick="quickSend(this)">Build a REST API in Python</span><span class="wchip" onclick="quickSend(this)">What is quantum computing?</span><span class="wchip" onclick="quickSend(this)">Write a web scraper</span></div></div>`;
+  document.getElementById("msgs").innerHTML=`<div class="welcome" id="welcome"><div class="wmark">W</div><h1>Wisdom</h1><p>Ask anything. Build anything. Learn anything.</p><div class="wchips"><span class="wchip" onclick="quickSend(this)">Explain machine learning</span><span class="wchip" onclick="quickSend(this)">Build a REST API in Python</span><span class="wchip" onclick="quickSend(this)">What is quantum computing?</span><span class="wchip" onclick="quickSend(this)">Write a web scraper</span></div></div>`;
   showToast("Chat cleared");
 }
 
