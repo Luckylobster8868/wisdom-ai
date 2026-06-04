@@ -12,6 +12,8 @@ from backend.routers.health    import router as health_router
 from backend.routers.admin     import router as admin_router
 from backend.routers.documents import router as docs_router
 from monitoring.logger import get_logger, metrics
+from backend.routers.generate import router as generate_router
+app.include_router(generate_router)
 
 logger = get_logger("sentient.main")
 
