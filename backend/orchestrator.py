@@ -121,9 +121,14 @@ def _vision_analyze(image_b64: str, question: str) -> str:
         logger.warning(f"Vision analyze failed: {e}")
         return ""
 # ── Direct web search ─────────────────────────────────────────────────────────
+# Global to pass sources back from web search
+_last_search_sources: list = []
+
 def _web_search(query: str, num_results: int = 6) -> str:
-    """Search using Serper (primary) → DDG HTML → Bing → Wikipedia."""
+    """Search using Serper (primary) → DDG HTML → Wikipedia. Also populates _last_search_sources."""
+    global _last_search_sources
     import re
+    _last_search_sources = []
 
     # Method 1: Serper API (Google results, most reliable)
     serper_key = os.getenv("SERPER_API_KEY", "")
@@ -131,27 +136,29 @@ def _web_search(query: str, num_results: int = 6) -> str:
         try:
             resp = httpx.post(
                 "https://google.serper.dev/search",
-                json={"q": query, "num": num_results},
+                json={"q": query, "num": num_results, "gl": "us", "hl": "en"},
                 headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
                 timeout=10,
             )
             data = resp.json()
             parts = []
-            # Answer box (most direct answer)
+            # Answer box
             if data.get("answerBox"):
                 ab = data["answerBox"]
                 if ab.get("answer"):
                     parts.append(f"Direct answer: {ab['answer']}")
                 elif ab.get("snippet"):
                     parts.append(f"Summary: {ab['snippet']}")
-            # Organic results
+            # Organic results — store structured sources too
             for r in data.get("organic", [])[:num_results]:
                 title   = r.get("title", "")
                 snippet = r.get("snippet", "")
+                url     = r.get("link", "")
                 date    = r.get("date", "")
                 if title and snippet:
                     date_str = f" ({date})" if date else ""
                     parts.append(f"• {title}{date_str}: {snippet}")
+                    _last_search_sources.append({"title": title, "url": url, "snippet": snippet})
             if len(parts) >= 2:
                 logger.info(f"Serper returned {len(parts)} results")
                 return "\n\n".join(parts)
@@ -576,6 +583,28 @@ class SentientPipelineV2:
                 domain="general", provider_used="device_agent", multimodal=False, images=[],
             )
 
+        # ── Code generation — check before agent_mode so it always produces files ──
+        if _is_code_request(request.message):
+            t0 = time.time()
+            code_result    = self._generate_and_verify_code(request.message, plan if "plan" in dir() else type("P", (), {"goal": request.message})())
+            timings["code_gen"] = int((time.time() - t0) * 1000)
+            code_response  = code_result.get("raw_response", "")
+            if code_response and len(code_response) > 100:
+                self.memory.store(query=request.message, response=code_response, metadata={"domain": "coding"})
+                metrics.increment("requests_successful")
+                images = []
+                try:
+                    from backend.utils.image_search import get_topic_images
+                    images = get_topic_images(request.message, code_response)
+                except Exception:
+                    pass
+                return ChatResponse(
+                    status=ResponseStatus.OK, response=code_response, response_id=rid,
+                    verified=True, latency_ms=ms(), layer_timings=timings,
+                    domain="coding", provider_used=self.router.get_primary_provider(),
+                    multimodal=False, images=images,
+                )
+
         # ── Agent mode ──────────────────────────────────────────────────────
         if request.agent_mode:
             t0           = time.time()
@@ -882,6 +911,8 @@ class SentientPipelineV2:
             provider_used      = self.router.get_primary_provider(),
             multimodal         = is_mm,
             images             = images,
+            searched           = bool(web_context),
+            sources            = _last_search_sources[:6] if web_context else [],
         )
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -1070,25 +1101,27 @@ class SentientPipelineV2:
         return {"files": reviewed, "thinking_steps": thinking_steps, "project_name": project_name, "raw_response": raw_code, "bugs_fixed": len(bugs_found)}
 
     def _build_code_prompt(self, message: str) -> str:
-        return f"""You are a senior software engineer. Generate a COMPLETE, production-ready project.
+        return f"""You are a senior software engineer. OUTPUT ONLY CODE FILES. No explanations, no prose, no steps list.
 
-CRITICAL FORMAT — you MUST use this exact format for every file, no exceptions:
+STRICT OUTPUT FORMAT — every single file MUST use this pattern:
 
 ## 📄 filename.ext
 ```language
-complete file content here — never truncate, never use placeholders
+[complete working code]
 ```
 
-Rules:
-- Every file uses ## 📄 filename.ext header followed immediately by the code block
-- Minimum 8 files: main file, config, models/classes, utils, tests, README.md, requirements.txt or package.json, .gitignore
-- COMPLETE code only — no "# TODO", no "..." truncation, no placeholders
-- All imports correct and working
-- Include error handling throughout
-- README.md must have: description, installation, usage, project structure
-- Start with a folder structure overview
+REQUIREMENTS:
+- Start with folder structure in a plain code block
+- Then output EACH file using ## 📄 filename.ext followed by its code block
+- Minimum 8 files total
+- ZERO placeholders, ZERO truncation, ZERO "# TODO" comments
+- Every import must be real and correct
+- Full error handling in every file
+- Include: main entry point, config, models, utils, tests, README.md, requirements.txt, .gitignore
 
-PROJECT REQUEST: {message}
+DO NOT write any prose, steps, or bullet points. ONLY the folder structure and file code blocks.
+
+PROJECT: {message}
 """
 
     # ══════════════════════════════════════════════════════════════════════════
