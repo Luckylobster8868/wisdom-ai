@@ -86,6 +86,8 @@ class ChatResponse(BaseModel):
     agent_steps:        int       = 0
     multimodal:         bool      = False
     images:             List[dict] = []   # [{url, title, source}] from image search
+    searched:           bool       = False
+    sources:            List[dict] = []   # [{title, url, snippet}] from web search
 
 class HealthResponse(BaseModel):
     status:         str
