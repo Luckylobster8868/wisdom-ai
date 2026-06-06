@@ -1094,6 +1094,52 @@ def kill_process(name: str, x_secret: str = Header(None)):
 # STARTUP
 # ══════════════════════════════════════════════════════════════
 
+def auto_update_render(url: str):
+    """Automatically update DEVICE_AGENT_URL in Render environment variables."""
+    render_api_key    = os.getenv("RENDER_API_KEY", "")
+    render_service_id = os.getenv("RENDER_SERVICE_ID", "")
+    if not render_api_key or not render_service_id:
+        print("  ⚠  Set RENDER_API_KEY and RENDER_SERVICE_ID in .env to enable auto-update")
+        print("     RENDER_API_KEY  : Render dashboard → Account → API Keys")
+        print("     RENDER_SERVICE_ID: From your service URL: srv-XXXXXXXX")
+        return False
+    try:
+        import urllib.request, json as _json
+        # Get current env vars
+        req = urllib.request.Request(
+            f"https://api.render.com/v1/services/{render_service_id}/env-vars",
+            headers={"Authorization": f"Bearer {render_api_key}", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as r:
+            env_vars = _json.loads(r.read())
+
+        # Update or add DEVICE_AGENT_URL
+        updated = False
+        for ev in env_vars:
+            if ev.get("envVar", {}).get("key") == "DEVICE_AGENT_URL":
+                ev["envVar"]["value"] = url
+                updated = True
+                break
+        if not updated:
+            env_vars.append({"envVar": {"key": "DEVICE_AGENT_URL", "value": url}})
+
+        # Put updated vars
+        payload = _json.dumps([{"key": ev["envVar"]["key"], "value": ev["envVar"]["value"]} for ev in env_vars]).encode()
+        put_req = urllib.request.Request(
+            f"https://api.render.com/v1/services/{render_service_id}/env-vars",
+            data=payload,
+            headers={"Authorization": f"Bearer {render_api_key}", "Content-Type": "application/json", "Accept": "application/json"},
+            method="PUT",
+        )
+        with urllib.request.urlopen(put_req, timeout=10) as r:
+            r.read()
+        print("  ✓ Render env updated automatically — no manual step needed!")
+        return True
+    except Exception as e:
+        print(f"  ⚠  Render auto-update failed: {e}")
+        return False
+
+
 def start_ngrok():
     try:
         from pyngrok import ngrok
@@ -1105,14 +1151,14 @@ def start_ngrok():
         print(f"\n{'='*60}")
         print(f"  WISDOM Jarvis Agent is ONLINE!")
         print(f"  Public URL : {url}")
-        print(f"  Render env : DEVICE_AGENT_URL={url}")
         print(f"  Secret key : {SECRET_KEY}")
-        print(f"  Capabilities: {', '.join(['gui', 'files', 'code', 'monitor', 'phone'])}")
+        print(f"  Capabilities: gui, files, code, monitor, phone")
         print(f"{'='*60}\n")
+        # Auto-update Render so you never have to do it manually
+        auto_update_render(url)
         return url
     except ImportError:
-        print(f"\n⚠  pyngrok not installed — running locally at http://localhost:8765")
-        print(f"   pip install pyngrok")
+        print(f"\n⚠  pyngrok not installed — pip install pyngrok")
     except Exception as e:
         print(f"\n⚠  ngrok failed: {e} — running locally at http://localhost:8765")
 
