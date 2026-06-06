@@ -1,0 +1,42 @@
+{
+  "name": "Wisdom AI",
+  "short_name": "Wisdom",
+  "description": "Your intelligent assistant — reasoning, learning, coding, and creating.",
+  "start_url": "/static/index.html",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#0a0a0a",
+  "theme_color": "#0a0a0a",
+  "orientation": "any",
+  "scope": "/",
+  "lang": "en",
+  "categories": ["productivity", "utilities", "education"],
+  "icons": [
+    {
+      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'><rect width='192' height='192' rx='40' fill='%230a0a0a'/><path d='M38 60 L62 132 L96 72 L130 132 L154 60' stroke='%23ececec' stroke-width='12' stroke-linecap='round' stroke-linejoin='round' fill='none'/><circle cx='96' cy='72' r='8' fill='%23ececec'/></svg>",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='100' fill='%230a0a0a'/><path d='M100 160 L165 352 L256 192 L347 352 L412 160' stroke='%23ececec' stroke-width='28' stroke-linecap='round' stroke-linejoin='round' fill='none'/><circle cx='256' cy='192' r='20' fill='%23ececec'/></svg>",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "New Chat",
+      "short_name": "New",
+      "description": "Start a new conversation",
+      "url": "/static/index.html?new=1",
+      "icons": [{"src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'><rect width='96' height='96' rx='20' fill='%230a0a0a'/><path d='M48 20v56M20 48h56' stroke='%23ececec' stroke-width='8' stroke-linecap='round'/></svg>", "sizes": "96x96"}]
+    }
+  ],
+  "share_target": {
+    "action": "/static/index.html",
+    "method": "GET",
+    "params": {"text": "message"}
+  }
+}
