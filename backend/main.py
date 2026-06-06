@@ -12,6 +12,7 @@ from backend.routers.health    import router as health_router
 from backend.routers.admin     import router as admin_router
 from backend.routers.documents import router as docs_router
 from backend.routers.generate  import router as generate_router
+from backend.connectors        import router as connectors_router
 from monitoring.logger import get_logger, metrics
 
 logger = get_logger("sentient.main")
@@ -54,6 +55,7 @@ app.include_router(health_router)
 app.include_router(admin_router,  prefix="/admin")
 app.include_router(docs_router)
 app.include_router(generate_router)
+app.include_router(connectors_router, prefix="/connectors")
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
 @app.get("/", include_in_schema=False)
