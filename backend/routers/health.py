@@ -8,7 +8,7 @@ from monitoring.logger import metrics
 router     = APIRouter()
 _start     = time.time()
 
-@router.get("/health", response_model=HealthResponse)
+@router.api_route("/health", methods=["GET","HEAD"], response_model=HealthResponse)
 async def health(request: Request) -> HealthResponse:
     p = request.app.state.pipeline
     ai_stats = p.get_ai_stats()
