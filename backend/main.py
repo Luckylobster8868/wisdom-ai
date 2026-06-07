@@ -60,6 +60,14 @@ app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
 @app.get("/", include_in_schema=False)
 async def root():
-    return {"name": "SENTIENT AI v2", "version": "2.0.0", "status": "online",
-            "what_is_new": "v2 has Knowledge Base, Reasoning Engine, and Real-time Learning",
-            "docs": "/docs"}
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url="/static/index.html", status_code=301)
+
+@app.get("/app", include_in_schema=False)
+async def app_redirect():
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse(url="/static/index.html", status_code=301)
+
+@app.api_route("/api", methods=["GET","HEAD"], include_in_schema=False)
+async def api_info():
+    return {"name": "Wisdom AI", "version": "2.0.0", "status": "online"}
