@@ -26,12 +26,7 @@
 ::-webkit-scrollbar{width:4px;height:4px}
 ::-webkit-scrollbar-thumb{background:var(--border2);border-radius:4px}
 html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--font);font-size:15px;-webkit-font-smoothing:antialiased;overflow:hidden}
-body::before{
-  content:'';position:fixed;inset:0;pointer-events:none;z-index:9998;
-  background:
-    radial-gradient(ellipse at top, rgba(10,10,20,0) 0%, rgba(0,0,0,0.4) 100%),
-    radial-gradient(ellipse at bottom, rgba(0,0,0,0.3) 0%, transparent 60%);
-}
+/* vignette removed — was blocking mobile touches */
 .app{height:100vh;height:100dvh;display:flex;flex-direction:column;width:100%;margin:0 auto}
 
 /* HEADER */
@@ -40,13 +35,13 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .logo-icon{position:relative;width:38px;height:38px;flex-shrink:0}
 .logo-icon svg{width:38px;height:38px}
 .logo-name{font-size:19px;font-weight:300;letter-spacing:4px;color:var(--text);text-transform:uppercase;font-family:'Georgia',serif}
-.logo-sub{display:flex;align-items:center;gap:5px;font-size:10px;color:var(--text3);font-family:var(--mono)}
+.logo-sub{display:none}
 .sdot{width:6px;height:6px;border-radius:50%;flex-shrink:0;background:var(--green)}
 .sdot.off{background:var(--red)}
 .sdot.conn{background:var(--amber);animation:blink 1s infinite}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:.25}}
 .hdr-right{display:flex;gap:6px}
-.hbtn{display:flex;align-items:center;gap:4px;background:transparent;border:1px solid var(--border2);color:var(--text3);padding:5px 10px;border-radius:7px;font-family:var(--mono);font-size:10px;cursor:pointer;transition:all .15s;white-space:nowrap}
+.hbtn{display:flex;align-items:center;gap:4px;background:transparent;border:1px solid var(--border2);color:var(--text3);padding:7px 11px;border-radius:7px;font-family:var(--mono);font-size:10px;cursor:pointer;transition:all .15s;white-space:nowrap;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .hbtn:hover{border-color:var(--border2);color:var(--text2)}
 .hbtn.wake:hover,.hbtn.wake.on{border-color:var(--purple);color:var(--purple)}
 .hbtn.wake.on{animation:wg 2.5s infinite}
@@ -56,12 +51,12 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 /* DOMAIN BAR */
 .dbar{display:flex;gap:2px;padding:6px 30px;border-bottom:1px solid var(--border);overflow-x:auto;flex-shrink:0}
 .dbar::-webkit-scrollbar{height:0}
-.dtab{background:transparent;border:none;color:var(--text3);padding:5px 11px;border-radius:6px;font-size:12px;font-family:var(--font);font-weight:500;cursor:pointer;transition:all .12s;white-space:nowrap}
+.dtab{background:transparent;border:none;color:var(--text3);padding:7px 13px;border-radius:6px;font-size:13px;font-family:var(--font);font-weight:500;cursor:pointer;transition:all .12s;white-space:nowrap;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .dtab:hover{color:var(--text2);background:var(--surface2)}
 .dtab.on{color:var(--text);background:var(--surface2)}
 
 /* MESSAGES */
-.msgs{flex:1;overflow-y:auto;padding:20px calc(50% - 380px);display:flex;flex-direction:column;gap:8px}
+.msgs{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:8px}
 
 /* WELCOME */
 .welcome{
@@ -109,12 +104,14 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .welcome p{font-size:13px;color:rgba(255,255,255,0.3);max-width:320px;line-height:1.7;letter-spacing:.3px}
 .wchips{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:4px}
 .wchip{
-  padding:7px 14px;border-radius:20px;
-  border:1px solid rgba(255,255,255,0.08);
-  font-size:12px;color:rgba(255,255,255,0.35);
+  padding:10px 16px;border-radius:20px;
+  border:1px solid rgba(255,255,255,0.12);
+  font-size:13px;color:rgba(255,255,255,0.5);
   cursor:pointer;transition:all .2s;
-  background:rgba(255,255,255,0.02);
+  background:rgba(255,255,255,0.03);
   letter-spacing:.3px;
+  -webkit-tap-highlight-color:rgba(255,255,255,.1);
+  user-select:none;
 }
 .wchip:hover{
   border-color:rgba(255,255,255,0.2);
@@ -249,7 +246,7 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .tylbl{font-family:var(--mono);font-size:10px;color:var(--text3);margin-top:4px}
 
 /* INPUT */
-.inpout{padding:10px calc(50% - 380px) 14px;flex-shrink:0;position:relative;background:var(--bg)}
+.inpout{padding:10px 20px 14px;flex-shrink:0;position:relative;background:var(--bg);z-index:10}
 .inpout::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,var(--border),transparent)}
 .aprev{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px}
 .achip{display:flex;align-items:center;gap:5px;padding:3px 10px 3px 8px;background:var(--surface2);border:1px solid var(--border2);border-radius:16px;font-family:var(--mono);font-size:10px;color:var(--text2);max-width:180px}
@@ -257,12 +254,12 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .achip button{background:none;border:none;color:var(--text3);cursor:pointer;padding:0;font-size:14px;line-height:1;flex-shrink:0}.achip button:hover{color:var(--red)}
 .inpbox{display:flex;align-items:flex-end;gap:7px;background:var(--surface);border:1px solid var(--border2);border-radius:var(--r);padding:9px 11px;transition:border-color .18s}
 .inpbox:focus-within{border-color:#444}
-.iatbtn{width:28px;height:28px;border-radius:6px;border:none;background:transparent;color:var(--text3);cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:all .12s}
+.iatbtn{width:34px;height:34px;border-radius:8px;border:none;background:transparent;color:var(--text3);cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:all .12s;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .iatbtn:hover{color:var(--text2);background:var(--surface2)}
 textarea{flex:1;background:transparent;border:none;color:var(--text);font-family:var(--font);font-size:14px;line-height:1.6;padding:0;resize:none;outline:none;min-height:22px;max-height:150px}
 textarea::placeholder{color:var(--text3)}
 .inpbtns{display:flex;align-items:flex-end;gap:5px;flex-shrink:0}
-.vbtn{width:28px;height:28px;border-radius:6px;border:none;background:transparent;color:var(--text3);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .12s}
+.vbtn{width:34px;height:34px;border-radius:8px;border:none;background:transparent;color:var(--text3);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .12s;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .vbtn:hover{color:var(--text2);background:var(--surface2)}.vbtn.rec{color:var(--red);background:rgba(239,68,68,.08)}
 .vbtn svg{width:14px;height:14px}
 .sbtn{width:30px;height:30px;border-radius:7px;border:none;background:var(--text);color:#000;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .12s;flex-shrink:0}
@@ -276,9 +273,11 @@ textarea::placeholder{color:var(--text3)}
 .toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%) translateY(10px);background:var(--surface2);border:1px solid var(--border2);padding:8px 14px;border-radius:7px;font-family:var(--mono);font-size:11px;color:var(--text);opacity:0;transition:all .2s;pointer-events:none;z-index:200;white-space:nowrap}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 
-@media(max-width:900px){
-  .msgs{padding-left:20px;padding-right:20px}
-  .inpout{padding-left:20px;padding-right:20px}
+@media(min-width:900px){
+  .msgs{padding-left:min(80px, 8vw);padding-right:min(80px, 8vw)}
+  .inpout{padding-left:min(80px, 8vw);padding-right:min(80px, 8vw)}
+  header{padding-left:min(80px, 8vw);padding-right:min(80px, 8vw)}
+  .dbar{padding-left:min(80px, 8vw);padding-right:min(80px, 8vw)}
 }
 @media(max-width:600px){
   header,.dbar{padding-left:14px;padding-right:14px}
@@ -295,7 +294,7 @@ textarea::placeholder{color:var(--text3)}
 /* ORB — the always-visible collapsed state */
 .jarvis-orb{
   position:fixed;
-  bottom:90px;right:16px;
+  bottom:100px;right:16px;
   width:52px;height:52px;
   border-radius:50%;
   background:linear-gradient(145deg,#1a1a2e,#16213e);
@@ -526,7 +525,7 @@ textarea::placeholder{color:var(--text3)}
 .sb-close:hover{color:var(--text2);background:var(--surface2)}
 .sb-new{
   display:flex;align-items:center;gap:8px;
-  margin:10px 12px;padding:9px 12px;
+  margin:10px 12px;padding:12px 14px;touch-action:manipulation;
   background:transparent;border:1px solid var(--border2);
   border-radius:9px;color:var(--text2);cursor:pointer;
   font-family:var(--font);font-size:13px;font-weight:500;
@@ -557,11 +556,13 @@ textarea::placeholder{color:var(--text3)}
 
 /* PWA Install Banner */
 .pwa-banner{
-  position:fixed;bottom:0;left:0;right:0;
-  background:#111;border-top:1px solid var(--border2);
+  position:fixed;bottom:80px;left:12px;right:12px;
+  background:#111;border:1px solid var(--border2);border-radius:14px;
   padding:12px 16px;display:flex;align-items:center;gap:12px;
-  z-index:9999;transform:translateY(100%);transition:transform .3s ease;
+  z-index:500;transform:translateY(20px);opacity:0;pointer-events:none;
+  transition:all .3s ease;box-shadow:0 8px 30px rgba(0,0,0,.6);
 }
+.pwa-banner.show{transform:translateY(0);opacity:1;pointer-events:all}
 .pwa-banner.show{transform:translateY(0)}
 .pwa-banner-icon{
   width:40px;height:40px;border-radius:10px;background:#1a1a2e;
@@ -720,10 +721,7 @@ textarea::placeholder{color:var(--text3)}
       </div>
       <div>
         <div class="logo-name">Wisdom</div>
-        <div class="logo-sub">
-          <div class="sdot conn" id="statusDot"></div>
-          <span id="statusText">connecting</span>
-        </div>
+
       </div>
     </div>
     <div class="hdr-right">
@@ -786,14 +784,35 @@ textarea::placeholder{color:var(--text3)}
 
   <div class="inpout">
     <div class="aprev" id="aprev"></div>
-    <div class="inpbox">
-      <button class="iatbtn" id="attachBtn">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/>
-        </svg>
+    <!-- Plus menu (like Claude) -->
+    <div id="plusMenu" style="display:none;position:fixed;bottom:90px;left:16px;background:#111;border:1px solid var(--border2);border-radius:14px;padding:8px;z-index:50;min-width:200px;box-shadow:0 8px 30px rgba(0,0,0,.7)">
+      <div onclick="plusMenuCamera()" style="display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer;border-radius:8px;color:var(--text2);font-size:13px;transition:background .1s" onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        Camera
+      </div>
+      <div onclick="plusMenuPhotos()" style="display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer;border-radius:8px;color:var(--text2);font-size:13px;transition:background .1s" onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+        Photos
+      </div>
+      <div onclick="plusMenuFiles()" style="display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer;border-radius:8px;color:var(--text2);font-size:13px;transition:background .1s" onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        Files
+      </div>
+      <div style="border-top:1px solid var(--border);margin:4px 0"></div>
+      <div onclick="plusMenuConnectors()" style="display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer;border-radius:8px;color:var(--text2);font-size:13px;transition:background .1s" onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        Connectors
+      </div>
+    </div>
+
+    <div class="inpbox" style="position:relative">
+      <button class="iatbtn" id="plusBtn" onclick="togglePlusMenu()" style="width:32px;height:32px;border-radius:50%;border:1px solid var(--border2)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>
       </button>
       <input type="file" id="fileInput" style="display:none" multiple
         accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.md,.py,.js,.ts,.html,.css,.json,.yaml,.yml,.sh,.sql,.go,.rs,.java,.cpp,.c,.rb,.php,.zip,.tar,.gz"/>
+      <input type="file" id="imgInput" accept="image/*" style="display:none" onchange="handleImg(this)"/>
+      <input type="file" id="cameraInput" accept="image/*" capture="environment" style="display:none" onchange="handleImg(this)"/>
       <textarea id="inp" placeholder="Ask anything or give a task..." rows="1"
         onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
       <div class="inpbtns">
@@ -810,18 +829,14 @@ textarea::placeholder{color:var(--text3)}
         </button>
       </div>
     </div>
-    <div class="inprow2">
-      <button class="opill" id="imgPill" onclick="triggerImg()"><span class="odot"></span>Image</button>
-      <input type="file" id="imgInput" accept="image/*" style="display:none" onchange="handleImg(this)"/>
-      <span id="imgLbl" style="font-family:var(--mono);font-size:10px;color:var(--text3);display:none"></span>
-    </div>
+
   </div>
 
 </div>
 <div class="toast" id="toast"></div>
 
 <script>
-const API = window.location.hostname==="localhost" ? "http://localhost:8000" : "https://wisdom-ai-99q1.onrender.com";
+const API = window.location.hostname==="localhost" ? "http://localhost:8000" : (window.location.origin.includes("onrender.com") ? window.location.origin : "https://wisdom-ai-99q1.onrender.com");
 let domain="general", loading=false, agentMode=true, imgB64=null;
 let sessionId = localStorage.getItem("w_sid") || "s-"+Math.random().toString(36).slice(2,10);
 localStorage.setItem("w_sid", sessionId);
@@ -1792,18 +1807,24 @@ if (new URLSearchParams(window.location.search).get("new") === "1") {
 // ══════════════════════════════════════════════
 const CONN_ICONS = {
   github:"🐙", notion:"📝", telegram:"✈️", discord:"🎮",
-  weather:"🌤️", news:"📰", wolfram:"🔢", wikipedia:"📖", spotify:"🎵"
+  weather:"🌤️", news:"📰", wolfram:"🔢", wikipedia:"📖", spotify:"🎵",
+  google:"G", gmail:"📧", gcal:"📅", gdrive:"💾", gist:"📋"
 };
 const CONN_SETUP = {
-  github:   "1. Go to github.com/settings/tokens\n2. New token (classic) → check 'repo' scope\n3. Add GITHUB_TOKEN to Render env vars",
+  github:   "1. Go to github.com/settings/tokens\n2. New token (classic) → check 'repo' + 'gist' scope\n3. Add GITHUB_TOKEN to Render env vars",
   notion:   "1. Go to notion.so/my-integrations\n2. Create integration → copy token\n3. Add NOTION_TOKEN to Render env vars",
   telegram: "1. Message @BotFather on Telegram\n2. /newbot → get token\n3. Add TELEGRAM_BOT_TOKEN to Render env vars\n4. Add your TELEGRAM_CHAT_ID too",
   discord:  "1. Open Discord → Server Settings → Integrations\n2. Create Webhook → copy URL\n3. Add DISCORD_WEBHOOK_URL to Render env vars",
   weather:  "1. Sign up at openweathermap.org\n2. API Keys → copy key\n3. Add OPENWEATHER_API_KEY to Render env vars",
   news:     "1. Register at newsapi.org\n2. Get API Key → copy\n3. Add NEWS_API_KEY to Render env vars",
   wolfram:  "1. Register at developer.wolframalpha.com\n2. Create app → get App ID\n3. Add WOLFRAM_APP_ID to Render env vars",
-  wikipedia:"No setup needed — always available",
+  wikipedia:"No setup needed — always available ✓",
   spotify:  "1. Go to developer.spotify.com\n2. Create app → get Client ID + Secret\n3. Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to Render env vars",
+  google:   "1. Go to console.cloud.google.com\n2. Create project → Enable Gmail, Calendar, Drive APIs\n3. OAuth 2.0 Credentials → Client ID + Secret\n4. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to Render env vars\n5. User will authenticate via OAuth when needed",
+  gmail:    "Same as Google — uses GOOGLE_CLIENT_ID",
+  gcal:     "Same as Google — uses GOOGLE_CLIENT_ID",
+  gdrive:   "Same as Google — uses GOOGLE_CLIENT_ID",
+  gist:     "Same as GitHub — uses GITHUB_TOKEN\nAutomatically available once GitHub is connected",
 };
 
 async function connOpen(){
@@ -2034,6 +2055,30 @@ function settClearAllData(){
     domain = s.defaultDomain;
   }
 })();
+
+
+// ── Plus Menu (like Claude) ──────────────────────────────────
+let _plusOpen = false;
+function togglePlusMenu(){
+  _plusOpen = !_plusOpen;
+  const menu = document.getElementById("plusMenu");
+  if(menu) menu.style.display = _plusOpen ? "block" : "none";
+  if(_plusOpen){
+    setTimeout(()=>document.addEventListener("click", closePlusOnOutside, {once:true}), 10);
+  }
+}
+function closePlusOnOutside(e){
+  const menu = document.getElementById("plusMenu");
+  const btn  = document.getElementById("plusBtn");
+  if(menu && !menu.contains(e.target) && e.target !== btn){
+    menu.style.display = "none"; _plusOpen = false;
+  }
+}
+function plusMenuCamera(){ document.getElementById("cameraInput").click(); closePlus(); }
+function plusMenuPhotos(){ document.getElementById("imgInput").click(); closePlus(); }
+function plusMenuFiles() { document.getElementById("fileInput").click(); closePlus(); }
+function plusMenuConnectors(){ closePlus(); connOpen(); }
+function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.display="none"; _plusOpen=false; }
 
 </script>
 
