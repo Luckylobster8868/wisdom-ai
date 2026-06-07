@@ -511,14 +511,202 @@ async def spotify_connector(req: SpotifyRequest):
 @router.get("/status")
 async def connector_status():
     connectors = [
-        {"id":"github",    "name":"GitHub",       "env":"GITHUB_TOKEN",           "free":True,  "connected":bool(os.getenv("GITHUB_TOKEN"))},
-        {"id":"notion",    "name":"Notion",        "env":"NOTION_TOKEN",           "free":True,  "connected":bool(os.getenv("NOTION_TOKEN"))},
-        {"id":"telegram",  "name":"Telegram",      "env":"TELEGRAM_BOT_TOKEN",     "free":True,  "connected":bool(os.getenv("TELEGRAM_BOT_TOKEN"))},
-        {"id":"discord",   "name":"Discord",       "env":"DISCORD_WEBHOOK_URL",    "free":True,  "connected":bool(os.getenv("DISCORD_WEBHOOK_URL"))},
-        {"id":"weather",   "name":"Weather",       "env":"OPENWEATHER_API_KEY",    "free":True,  "connected":bool(os.getenv("OPENWEATHER_API_KEY"))},
-        {"id":"news",      "name":"News",           "env":"NEWS_API_KEY",           "free":True,  "connected":bool(os.getenv("NEWS_API_KEY"))},
-        {"id":"wolfram",   "name":"WolframAlpha",  "env":"WOLFRAM_APP_ID",         "free":True,  "connected":bool(os.getenv("WOLFRAM_APP_ID"))},
-        {"id":"wikipedia", "name":"Wikipedia",     "env":None,                     "free":True,  "connected":True},
-        {"id":"spotify",   "name":"Spotify",       "env":"SPOTIFY_CLIENT_ID",      "free":True,  "connected":bool(os.getenv("SPOTIFY_CLIENT_ID"))},
+        {"id":"github",    "name":"GitHub",       "env":"GITHUB_TOKEN",           "free":True,  "connected":bool(os.getenv("GITHUB_TOKEN")),   "icon":"🐙"},
+        {"id":"notion",    "name":"Notion",        "env":"NOTION_TOKEN",           "free":True,  "connected":bool(os.getenv("NOTION_TOKEN")),    "icon":"📝"},
+        {"id":"telegram",  "name":"Telegram",      "env":"TELEGRAM_BOT_TOKEN",     "free":True,  "connected":bool(os.getenv("TELEGRAM_BOT_TOKEN")),"icon":"✈️"},
+        {"id":"discord",   "name":"Discord",       "env":"DISCORD_WEBHOOK_URL",    "free":True,  "connected":bool(os.getenv("DISCORD_WEBHOOK_URL")),"icon":"🎮"},
+        {"id":"weather",   "name":"Weather",       "env":"OPENWEATHER_API_KEY",    "free":True,  "connected":bool(os.getenv("OPENWEATHER_API_KEY")),"icon":"🌤"},
+        {"id":"news",      "name":"News",           "env":"NEWS_API_KEY",           "free":True,  "connected":bool(os.getenv("NEWS_API_KEY")),    "icon":"📰"},
+        {"id":"wolfram",   "name":"WolframAlpha",  "env":"WOLFRAM_APP_ID",         "free":True,  "connected":bool(os.getenv("WOLFRAM_APP_ID")),  "icon":"🔢"},
+        {"id":"wikipedia", "name":"Wikipedia",     "env":None,                     "free":True,  "connected":True,                              "icon":"📖"},
+        {"id":"spotify",   "name":"Spotify",       "env":"SPOTIFY_CLIENT_ID",      "free":True,  "connected":bool(os.getenv("SPOTIFY_CLIENT_ID")),"icon":"🎵"},
+        {"id":"google",    "name":"Google",        "env":"GOOGLE_CLIENT_ID",       "free":True,  "connected":bool(os.getenv("GOOGLE_CLIENT_ID")),"icon":"G"},
+        {"id":"gmail",     "name":"Gmail",         "env":"GOOGLE_CLIENT_ID",       "free":True,  "connected":bool(os.getenv("GOOGLE_CLIENT_ID")),"icon":"📧"},
+        {"id":"gcal",      "name":"Google Calendar","env":"GOOGLE_CLIENT_ID",      "free":True,  "connected":bool(os.getenv("GOOGLE_CLIENT_ID")),"icon":"📅"},
+        {"id":"gdrive",    "name":"Google Drive",  "env":"GOOGLE_CLIENT_ID",       "free":True,  "connected":bool(os.getenv("GOOGLE_CLIENT_ID")),"icon":"💾"},
+        {"id":"gist",      "name":"GitHub Gist",   "env":"GITHUB_TOKEN",           "free":True,  "connected":bool(os.getenv("GITHUB_TOKEN")),   "icon":"📋"},
     ]
     return {"connectors": connectors, "total": len(connectors), "active": sum(1 for c in connectors if c["connected"])}
+
+
+# ══════════════════════════════════════════════════════════════
+# GOOGLE (OAuth2 — requires user to authenticate)
+# ══════════════════════════════════════════════════════════════
+# Env: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+# User provides access_token after OAuth flow
+
+class GoogleRequest(BaseModel):
+    action:       str        # gmail_list | gmail_send | gmail_read | calendar_list | calendar_create | drive_list | drive_read
+    access_token: str        # OAuth2 token from frontend
+    query:        str = ""
+    message_id:   str = ""
+    to:           str = ""
+    subject:      str = ""
+    body:         str = ""
+    event_title:  str = ""
+    event_start:  str = ""   # ISO 8601
+    event_end:    str = ""
+    file_id:      str = ""
+    max_results:  int = 10
+
+@router.post("/google")
+async def google_connector(req: GoogleRequest):
+    if not req.access_token:
+        return _err("access_token required. Use Google OAuth2 to get one.")
+    hdrs = {"Authorization": f"Bearer {req.access_token}"}
+
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+
+            # ── GMAIL ─────────────────────────────────────────
+            if req.action == "gmail_list":
+                r = await c.get("https://gmail.googleapis.com/gmail/v1/users/me/messages",
+                    params={"maxResults": req.max_results, "q": req.query or "is:inbox"}, headers=hdrs)
+                msgs = r.json().get("messages", [])
+                # Fetch subject/from for each
+                results = []
+                for m in msgs[:5]:
+                    mr = await c.get(f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{m['id']}",
+                        params={"format":"metadata","metadataHeaders":["Subject","From","Date"]}, headers=hdrs)
+                    d = mr.json()
+                    headers_list = d.get("payload",{}).get("headers",[])
+                    hmap = {h["name"]:h["value"] for h in headers_list}
+                    results.append({"id":m["id"],"subject":hmap.get("Subject",""),"from":hmap.get("From",""),"date":hmap.get("Date",""),"snippet":d.get("snippet","")})
+                return _ok(results)
+
+            elif req.action == "gmail_send":
+                import base64
+                from email.mime.text import MIMEText
+                msg = MIMEText(req.body)
+                msg["to"] = req.to; msg["subject"] = req.subject
+                raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
+                r = await c.post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+                    json={"raw": raw}, headers=hdrs)
+                return _ok({"sent": r.status_code == 200, "id": r.json().get("id")})
+
+            elif req.action == "gmail_read":
+                r = await c.get(f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{req.message_id}",
+                    params={"format":"full"}, headers=hdrs)
+                d = r.json()
+                # Extract body
+                import base64
+                body = ""
+                payload = d.get("payload",{})
+                if payload.get("body",{}).get("data"):
+                    body = base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8","replace")
+                elif payload.get("parts"):
+                    for part in payload["parts"]:
+                        if part.get("mimeType") == "text/plain" and part.get("body",{}).get("data"):
+                            body = base64.urlsafe_b64decode(part["body"]["data"]).decode("utf-8","replace")
+                            break
+                return _ok({"id":d["id"],"snippet":d.get("snippet",""),"body":body[:3000]})
+
+            # ── GOOGLE CALENDAR ───────────────────────────────
+            elif req.action == "calendar_list":
+                r = await c.get("https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                    params={"maxResults":req.max_results,"orderBy":"startTime","singleEvents":True,
+                            "timeMin": req.query or "2024-01-01T00:00:00Z"}, headers=hdrs)
+                events = r.json().get("items",[])
+                return _ok([{"id":e["id"],"title":e.get("summary",""),"start":e.get("start",{}).get("dateTime",e.get("start",{}).get("date","")),"end":e.get("end",{}).get("dateTime",""),"location":e.get("location","")} for e in events])
+
+            elif req.action == "calendar_create":
+                body = {"summary":req.event_title,"start":{"dateTime":req.event_start,"timeZone":"UTC"},"end":{"dateTime":req.event_end,"timeZone":"UTC"}}
+                r = await c.post("https://www.googleapis.com/calendar/v3/calendars/primary/events", json=body, headers=hdrs)
+                d = r.json()
+                return _ok({"id":d.get("id"),"title":d.get("summary"),"url":d.get("htmlLink")})
+
+            # ── GOOGLE DRIVE ──────────────────────────────────
+            elif req.action == "drive_list":
+                r = await c.get("https://www.googleapis.com/drive/v3/files",
+                    params={"pageSize":req.max_results,"q":req.query or "trashed=false","fields":"files(id,name,mimeType,size,modifiedTime)"}, headers=hdrs)
+                files = r.json().get("files",[])
+                return _ok([{"id":f["id"],"name":f["name"],"type":f.get("mimeType",""),"size":f.get("size",""),"modified":f.get("modifiedTime","")} for f in files])
+
+            elif req.action == "drive_read":
+                r = await c.get(f"https://www.googleapis.com/drive/v3/files/{req.file_id}",
+                    params={"alt":"media"}, headers=hdrs)
+                return _ok({"content": r.text[:5000]})
+
+            else:
+                return _err(f"Unknown action: {req.action}")
+
+    except Exception as e:
+        return _err(str(e))
+
+@router.get("/google/auth-url")
+async def google_auth_url(redirect_uri: str = ""):
+    cid = os.getenv("GOOGLE_CLIENT_ID","")
+    if not cid:
+        return _err("GOOGLE_CLIENT_ID not set. Create at console.cloud.google.com (free)")
+    scope = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/drive.readonly"
+    import urllib.parse
+    params = {"client_id":cid,"redirect_uri":redirect_uri or "urn:ietf:wg:oauth:2.0:oob","response_type":"code","scope":scope,"access_type":"offline"}
+    url = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params)
+    return _ok({"auth_url": url})
+
+
+# ══════════════════════════════════════════════════════════════
+# GITHUB GIST (free, no extra setup if GITHUB_TOKEN set)
+# ══════════════════════════════════════════════════════════════
+
+class GistRequest(BaseModel):
+    action:      str = "list"   # list | create | get
+    description: str = ""
+    content:     str = ""
+    filename:    str = "wisdom_note.md"
+    gist_id:     str = ""
+    public:      bool = False
+
+@router.post("/gist")
+async def gist_connector(req: GistRequest):
+    token = os.getenv("GITHUB_TOKEN","")
+    if not token: return _err("GITHUB_TOKEN not set (same token as GitHub connector)")
+    hdrs = {"Authorization":f"Bearer {token}","Accept":"application/vnd.github+json"}
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "list":
+                r = await c.get("https://api.github.com/gists", params={"per_page":20}, headers=hdrs)
+                return _ok([{"id":g["id"],"desc":g.get("description",""),"url":g["html_url"],"updated":g["updated_at"]} for g in r.json()])
+            elif req.action == "create":
+                r = await c.post("https://api.github.com/gists",
+                    json={"description":req.description,"public":req.public,"files":{req.filename:{"content":req.content}}}, headers=hdrs)
+                d = r.json()
+                return _ok({"id":d.get("id"),"url":d.get("html_url")})
+            elif req.action == "get":
+                r = await c.get(f"https://api.github.com/gists/{req.gist_id}", headers=hdrs)
+                d = r.json()
+                content = ""
+                for fname, fdata in d.get("files",{}).items():
+                    content += f"### {fname}\n{fdata.get('content','')}\n\n"
+                return _ok({"id":d["id"],"desc":d.get("description",""),"content":content[:5000]})
+    except Exception as e:
+        return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# PASTEBIN (free, no auth needed for reading)
+# ══════════════════════════════════════════════════════════════
+
+class PastebinRequest(BaseModel):
+    action:  str = "get"    # get | create
+    paste_key: str = ""
+    content:   str = ""
+    title:     str = ""
+    expiry:    str = "1D"   # N=never, 1D, 1W, 2W, 1M
+
+@router.post("/pastebin")
+async def pastebin_connector(req: PastebinRequest):
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "get":
+                r = await c.get(f"https://pastebin.com/raw/{req.paste_key}")
+                return _ok({"content": r.text[:8000], "url": f"https://pastebin.com/{req.paste_key}"})
+            elif req.action == "create":
+                api_key = os.getenv("PASTEBIN_API_KEY","")
+                if not api_key: return _err("PASTEBIN_API_KEY not set. Free at pastebin.com/api")
+                r = await c.post("https://pastebin.com/api/api_post.php", data={
+                    "api_dev_key":api_key,"api_option":"paste","api_paste_code":req.content,
+                    "api_paste_name":req.title,"api_paste_expire_date":req.expiry,"api_paste_private":1})
+                return _ok({"url": r.text if r.text.startswith("https") else None, "error": r.text if not r.text.startswith("https") else None})
+    except Exception as e:
+        return _err(str(e))
