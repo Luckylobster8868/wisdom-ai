@@ -16,7 +16,6 @@ import httpx
 from typing import Optional
 
 from backend.config import cfg, Limits
-from backend.groq_client import GroqClient
 from backend.providers.router import get_router
 from backend.multimodal.processor import MultimodalProcessor
 from backend.agents.tools import JarvisAgent
@@ -445,8 +444,7 @@ class SentientPipelineV2:
         self.reflection      = ReflectionEngine()
         self.router          = get_router()
         self.parallel        = ParallelAPIRunner(self.router)
-        self.groq            = GroqClient()
-        self.planner         = WorldModelPlanner(self.groq)
+        self.planner         = WorldModelPlanner(self.router)
         self.verifier        = SymbolicVerifier()
         self.gate            = ContextGate()
         self.memory          = HippoRAG()
