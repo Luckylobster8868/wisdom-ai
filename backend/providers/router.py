@@ -588,6 +588,33 @@ class TeacherStudentPipeline:
         except OSError:
             return 0
 
+    def get_best_examples(self, domain: str = "general", top_k: int = 2) -> list[dict]:
+        """
+        Return top-k highest quality examples from the teacher queue
+        for a given domain. Used as few-shot examples in the generation prompt
+        so the model learns what a 'good' Wisdom response looks like.
+        """
+        if not _TEACHER_QUEUE.exists():
+            return []
+        try:
+            examples = []
+            with open(_TEACHER_QUEUE) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        ex = json.loads(line)
+                        if ex.get("domain", "general") == domain and ex.get("quality", 0) >= 7.0:
+                            examples.append(ex)
+                    except json.JSONDecodeError:
+                        continue
+            # Sort by quality descending, return top_k
+            examples.sort(key=lambda x: x.get("quality", 0), reverse=True)
+            return examples[:top_k]
+        except OSError:
+            return []
+
     def __del__(self) -> None:
         """Flush remaining buffer on shutdown."""
         try:
@@ -603,17 +630,17 @@ class TeacherStudentPipeline:
 # Provider and model registry
 _PROVIDER_MODELS: list[ModelCandidate] = [
     # Groq providers
-    ModelCandidate("groq", "llama-3.1-8b-instant",           ["default","general","fast","planning"],            False, 8_192),
-    ModelCandidate("groq", "llama-3.3-70b-versatile",        ["reasoning","agent","coding"],                     False, 32_768),
+    ModelCandidate("groq", "llama-3.3-70b-versatile",        ["default","general","reasoning","agent","coding"],  False, 32_768),
+    ModelCandidate("groq", "llama-3.1-8b-instant",           ["fast","planning"],                                 False, 8_192),
     # Gemini providers (ONLY free multimodal)
-    ModelCandidate("gemini", "gemini-2.0-flash",             ["vision","multimodal","fast","default","general"],  True,  1_000_000),
-    ModelCandidate("gemini", "gemini-2.0-flash-lite",        ["reasoning","long_context"],                       True,  1_000_000),
+    ModelCandidate("gemini", "gemini-1.5-flash",             ["vision","multimodal","fast","default"],           True,  1_000_000),
+    ModelCandidate("gemini", "gemini-1.5-pro",               ["reasoning","long_context"],                      True,  1_000_000),
     # OpenRouter free models
-    ModelCandidate("openrouter", "deepseek/deepseek-r1:free",                          ["reasoning"],                  False, 32_768),
-    ModelCandidate("openrouter", "deepseek/deepseek-chat-v3-0324:free",                ["coding"],                     False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.3-70b-instruct:free",             ["default","general","agent"],  False, 32_768),
-    ModelCandidate("openrouter", "qwen/qwen3-8b:free",                                 ["fast","planning"],            False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free",      ["vision"],                     True,  32_768),
+    ModelCandidate("openrouter", "deepseek/deepseek-r1:free",            ["reasoning"],          False, 32_768),
+    ModelCandidate("openrouter", "deepseek/deepseek-coder-v2-lite-instruct:free", ["coding"],   False, 32_768),
+    ModelCandidate("openrouter", "meta-llama/llama-3.1-70b-instruct:free", ["default","agent"], False, 32_768),
+    ModelCandidate("openrouter", "qwen/qwen-2.5-72b-instruct:free",        ["fast","planning"], False, 32_768),
+    ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free", ["vision"],   True,  32_768),
     # Together AI
     ModelCandidate("together", "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo", ["reasoning"], False, 32_768),
     ModelCandidate("together", "Qwen/Qwen2.5-Coder-32B-Instruct",              ["coding"],     False, 32_768),
@@ -771,6 +798,30 @@ class AIRouter:
                 )
                 metrics.increment("teacher_quality_total", quality)
 
+                # Quality gate: if 8b returns a poor response, try 70b next
+                if quality < 3.5 and candidate.model_id == "llama-3.1-8b-instant":
+                    logger.info(
+                        f"Quality too low ({quality:.1f}) on 8b — escalating to 70b",
+                        extra={"model": candidate.model_id, "quality": quality}
+                    )
+                    try:
+                        better = next(
+                            c for c in _PROVIDER_MODELS
+                            if c.provider_name == "groq"
+                            and c.model_id == "llama-3.3-70b-versatile"
+                            and os.getenv(self._PROVIDER_KEYS["groq"], "")
+                        )
+                        result70 = self._call(better, prompt, temperature, max_tok, system)
+                        if result70.success and result70.text:
+                            q70 = self.teacher.process(
+                                prompt=prompt, response=result70.text,
+                                provider="groq", model=better.model_id, domain=domain,
+                            )
+                            logger.info(f"70b quality: {q70:.1f}")
+                            return result70.text
+                    except (StopIteration, Exception) as e:
+                        logger.warning(f"70b escalation failed: {e}")
+
                 logger.info(
                     "Generation complete",
                     extra={
@@ -799,17 +850,11 @@ class AIRouter:
                 self._health[candidate.provider_name].record_error()
 
         # All providers failed
-        available_keys = [p for p, k in self._PROVIDER_KEYS.items() if os.getenv(k)]
-        logger.error("ALL providers exhausted", extra={"task_type": task_type, "configured": available_keys})
+        logger.error("ALL providers exhausted", extra={"task_type": task_type})
         metrics.increment("provider_exhaustion_count")
-        if not available_keys:
-            return (
-                "⚠️ No AI provider API keys are configured. "
-                "Please set `GROQ_API_KEY` in your Render environment variables and redeploy."
-            )
         return (
-            "I'm temporarily unable to respond — all configured providers are rate-limited or unreachable. "
-            f"(Tried: {', '.join(available_keys)}) Please wait a moment and try again."
+            "I'm temporarily unable to generate a response. "
+            "All AI providers are unavailable right now. Please try again in a moment."
         )
 
     def generate_json(
