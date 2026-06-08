@@ -16,6 +16,7 @@ import httpx
 from typing import Optional
 
 from backend.config import cfg, Limits
+from backend.groq_client import GroqClient
 from backend.providers.router import get_router
 from backend.multimodal.processor import MultimodalProcessor
 from backend.agents.tools import JarvisAgent
@@ -348,11 +349,6 @@ def _review_code_file_bugs(groq_key: str, file_info: dict) -> dict:
 # ══════════════════════════════════════════════════════════════════════════════
 
 class ParallelAPIRunner:
-    """
-    Previously fired 3 simultaneous API calls per message, exhausting all
-    provider rate limits at once. Now routes sequentially through AIRouter,
-    which already handles fallback ordering and rate-limit tracking correctly.
-    """
     def __init__(self, router) -> None:
         self.router = router
 
@@ -365,13 +361,58 @@ class ParallelAPIRunner:
         domain:      str   = "general",
         timeout:     float = 25.0,
     ) -> str:
-        return self.router.generate(
-            prompt,
-            task_type   = task_type,
-            temperature = temperature,
-            max_tokens  = max_tokens or cfg.providers.max_tokens,
-            domain      = domain,
-        )
+        import concurrent.futures
+        provider_map = {
+            "groq":       "GROQ_API_KEY",
+            "gemini":     "GEMINI_API_KEY",
+            "openrouter": "OPENROUTER_API_KEY",
+            "together":   "TOGETHER_API_KEY",
+        }
+        available = [p for p, k in provider_map.items() if os.getenv(k, "")]
+
+        if len(available) <= 1:
+            return self.router.generate(
+                prompt, task_type=task_type,
+                temperature=temperature,
+                max_tokens=max_tokens or cfg.providers.max_tokens,
+                domain=domain,
+            )
+
+        results: dict[str, str] = {}
+
+        def call_provider(provider_name: str) -> tuple[str, str]:
+            try:
+                text = self.router.generate(
+                    prompt, task_type=task_type,
+                    temperature=temperature,
+                    max_tokens=max_tokens or cfg.providers.max_tokens,
+                    domain=domain,
+                )
+                return provider_name, text
+            except Exception:
+                return provider_name, ""
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(available)) as pool:
+            futures = {pool.submit(call_provider, p): p for p in available[:3]}
+            done, _ = concurrent.futures.wait(futures, timeout=timeout)
+            for fut in done:
+                name, text = fut.result()
+                if text:
+                    results[name] = text
+
+        if not results:
+            return "I was unable to generate a response. Please try again."
+
+        from backend.providers.router import ResponseQualityScorer
+        scorer     = ResponseQualityScorer()
+        best_text  = ""
+        best_score = -1.0
+        for provider_name, text in results.items():
+            score = scorer.score(prompt, text)
+            if score > best_score:
+                best_score = score
+                best_text  = text
+        return best_text
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -404,7 +445,8 @@ class SentientPipelineV2:
         self.reflection      = ReflectionEngine()
         self.router          = get_router()
         self.parallel        = ParallelAPIRunner(self.router)
-        self.planner         = WorldModelPlanner(self.router)
+        self.groq            = GroqClient()
+        self.planner         = WorldModelPlanner(self.groq)
         self.verifier        = SymbolicVerifier()
         self.gate            = ContextGate()
         self.memory          = HippoRAG()
@@ -622,13 +664,15 @@ class SentientPipelineV2:
         mem_ctx  = self.memory.format_context(memories)
         timings["episodic"] = int((time.time() - t0) * 1000)
 
-        self_ctx = self.self_model.get_identity_context(str(domain), self.kb)
-        cog_ctx  = cog.format_for_prompt()
-        goal_ctx = self.goals.get_active_context(str(domain))
-        prompt   = self._build_generation_prompt(
+        self_ctx    = self.self_model.get_identity_context(str(domain), self.kb)
+        cog_ctx     = cog.format_for_prompt()
+        goal_ctx    = self.goals.get_active_context(str(domain))
+        user_ctx    = self._build_user_profile_context(request.user_id)
+        prompt      = self._build_generation_prompt(
             message=enriched, plan=plan, intel_context=intel_context,
             mem_context=mem_ctx, domain=domain, self_context=self_ctx,
             cog_context=cog_ctx, goal_context=goal_ctx, history=request.history,
+            user_profile=user_ctx,
         )
 
         # ══════════════════════════════════════════════════════════════════
@@ -1145,6 +1189,56 @@ PROJECT: {message}
 
         return "\n\n".join(sections)
 
+    def _build_user_profile_context(self, user_id: str) -> str:
+        """
+        Pull what we've learned about this user from the KB and format it
+        so the model can adapt tone, depth, and language accordingly.
+        """
+        if not user_id or user_id in ("anonymous", "web-user"):
+            uid_key = "web-user"
+        else:
+            uid_key = f"user_{user_id[:8]}"
+
+        profile_facts = self.kb.get_about(uid_key, min_confidence=0.5)
+        if not profile_facts:
+            return ""
+
+        expertise   = None
+        topics      = []
+        domains     = []
+        preferences = []
+
+        for fact in profile_facts:
+            if fact.predicate == "expertise_level":
+                expertise = fact.obj
+            elif fact.predicate == "is_learning":
+                topics.append(fact.obj)
+            elif fact.predicate == "uses_domain":
+                domains.append(fact.obj)
+            elif fact.predicate in ("prefers", "likes", "wants"):
+                preferences.append(fact.obj)
+
+        lines = []
+        if expertise:
+            level_map = {
+                "beginner":                  "Use simple language, avoid jargon, include analogies.",
+                "beginner_to_intermediate":  "Introduce terms with brief definitions. Some examples.",
+                "intermediate_to_advanced":  "Use technical terms freely. Be precise and efficient.",
+            }
+            instruction = level_map.get(expertise, "")
+            lines.append(f"User expertise: {expertise}. {instruction}")
+        if topics:
+            lines.append(f"User has asked about: {', '.join(topics[-5:])}.")
+        if domains:
+            lines.append(f"User mostly works in: {', '.join(set(domains[-3:]))}.")
+        if preferences:
+            lines.append(f"User preferences: {', '.join(preferences[-3:])}.")
+
+        if not lines:
+            return ""
+
+        return "USER PROFILE (adapt your response to this user):\n" + "\n".join(f"  • {l}" for l in lines)
+
     # ══════════════════════════════════════════════════════════════════════════
     # GENERATION PROMPT
     # ══════════════════════════════════════════════════════════════════════════
@@ -1160,8 +1254,11 @@ PROJECT: {message}
         cog_context:   str  = "",
         goal_context:  str  = "",
         history:       list = [],
+        user_profile:  str  = "",
     ) -> str:
         context_block = ""
+        if user_profile:
+            context_block += f"\n{user_profile}\n"
         if self_context:
             context_block += f"\n{self_context}\n"
         if cog_context:
@@ -1218,6 +1315,26 @@ PROJECT: {message}
         else:
             mode_instruction = "MODE: BALANCED — 3-6 sentences or a short structured answer. Match the complexity of the question."
 
+        # Few-shot examples from teacher queue — show the model what good looks like
+        fewshot_block = ""
+        try:
+            best_examples = self.router.teacher.get_best_examples(domain=str(domain), top_k=2)
+            if best_examples:
+                shots = []
+                for ex in best_examples:
+                    q = ex.get("instruction", "")[:200]
+                    a = ex.get("output", "")[:600]
+                    if q and a:
+                        shots.append(f"Example Q: {q}\nExample A: {a}")
+                if shots:
+                    fewshot_block = (
+                        "\n\nHIGH QUALITY RESPONSE EXAMPLES (match this style and depth):\n"
+                        + "\n---\n".join(shots)
+                        + "\n"
+                    )
+        except Exception:
+            pass
+
         return f"""You are WISDOM — a brilliant AI assistant. Think clearly, communicate naturally.
 
 HARD RULES:
@@ -1227,7 +1344,7 @@ HARD RULES:
 - NEVER use: "straightforward", "utilize", "leverage", "delve", "it's worth noting", "in conclusion"
 - NEVER pad with repetition or content that adds no value
 
-{mode_instruction}
+{mode_instruction}{fewshot_block}
 
 RESPONSE TYPES:
 
