@@ -725,6 +725,10 @@ textarea::placeholder{color:var(--text3)}
       </div>
     </div>
     <div class="hdr-right">
+      <div style="display:flex;align-items:center;gap:5px;padding:0 6px">
+        <div class="sdot" id="statusDot"></div>
+        <span id="statusText" style="font-family:var(--mono);font-size:10px;color:var(--text3)">online</span>
+      </div>
       <button class="hbtn menu" onclick="sbOpen()" title="Chat history">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
@@ -784,6 +788,12 @@ textarea::placeholder{color:var(--text3)}
 
   <div class="inpout">
     <div class="aprev" id="aprev"></div>
+    <!-- Image pill shown when a photo is attached -->
+    <div id="imgPill" class="opill" style="display:none;margin-bottom:6px">
+      <span class="odot" style="background:var(--blue)"></span>
+      <span id="imgLbl"></span>
+      <button onclick="imgClear()" style="background:none;border:none;color:var(--text3);cursor:pointer;font-size:14px;line-height:1;margin-left:2px">×</button>
+    </div>
     <!-- Plus menu (like Claude) -->
     <div id="plusMenu" style="display:none;position:fixed;bottom:90px;left:16px;background:#111;border:1px solid var(--border2);border-radius:14px;padding:8px;z-index:50;min-width:200px;box-shadow:0 8px 30px rgba(0,0,0,.7)">
       <div onclick="plusMenuCamera()" style="display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer;border-radius:8px;color:var(--text2);font-size:13px;transition:background .1s" onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
@@ -867,9 +877,10 @@ function handleImg(inp){
   const f=inp.files[0];if(!f)return;
   if(f.size>5*1024*1024){showToast("Max 5MB");return;}
   const r=new FileReader();
-  r.onload=e=>{imgB64=e.target.result;const l=document.getElementById("imgLbl");l.textContent="📷 "+f.name.slice(0,18);l.style.display="inline";document.getElementById("imgPill").classList.add("on");showToast("Image attached");};
+  r.onload=e=>{imgB64=e.target.result;const l=document.getElementById("imgLbl");l.textContent="📷 "+f.name.slice(0,18);const pill=document.getElementById("imgPill");pill.style.display="flex";showToast("Image attached");};
   r.readAsDataURL(f);
 }
+function imgClear(){imgB64=null;document.getElementById("imgPill").style.display="none";document.getElementById("imgLbl").textContent="";document.getElementById("imgInput").value="";document.getElementById("cameraInput").value="";}
 function autoResize(el){el.style.height="auto";el.style.height=Math.min(el.scrollHeight,150)+"px";}
 function handleKey(e){if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendMessage();}}
 
@@ -1166,7 +1177,7 @@ const FICONS={pdf:"📄",doc:"📝",docx:"📝",xls:"📊",xlsx:"📊",ppt:"📋
 function fi(n){return FICONS[n.split(".").pop().toLowerCase()]||"📎";}
 function fs(b){return b<1024?b+"B":b<1024*1024?(b/1024).toFixed(1)+"KB":(b/1024/1024).toFixed(1)+"MB";}
 
-document.getElementById("attachBtn").addEventListener("click",()=>document.getElementById("fileInput").click());
+// attachBtn was renamed to plusBtn — file input is now opened via plusMenuFiles()
 document.getElementById("fileInput").addEventListener("change",async e=>{
   for(const f of Array.from(e.target.files)){
     if(f.size>20*1024*1024){showToast(`${f.name} too large`);continue;}
@@ -1240,7 +1251,7 @@ async function sendMessage(){
       }
     }
   }catch(e){rmTyping();const errMsg=e.name==="TimeoutError"?"Request timed out — the AI is taking too long. Please try again.":`Connection error — ${e.message}`;addAI({response:errMsg,blocked:true,block_reason:"Network",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});}
-  if(imgB64){imgB64=null;document.getElementById("imgLbl").style.display="none";document.getElementById("imgPill").classList.remove("on");document.getElementById("imgInput").value="";}
+  if(imgB64){imgB64=null;document.getElementById("imgPill").style.display="none";document.getElementById("imgLbl").textContent="";document.getElementById("imgInput").value="";}
   loading=false;btn.disabled=false;box.focus();
 }
 
