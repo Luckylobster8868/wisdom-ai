@@ -539,19 +539,19 @@ class SentientPipelineV2:
                     images        = [],
                 )
             else:
-                   timings["multimodal"] = int((time.time() - t0) * 1000)
-                   return ChatResponse(
-                       status        = ResponseStatus.OK,
-                       response      = "Vision analysis is currently unavailable. Please describe what's in the image and I'll help explain it.",
-                       response_id   = rid,
-                       verified      = True,
-                       latency_ms    = ms(),
-                       layer_timings = timings,
-                       domain        = str(request.domain),
-                       provider_used = "groq",
-                       multimodal    = True,
-                       images        = [],
-                    )
+                timings["multimodal"] = int((time.time() - t0) * 1000)
+                return ChatResponse(
+                    status        = ResponseStatus.OK,
+                    response      = "Vision analysis is currently unavailable. Please describe what's in the image and I'll help explain it.",
+                    response_id   = rid,
+                    verified      = True,
+                    latency_ms    = ms(),
+                    layer_timings = timings,
+                    domain        = str(request.domain),
+                    provider_used = "groq",
+                    multimodal    = True,
+                    images        = [],
+                )
                 
 
         elif request.image_url:
@@ -582,28 +582,6 @@ class SentientPipelineV2:
                 verified=True, latency_ms=ms(), layer_timings=timings,
                 domain="general", provider_used="device_agent", multimodal=False, images=[],
             )
-
-        # ── Code generation — check before agent_mode so it always produces files ──
-        if _is_code_request(request.message):
-            t0 = time.time()
-            code_result    = self._generate_and_verify_code(request.message, plan if "plan" in dir() else type("P", (), {"goal": request.message})())
-            timings["code_gen"] = int((time.time() - t0) * 1000)
-            code_response  = code_result.get("raw_response", "")
-            if code_response and len(code_response) > 100:
-                self.memory.store(query=request.message, response=code_response, metadata={"domain": "coding"})
-                metrics.increment("requests_successful")
-                images = []
-                try:
-                    from backend.utils.image_search import get_topic_images
-                    images = get_topic_images(request.message, code_response)
-                except Exception:
-                    pass
-                return ChatResponse(
-                    status=ResponseStatus.OK, response=code_response, response_id=rid,
-                    verified=True, latency_ms=ms(), layer_timings=timings,
-                    domain="coding", provider_used=self.router.get_primary_provider(),
-                    multimodal=False, images=images,
-                )
 
         # ── Agent mode ──────────────────────────────────────────────────────
         if request.agent_mode:
