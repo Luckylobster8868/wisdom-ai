@@ -58,10 +58,10 @@ app.include_router(generate_router)
 app.include_router(connectors_router, prefix="/connectors")
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
-@app.get("/", include_in_schema=False)
+@app.api_route("/", methods=["GET","HEAD"], include_in_schema=False)
 async def root():
-    from fastapi.responses import RedirectResponse
-    return RedirectResponse(url="/static/index.html", status_code=301)
+    from fastapi.responses import RedirectResponse, Response
+    return RedirectResponse(url="/static/index.html", status_code=302)
 
 @app.get("/app", include_in_schema=False)
 async def app_redirect():
