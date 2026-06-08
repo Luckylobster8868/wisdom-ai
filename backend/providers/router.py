@@ -606,14 +606,14 @@ _PROVIDER_MODELS: list[ModelCandidate] = [
     ModelCandidate("groq", "llama-3.1-8b-instant",           ["default","general","fast","planning"],            False, 8_192),
     ModelCandidate("groq", "llama-3.3-70b-versatile",        ["reasoning","agent","coding"],                     False, 32_768),
     # Gemini providers (ONLY free multimodal)
-    ModelCandidate("gemini", "gemini-1.5-flash",             ["vision","multimodal","fast","default","general"],  True,  1_000_000),
-    ModelCandidate("gemini", "gemini-1.5-pro",               ["reasoning","long_context"],                      True,  1_000_000),
+    ModelCandidate("gemini", "gemini-2.0-flash",             ["vision","multimodal","fast","default","general"],  True,  1_000_000),
+    ModelCandidate("gemini", "gemini-2.0-flash-lite",        ["reasoning","long_context"],                       True,  1_000_000),
     # OpenRouter free models
-    ModelCandidate("openrouter", "deepseek/deepseek-r1:free",            ["reasoning"],          False, 32_768),
-    ModelCandidate("openrouter", "deepseek/deepseek-coder-v2-lite-instruct:free", ["coding"],   False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.1-70b-instruct:free", ["default","general","agent"], False, 32_768),
-    ModelCandidate("openrouter", "qwen/qwen-2.5-72b-instruct:free",        ["fast","planning"], False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free", ["vision"],   True,  32_768),
+    ModelCandidate("openrouter", "deepseek/deepseek-r1:free",                          ["reasoning"],                  False, 32_768),
+    ModelCandidate("openrouter", "deepseek/deepseek-chat-v3-0324:free",                ["coding"],                     False, 32_768),
+    ModelCandidate("openrouter", "meta-llama/llama-3.3-70b-instruct:free",             ["default","general","agent"],  False, 32_768),
+    ModelCandidate("openrouter", "qwen/qwen3-8b:free",                                 ["fast","planning"],            False, 32_768),
+    ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free",      ["vision"],                     True,  32_768),
     # Together AI
     ModelCandidate("together", "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo", ["reasoning"], False, 32_768),
     ModelCandidate("together", "Qwen/Qwen2.5-Coder-32B-Instruct",              ["coding"],     False, 32_768),
