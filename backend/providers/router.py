@@ -603,15 +603,15 @@ class TeacherStudentPipeline:
 # Provider and model registry
 _PROVIDER_MODELS: list[ModelCandidate] = [
     # Groq providers
-    ModelCandidate("groq", "llama-3.3-70b-versatile",        ["default","reasoning","agent","coding"],           False, 32_768),
-    ModelCandidate("groq", "llama-3.1-8b-instant",           ["fast","planning"],                                False, 8_192),
+    ModelCandidate("groq", "llama-3.1-8b-instant",           ["default","general","fast","planning"],            False, 8_192),
+    ModelCandidate("groq", "llama-3.3-70b-versatile",        ["reasoning","agent","coding"],                     False, 32_768),
     # Gemini providers (ONLY free multimodal)
-    ModelCandidate("gemini", "gemini-1.5-flash",             ["vision","multimodal","fast","default"],           True,  1_000_000),
+    ModelCandidate("gemini", "gemini-1.5-flash",             ["vision","multimodal","fast","default","general"],  True,  1_000_000),
     ModelCandidate("gemini", "gemini-1.5-pro",               ["reasoning","long_context"],                      True,  1_000_000),
     # OpenRouter free models
     ModelCandidate("openrouter", "deepseek/deepseek-r1:free",            ["reasoning"],          False, 32_768),
     ModelCandidate("openrouter", "deepseek/deepseek-coder-v2-lite-instruct:free", ["coding"],   False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.1-70b-instruct:free", ["default","agent"], False, 32_768),
+    ModelCandidate("openrouter", "meta-llama/llama-3.1-70b-instruct:free", ["default","general","agent"], False, 32_768),
     ModelCandidate("openrouter", "qwen/qwen-2.5-72b-instruct:free",        ["fast","planning"], False, 32_768),
     ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free", ["vision"],   True,  32_768),
     # Together AI
@@ -799,11 +799,17 @@ class AIRouter:
                 self._health[candidate.provider_name].record_error()
 
         # All providers failed
-        logger.error("ALL providers exhausted", extra={"task_type": task_type})
+        available_keys = [p for p, k in self._PROVIDER_KEYS.items() if os.getenv(k)]
+        logger.error("ALL providers exhausted", extra={"task_type": task_type, "configured": available_keys})
         metrics.increment("provider_exhaustion_count")
+        if not available_keys:
+            return (
+                "⚠️ No AI provider API keys are configured. "
+                "Please set `GROQ_API_KEY` in your Render environment variables and redeploy."
+            )
         return (
-            "I'm temporarily unable to generate a response. "
-            "All AI providers are unavailable right now. Please try again in a moment."
+            "I'm temporarily unable to respond — all configured providers are rate-limited or unreachable. "
+            f"(Tried: {', '.join(available_keys)}) Please wait a moment and try again."
         )
 
     def generate_json(
