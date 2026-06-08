@@ -348,6 +348,11 @@ def _review_code_file_bugs(groq_key: str, file_info: dict) -> dict:
 # ══════════════════════════════════════════════════════════════════════════════
 
 class ParallelAPIRunner:
+    """
+    Previously fired 3 simultaneous API calls per message, exhausting all
+    provider rate limits at once. Now routes sequentially through AIRouter,
+    which already handles fallback ordering and rate-limit tracking correctly.
+    """
     def __init__(self, router) -> None:
         self.router = router
 
@@ -360,58 +365,13 @@ class ParallelAPIRunner:
         domain:      str   = "general",
         timeout:     float = 25.0,
     ) -> str:
-        import concurrent.futures
-        provider_map = {
-            "groq":       "GROQ_API_KEY",
-            "gemini":     "GEMINI_API_KEY",
-            "openrouter": "OPENROUTER_API_KEY",
-            "together":   "TOGETHER_API_KEY",
-        }
-        available = [p for p, k in provider_map.items() if os.getenv(k, "")]
-
-        if len(available) <= 1:
-            return self.router.generate(
-                prompt, task_type=task_type,
-                temperature=temperature,
-                max_tokens=max_tokens or cfg.providers.max_tokens,
-                domain=domain,
-            )
-
-        results: dict[str, str] = {}
-
-        def call_provider(provider_name: str) -> tuple[str, str]:
-            try:
-                text = self.router.generate(
-                    prompt, task_type=task_type,
-                    temperature=temperature,
-                    max_tokens=max_tokens or cfg.providers.max_tokens,
-                    domain=domain,
-                )
-                return provider_name, text
-            except Exception:
-                return provider_name, ""
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(available)) as pool:
-            futures = {pool.submit(call_provider, p): p for p in available[:3]}
-            done, _ = concurrent.futures.wait(futures, timeout=timeout)
-            for fut in done:
-                name, text = fut.result()
-                if text:
-                    results[name] = text
-
-        if not results:
-            return "I was unable to generate a response. Please try again."
-
-        from backend.providers.router import ResponseQualityScorer
-        scorer     = ResponseQualityScorer()
-        best_text  = ""
-        best_score = -1.0
-        for provider_name, text in results.items():
-            score = scorer.score(prompt, text)
-            if score > best_score:
-                best_score = score
-                best_text  = text
-        return best_text
+        return self.router.generate(
+            prompt,
+            task_type   = task_type,
+            temperature = temperature,
+            max_tokens  = max_tokens or cfg.providers.max_tokens,
+            domain      = domain,
+        )
 
 
 # ══════════════════════════════════════════════════════════════════════════════
