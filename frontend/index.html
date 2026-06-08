@@ -837,7 +837,7 @@ textarea::placeholder{color:var(--text3)}
 
 <script>
 const API = window.location.hostname==="localhost" ? "http://localhost:8000" : (window.location.origin.includes("onrender.com") ? window.location.origin : "https://wisdom-ai-99q1.onrender.com");
-let domain="general", loading=false, agentMode=true, imgB64=null;
+let domain="general", loading=false, agentMode=false, imgB64=null;
 let sessionId = localStorage.getItem("w_sid") || "s-"+Math.random().toString(36).slice(2,10);
 localStorage.setItem("w_sid", sessionId);
 let history = [];
