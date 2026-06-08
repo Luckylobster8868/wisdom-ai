@@ -246,13 +246,13 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .tylbl{font-family:var(--mono);font-size:10px;color:var(--text3);margin-top:4px}
 
 /* INPUT */
-.inpout{padding:10px 20px 14px;flex-shrink:0;position:relative;background:var(--bg);z-index:10}
+.inpout{padding:10px 20px 14px;flex-shrink:0;position:relative;background:var(--bg);z-index:10;display:flex;flex-direction:column;align-items:center}
 .inpout::before{content:'';position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,var(--border),transparent)}
-.aprev{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px}
+.aprev{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px;max-width:760px;width:100%}
 .achip{display:flex;align-items:center;gap:5px;padding:3px 10px 3px 8px;background:var(--surface2);border:1px solid var(--border2);border-radius:16px;font-family:var(--mono);font-size:10px;color:var(--text2);max-width:180px}
 .achip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .achip button{background:none;border:none;color:var(--text3);cursor:pointer;padding:0;font-size:14px;line-height:1;flex-shrink:0}.achip button:hover{color:var(--red)}
-.inpbox{display:flex;align-items:flex-end;gap:7px;background:var(--surface);border:1px solid var(--border2);border-radius:var(--r);padding:9px 11px;transition:border-color .18s}
+.inpbox{display:flex;align-items:flex-end;gap:7px;background:var(--surface);border:1px solid var(--border2);border-radius:var(--r);padding:9px 11px;transition:border-color .18s;max-width:760px;width:100%;margin:0 auto}
 .inpbox:focus-within{border-color:#444}
 .iatbtn{width:34px;height:34px;border-radius:8px;border:none;background:transparent;color:var(--text3);cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:all .12s;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .iatbtn:hover{color:var(--text2);background:var(--surface2)}
@@ -1807,24 +1807,37 @@ if (new URLSearchParams(window.location.search).get("new") === "1") {
 // ══════════════════════════════════════════════
 const CONN_ICONS = {
   github:"🐙", notion:"📝", telegram:"✈️", discord:"🎮",
-  weather:"🌤️", news:"📰", wolfram:"🔢", wikipedia:"📖", spotify:"🎵",
-  google:"G", gmail:"📧", gcal:"📅", gdrive:"💾", gist:"📋"
+  weather:"🌤", news:"📰", wolfram:"🔢", wikipedia:"📖", spotify:"🎵",
+  google:"G", gmail:"📧", gcal:"📅", gdrive:"💾", gist:"📋",
+  huggingface:"🤗", vercel:"▲", figma:"🎨", canva:"✏️",
+  microsoft:"🪟", todoist:"✅", linear:"📐", slack:"💬",
+  airtable:"🗃", stripe:"💳"
 };
 const CONN_SETUP = {
-  github:   "1. Go to github.com/settings/tokens\n2. New token (classic) → check 'repo' + 'gist' scope\n3. Add GITHUB_TOKEN to Render env vars",
-  notion:   "1. Go to notion.so/my-integrations\n2. Create integration → copy token\n3. Add NOTION_TOKEN to Render env vars",
-  telegram: "1. Message @BotFather on Telegram\n2. /newbot → get token\n3. Add TELEGRAM_BOT_TOKEN to Render env vars\n4. Add your TELEGRAM_CHAT_ID too",
-  discord:  "1. Open Discord → Server Settings → Integrations\n2. Create Webhook → copy URL\n3. Add DISCORD_WEBHOOK_URL to Render env vars",
-  weather:  "1. Sign up at openweathermap.org\n2. API Keys → copy key\n3. Add OPENWEATHER_API_KEY to Render env vars",
-  news:     "1. Register at newsapi.org\n2. Get API Key → copy\n3. Add NEWS_API_KEY to Render env vars",
-  wolfram:  "1. Register at developer.wolframalpha.com\n2. Create app → get App ID\n3. Add WOLFRAM_APP_ID to Render env vars",
-  wikipedia:"No setup needed — always available ✓",
-  spotify:  "1. Go to developer.spotify.com\n2. Create app → get Client ID + Secret\n3. Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to Render env vars",
-  google:   "1. Go to console.cloud.google.com\n2. Create project → Enable Gmail, Calendar, Drive APIs\n3. OAuth 2.0 Credentials → Client ID + Secret\n4. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to Render env vars\n5. User will authenticate via OAuth when needed",
-  gmail:    "Same as Google — uses GOOGLE_CLIENT_ID",
-  gcal:     "Same as Google — uses GOOGLE_CLIENT_ID",
-  gdrive:   "Same as Google — uses GOOGLE_CLIENT_ID",
-  gist:     "Same as GitHub — uses GITHUB_TOKEN\nAutomatically available once GitHub is connected",
+  github:      "1. github.com/settings/tokens\n2. New token → check 'repo' + 'gist'\n3. Add GITHUB_TOKEN to Render env",
+  gist:        "Same as GitHub — uses GITHUB_TOKEN",
+  notion:      "1. notion.so/my-integrations\n2. Create integration → copy token\n3. Add NOTION_TOKEN to Render env",
+  todoist:     "1. app.todoist.com → Settings → Integrations → Developer\n2. Copy API token\n3. Add TODOIST_TOKEN to Render env",
+  airtable:    "1. airtable.com/create/tokens\n2. Create personal access token\n3. Add AIRTABLE_TOKEN to Render env",
+  linear:      "1. linear.app/settings/api\n2. Create personal API key\n3. Add LINEAR_API_KEY to Render env",
+  slack:       "1. api.slack.com/apps → Create app\n2. Bot Token Scopes: channels:read, chat:write, users:read\n3. Install to workspace → copy Bot User OAuth Token\n4. Add SLACK_BOT_TOKEN to Render env",
+  telegram:    "1. Message @BotFather on Telegram → /newbot\n2. Copy token\n3. Add TELEGRAM_BOT_TOKEN to Render env\n4. Also add TELEGRAM_CHAT_ID",
+  discord:     "1. Discord → Server Settings → Integrations → Webhooks\n2. Create webhook → copy URL\n3. Add DISCORD_WEBHOOK_URL to Render env",
+  gmail:       "1. console.cloud.google.com\n2. Create project → Enable Gmail API\n3. OAuth 2.0 → Client ID + Secret\n4. Add GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET to Render env",
+  gcal:        "Same as Gmail — uses GOOGLE_CLIENT_ID",
+  gdrive:      "Same as Gmail — uses GOOGLE_CLIENT_ID",
+  google:      "Same as Gmail — uses GOOGLE_CLIENT_ID",
+  microsoft:   "1. portal.azure.com → App registrations → New\n2. Add redirect URI, enable Mail + Calendar + Files scopes\n3. Add MS_CLIENT_ID + MS_CLIENT_SECRET + MS_TENANT_ID to Render env",
+  vercel:      "1. vercel.com/account/tokens\n2. Create token → copy\n3. Add VERCEL_TOKEN to Render env",
+  huggingface: "1. huggingface.co/settings/tokens\n2. New token → Read access\n3. Add HUGGINGFACE_TOKEN to Render env",
+  figma:       "1. figma.com → Account → Personal access tokens\n2. Generate token → copy\n3. Add FIGMA_TOKEN to Render env",
+  canva:       "1. canva.dev → Create integration\n2. Get Client ID\n3. Add CANVA_CLIENT_ID to Render env (OAuth flow needed)",
+  stripe:      "1. dashboard.stripe.com → Developers → API keys\n2. Copy Secret key (use test key first!)\n3. Add STRIPE_SECRET_KEY to Render env",
+  weather:     "1. openweathermap.org → Sign up free\n2. API Keys → copy\n3. Add OPENWEATHER_API_KEY to Render env",
+  news:        "1. newsapi.org → Register free (100 req/day)\n2. Copy API key\n3. Add NEWS_API_KEY to Render env",
+  wolfram:     "1. developer.wolframalpha.com → Create app\n2. Copy App ID\n3. Add WOLFRAM_APP_ID to Render env",
+  wikipedia:   "✓ Always available — no setup needed",
+  spotify:     "1. developer.spotify.com → Create app\n2. Get Client ID + Secret\n3. Add SPOTIFY_CLIENT_ID + SPOTIFY_CLIENT_SECRET to Render env",
 };
 
 async function connOpen(){
@@ -1843,31 +1856,82 @@ async function connLoadStatus(){
     const r = await fetch(`${API}/connectors/status`);
     const d = await r.json();
     list.innerHTML = "";
+
+    // Search box
+    const srch = document.createElement("div");
+    srch.style.cssText = "margin-bottom:10px";
+    srch.innerHTML = `<input id="connSearch" placeholder="Search connectors..." style="width:100%;background:var(--surface2);border:1px solid var(--border2);color:var(--text2);padding:7px 10px;border-radius:8px;font-size:12px;outline:none;font-family:var(--font)" oninput="connFilter(this.value)"/>`;
+    list.appendChild(srch);
+
+    // Group by category
+    const cats = {
+      productivity: "Productivity",
+      google:       "Google",
+      microsoft:    "Microsoft",
+      comms:        "Communication",
+      dev:          "Developer",
+      design:       "Design",
+      data:         "Data & Info",
+      media:        "Media",
+    };
+    const grouped = {};
     d.connectors.forEach(c=>{
-      const el = document.createElement("div");
-      el.className = "conn-item";
-      el.innerHTML = `
-        <div class="conn-item-left">
-          <div class="conn-icon">${CONN_ICONS[c.id]||"🔌"}</div>
-          <div>
-            <div class="conn-name">${c.name}</div>
-            <div class="conn-env">${c.connected ? "✓ connected" : (c.env||"no key needed")}</div>
-          </div>
-        </div>
-        <div style="display:flex;gap:6px;align-items:center">
-          <button class="conn-info-btn" onclick="connSetup('${c.id}')">setup</button>
-          <button class="conn-toggle${c.connected?' on':''}" onclick="connSetup('${c.id}')" title="${c.connected?'Connected':'Click to setup'}"></button>
-        </div>`;
-      list.appendChild(el);
+      const cat = c.cat || "other";
+      if(!grouped[cat]) grouped[cat] = [];
+      grouped[cat].push(c);
     });
+
+    Object.keys(cats).forEach(catKey=>{
+      const items = grouped[catKey];
+      if(!items || items.length === 0) return;
+      const section = document.createElement("div");
+      section.className = "conn-section";
+      section.setAttribute("data-cat", catKey);
+      const lbl = document.createElement("div");
+      lbl.style.cssText = "font-family:var(--mono);font-size:10px;color:var(--text3);letter-spacing:.5px;padding:8px 0 4px;text-transform:uppercase";
+      lbl.textContent = cats[catKey];
+      section.appendChild(lbl);
+      items.forEach(c=>{
+        const el = document.createElement("div");
+        el.className = "conn-item";
+        el.setAttribute("data-name", c.name.toLowerCase());
+        el.innerHTML = `
+          <div class="conn-item-left">
+            <div class="conn-icon" style="font-size:${c.icon==='▲'||c.icon==='G'||c.icon==='🪟'?'13px':'18px'}">${CONN_ICONS[c.id]||"🔌"}</div>
+            <div>
+              <div class="conn-name">${c.name}</div>
+              <div class="conn-env">${c.connected?"✓ connected":(c.env||"always on")}</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:5px;align-items:center">
+            <button class="conn-info-btn" onclick="connSetup('${c.id}')">setup</button>
+            <button class="conn-toggle${c.connected?" on":""}" onclick="connSetup('${c.id}')" title="${c.connected?"Connected":"Click to setup"}"></button>
+          </div>`;
+        section.appendChild(el);
+      });
+      list.appendChild(section);
+    });
+
     const active = d.connectors.filter(c=>c.connected).length;
     const summary = document.createElement("div");
-    summary.style.cssText = "font-family:var(--mono);font-size:10px;color:var(--text3);margin-top:10px;text-align:center";
-    summary.textContent = `${active}/${d.total} connected`;
+    summary.style.cssText = "font-family:var(--mono);font-size:10px;color:var(--text3);margin-top:12px;text-align:center;padding-bottom:8px";
+    summary.textContent = `${active} of ${d.total} connected`;
     list.appendChild(summary);
-  }catch{
-    list.innerHTML = '<div style="font-size:12px;color:var(--red)">Could not load connector status</div>';
+  }catch(e){
+    list.innerHTML = `<div style="font-size:12px;color:var(--red);padding:8px">Could not load — ${e.message}</div>`;
   }
+}
+
+function connFilter(val){
+  const v = val.toLowerCase();
+  document.querySelectorAll(".conn-item").forEach(el=>{
+    const name = el.getAttribute("data-name")||"";
+    el.style.display = name.includes(v) ? "" : "none";
+  });
+  document.querySelectorAll(".conn-section").forEach(sec=>{
+    const visible = [...sec.querySelectorAll(".conn-item")].some(el=>el.style.display!=="none");
+    sec.style.display = visible ? "" : "none";
+  });
 }
 
 function connSetup(id){
