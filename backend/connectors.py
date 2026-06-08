@@ -996,7 +996,10 @@ async def linear_connector(req: LinearRequest):
                 issues = r.json().get("data",{}).get("issues",{}).get("nodes",[])
                 return _ok([{"id":i["id"],"title":i["title"],"state":i.get("state",{}).get("name",""),"priority":i.get("priority")} for i in issues[:20]])
             elif req.action == "create_issue":
-                mutation = f'{{"query":"mutation{{issueCreate(input:{{title:\\"{req.title}\\",description:\\"{req.description}\\",teamId:\\"{req.team_id}\\"}}){{success issue{{id title url}}}}}}}"}}'
+                # FIX: use json.dumps instead of broken f-string to avoid brace-escaping SyntaxError
+                mutation = json.dumps({
+                    "query": f'mutation {{ issueCreate(input: {{title: "{req.title}", description: "{req.description}", teamId: "{req.team_id}"}}) {{ success issue {{ id title url }} }} }}'
+                })
                 r = await c.post("https://api.linear.app/graphql", content=mutation, headers=hdrs)
                 d = r.json().get("data",{}).get("issueCreate",{})
                 return _ok({"success":d.get("success"),"issue":d.get("issue")})
