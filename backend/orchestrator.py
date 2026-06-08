@@ -609,11 +609,15 @@ class SentientPipelineV2:
         if request.agent_mode:
             t0           = time.time()
             kb_context   = self._build_intelligence_context(request.message, request.domain)
-            agent_result = self.agent.run(
-                task         = enriched,
-                context      = kb_context,
-                task_type    = str(request.domain),
-                auto_confirm = cfg.agents.auto_confirm,
+            loop = asyncio.get_event_loop()
+            agent_result = await loop.run_in_executor(
+                None,
+                lambda: self.agent.run(
+                    task         = enriched,
+                    context      = kb_context,
+                    task_type    = str(request.domain),
+                    auto_confirm = cfg.agents.auto_confirm,
+                )
             )
             timings["agent"] = int((time.time() - t0) * 1000)
             if agent_result.success and agent_result.answer:
@@ -722,7 +726,10 @@ class SentientPipelineV2:
         # ══════════════════════════════════════════════════════════════════
         if _is_code_request(request.message) and not web_context:
             t0 = time.time()
-            code_result    = self._generate_and_verify_code(request.message, plan)
+            loop = asyncio.get_event_loop()
+            code_result = await loop.run_in_executor(
+                None, lambda: self._generate_and_verify_code(request.message, plan)
+            )
             timings["code_gen"] = int((time.time() - t0) * 1000)
 
             code_response  = code_result.get("raw_response", "")
@@ -770,12 +777,16 @@ class SentientPipelineV2:
             )
 
             t0 = time.time()
-            final_response = self.parallel.run_parallel(
-                prompt      = gen_prompt,
-                task_type   = "vision" if is_mm else "default",
-                temperature = cog.generation_temperature,
-                max_tokens  = cfg.providers.max_tokens,
-                domain      = str(domain),
+            loop = asyncio.get_event_loop()
+            final_response = await loop.run_in_executor(
+                None,
+                lambda gp=gen_prompt: self.parallel.run_parallel(
+                    prompt      = gp,
+                    task_type   = "vision" if is_mm else "default",
+                    temperature = cog.generation_temperature,
+                    max_tokens  = cfg.providers.max_tokens,
+                    domain      = str(domain),
+                )
             )
             timings[f"gen_{revision_count}"] = int((time.time() - t0) * 1000)
 
