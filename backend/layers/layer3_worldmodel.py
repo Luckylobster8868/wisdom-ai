@@ -24,15 +24,19 @@ DOMAIN_CONSTRAINTS = {
 
 class WorldModelPlanner:
     def __init__(self, groq_client=None):
-        # groq_client may be an AIRouter or a GroqClient — both expose generate_json()
-        if groq_client is not None:
-            self.groq = groq_client
-        else:
-            from backend.groq_client import GroqClient
-            self.groq = GroqClient()
+        from backend.groq_client import GroqClient
+        self.groq = groq_client or GroqClient()
+
+    # Word counts below this threshold skip the planner API call entirely
+    _SIMPLE_THRESHOLD = 12
 
     def plan(self, message: str, domain: Domain = Domain.GENERAL) -> Plan:
         if not cfg.planner.enabled:
+            return self._default(message, domain)
+        # Skip the API call for short/conversational messages — saves rate limit budget
+        # for the actual generation call that follows
+        word_count = len(message.split())
+        if word_count <= self._SIMPLE_THRESHOLD:
             return self._default(message, domain)
         try:
             return self._extract(message, domain)
