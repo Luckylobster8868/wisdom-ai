@@ -795,7 +795,7 @@ textarea::placeholder{color:var(--text3)}
       <button onclick="imgClear()" style="background:none;border:none;color:var(--text3);cursor:pointer;font-size:14px;line-height:1;margin-left:2px">×</button>
     </div>
     <!-- Plus menu (like Claude) -->
-    <div id="plusMenu" style="display:none;position:fixed;bottom:90px;left:16px;background:#111;border:1px solid var(--border2);border-radius:14px;padding:8px;z-index:50;min-width:200px;box-shadow:0 8px 30px rgba(0,0,0,.7)">
+    <div id="plusMenu" style="display:none;position:fixed;background:#111;border:1px solid var(--border2);border-radius:14px;padding:8px;z-index:50;min-width:200px;box-shadow:0 8px 30px rgba(0,0,0,.7)">
       <div onclick="plusMenuCamera()" style="display:flex;align-items:center;gap:10px;padding:10px 12px;cursor:pointer;border-radius:8px;color:var(--text2);font-size:13px;transition:background .1s" onmouseover="this.style.background='var(--surface2)'" onmouseout="this.style.background=''">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
         Camera
@@ -1251,7 +1251,7 @@ async function sendMessage(){
       }
     }
   }catch(e){rmTyping();const errMsg=e.name==="TimeoutError"?"Request timed out — the AI is taking too long. Please try again.":`Connection error — ${e.message}`;addAI({response:errMsg,blocked:true,block_reason:"Network",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});}
-  if(imgB64){imgB64=null;document.getElementById("imgPill").style.display="none";document.getElementById("imgLbl").textContent="";document.getElementById("imgInput").value="";}
+  if(imgB64){imgClear();}
   loading=false;btn.disabled=false;box.focus();
 }
 
@@ -1303,11 +1303,23 @@ function toggleWakeWord(){
   const btn=document.getElementById("wakeBtn");_we=!_we;btn.classList.toggle("on",_we);
   if(_we){startWake();showToast("Say \"Hey Wisdom\" to start");}
   else{_wr&&_wr.stop();_wa=false;showToast("Wake word off");}
+  // Also activate Jarvis panel wake word in sync
+  if(typeof jWakeEnabled !== "undefined" && typeof jStartWake === "function"){
+    if(_we && !jWakeEnabled){ jWakeEnabled=true; jStartWake(); }
+    else if(!_we && jWakeEnabled){ jWakeEnabled=false; jWakeRec&&jWakeRec.stop(); }
+  }
 }
 
 // ── HISTORY ───────────────────────────────────────────────
 const HK="wisdom_h3";
-function saveHist(){try{localStorage.setItem(HK,JSON.stringify(history.slice(-40)));}catch{}}
+function saveHist(){
+  try{localStorage.setItem(HK,JSON.stringify(history.slice(-40)));}catch{}
+  // Also auto-save to named chat store (sidebar)
+  if(typeof currentChatId !== "undefined" && currentChatId && history.length > 0){
+    const firstMsg = history.find(m=>m.role==="user");
+    saveChat(currentChatId, firstMsg ? firstMsg.content.slice(0,40) : "New chat", history);
+  }
+}
 function loadHist(){
   try{
     const s=localStorage.getItem(HK);if(!s)return;
@@ -1322,7 +1334,7 @@ function loadHist(){
 }
 function clearHistory(){
   localStorage.removeItem(HK);history=[];
-  document.getElementById("msgs").innerHTML=`<div class="welcome" id="welcome"><div class="wmark">W</div><h1>Wisdom</h1><p>Ask anything. Build anything. Learn anything.</p><div class="wchips"><span class="wchip" onclick="quickSend(this)">Explain machine learning</span><span class="wchip" onclick="quickSend(this)">Build a REST API in Python</span><span class="wchip" onclick="quickSend(this)">What is quantum computing?</span><span class="wchip" onclick="quickSend(this)">Write a web scraper</span></div></div>`;
+  document.getElementById("msgs").innerHTML=`<div class="welcome" id="welcome"><div class="wmark"><svg viewBox="0 0 80 80" fill="none" width="80" height="80"><circle cx="40" cy="40" r="36" stroke="rgba(255,255,255,0.04)" stroke-width="1"/><path d="M14 22 L22 54 L40 28 L58 54 L66 22" stroke="#e8e8e8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M40 28 C42 22 46 18 50 16" stroke="rgba(255,255,255,0.3)" stroke-width="1" stroke-linecap="round"/><path d="M40 28 C39 23 41 18 44 15" stroke="rgba(255,255,255,0.2)" stroke-width="0.8" stroke-linecap="round"/><ellipse cx="40" cy="56" rx="20" ry="3" fill="rgba(255,255,255,0.04)"/></svg></div><h1>Wisdom</h1><p class="welcome-sub">Intelligence · Creation · Knowledge</p><p>Ask anything. Build anything. Learn anything.</p><div class="wchips"><span class="wchip" onclick="quickSend(this)">Explain machine learning</span><span class="wchip" onclick="quickSend(this)">Build a REST API in Python</span><span class="wchip" onclick="quickSend(this)">What is quantum computing?</span><span class="wchip" onclick="quickSend(this)">Write a web scraper</span></div></div>`;
   showToast("Chat cleared");
 }
 
@@ -1425,11 +1437,8 @@ function jAddAI(text){
     .replace(/^#{1,4} (.+)$/gm, "<strong>$1</strong>")
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/
-
-/g, "<br><br>")
-    .replace(/
-/g, "<br>");
+    .replace(/\n\n/g, "<br><br>")
+    .replace(/\n/g, "<br>");
   d.innerHTML = clean;
   msgs.appendChild(d);
   // If response has code, add "open full app" nudge
@@ -1472,9 +1481,6 @@ async function jSend(){
   document.getElementById("jOrb").classList.add("thinking");
   jHistory.push({role:"user", content:txt});
 
-  // ALSO add to main chat history so full app is in sync
-  history.push({role:"user", content:txt});
-
   const body = {
     message: txt, domain, user_id: "web-user",
     session_id: sessionId, agent_mode: true,
@@ -1487,15 +1493,8 @@ async function jSend(){
     const resp = data.response || "No response";
     jAddAI(resp);
     jHistory.push({role:"assistant", content:resp});
-    history.push({role:"assistant", content:resp});
     if(jHistory.length > 30) jHistory = jHistory.slice(-30);
-    saveHist();
     jSetStatus("ready");
-
-    // Also show in main chat feed
-    data._userMsg = txt;
-    addUser(txt);
-    addAI(data);
   }catch(e){
     jAddAI("Connection error — " + e.message);
     jSetStatus("error");
@@ -1599,13 +1598,7 @@ function jStartWake(){
   document.addEventListener("touchend",()=>dragging=false);
 })();
 
-// ── Wake word activates Jarvis panel (override main) ─
-const _origToggleWake = toggleWakeWord;
-function toggleWakeWord(){
-  // When wake button in main header is clicked, activate Jarvis panel wake too
-  _origToggleWake();
-  if(!jWakeEnabled){ jWakeEnabled=true; jStartWake(); }
-}
+// Wake word Jarvis sync — merged into toggleWakeWord() above
 
 
 // ══════════════════════════════════════════════
@@ -1711,16 +1704,7 @@ function sbDelChat(id){
   if(id===currentChatId) newChat();
 }
 
-// Auto-save current chat on every new message
-const _origSaveHist = saveHist;
-function saveHist(){
-  _origSaveHist();
-  if(!currentChatId) currentChatId = getChatId();
-  if(history.length > 0){
-    const firstMsg = history.find(m=>m.role==="user");
-    saveChat(currentChatId, firstMsg ? firstMsg.content.slice(0,40) : "New chat", history);
-  }
-}
+// Auto-save current chat on every new message — merged into saveHist() above
 
 // Init
 currentChatId = getChatId();
@@ -1759,18 +1743,20 @@ window.addEventListener("beforeinstallprompt", (e) => {
   }
 });
 
-document.getElementById("pwaInstallBtn").addEventListener("click", async () => {
-  if (!_pwaPrompt) {
-    showToast("Open in Chrome/Edge and use browser menu → 'Add to Home Screen'");
-    return;
-  }
-  _pwaPrompt.prompt();
-  const result = await _pwaPrompt.userChoice;
-  if (result.outcome === "accepted") {
-    showToast("Wisdom installed! Find it on your home screen.");
-    document.getElementById("pwaBanner").classList.remove("show");
-  }
-  _pwaPrompt = null;
+window.addEventListener("load", () => {
+  document.getElementById("pwaInstallBtn")?.addEventListener("click", async () => {
+    if (!_pwaPrompt) {
+      showToast("Open in Chrome/Edge and use browser menu → 'Add to Home Screen'");
+      return;
+    }
+    _pwaPrompt.prompt();
+    const result = await _pwaPrompt.userChoice;
+    if (result.outcome === "accepted") {
+      showToast("Wisdom installed! Find it on your home screen.");
+      document.getElementById("pwaBanner").classList.remove("show");
+    }
+    _pwaPrompt = null;
+  });
 });
 
 function pwaDismiss() {
@@ -2036,7 +2022,7 @@ function applySettingLive(key, val){
   }
   if(key === "cinematic"){
     const welcome = document.querySelector(".welcome");
-    if(welcome) welcome.style.display = val ? "" : "flex";
+    if(welcome) welcome.style.display = val ? "" : "none";
   }
 }
 
@@ -2137,8 +2123,18 @@ let _plusOpen = false;
 function togglePlusMenu(){
   _plusOpen = !_plusOpen;
   const menu = document.getElementById("plusMenu");
+  const btn  = document.getElementById("plusBtn");
   if(menu) menu.style.display = _plusOpen ? "block" : "none";
-  if(_plusOpen){
+  if(_plusOpen && btn && menu){
+    const r = btn.getBoundingClientRect();
+    const menuW = 210;
+    let left = r.left;
+    // Keep menu on screen
+    if(left + menuW > window.innerWidth - 8) left = window.innerWidth - menuW - 8;
+    if(left < 8) left = 8;
+    menu.style.left   = left + "px";
+    menu.style.bottom = (window.innerHeight - r.top + 8) + "px";
+    menu.style.top    = "auto";
     setTimeout(()=>document.addEventListener("click", closePlusOnOutside, {once:true}), 10);
   }
 }
