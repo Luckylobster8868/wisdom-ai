@@ -24,8 +24,12 @@ DOMAIN_CONSTRAINTS = {
 
 class WorldModelPlanner:
     def __init__(self, groq_client=None):
-        from backend.groq_client import GroqClient
-        self.groq = groq_client or GroqClient()
+        # groq_client may be an AIRouter or a GroqClient — both expose generate_json()
+        if groq_client is not None:
+            self.groq = groq_client
+        else:
+            from backend.groq_client import GroqClient
+            self.groq = GroqClient()
 
     def plan(self, message: str, domain: Domain = Domain.GENERAL) -> Plan:
         if not cfg.planner.enabled:
