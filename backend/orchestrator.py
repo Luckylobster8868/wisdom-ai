@@ -778,16 +778,24 @@ class SentientPipelineV2:
 
             t0 = time.time()
             loop = asyncio.get_event_loop()
-            final_response = await loop.run_in_executor(
-                None,
-                lambda gp=gen_prompt: self.parallel.run_parallel(
-                    prompt      = gp,
-                    task_type   = "vision" if is_mm else "default",
-                    temperature = cog.generation_temperature,
-                    max_tokens  = cfg.providers.max_tokens,
-                    domain      = str(domain),
+            try:
+                final_response = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        None,
+                        lambda gp=gen_prompt: self.parallel.run_parallel(
+                            prompt      = gp,
+                            task_type   = "vision" if is_mm else "default",
+                            temperature = cog.generation_temperature,
+                            max_tokens  = cfg.providers.max_tokens,
+                            domain      = str(domain),
+                        )
+                    ),
+                    timeout=55.0,
                 )
-            )
+            except asyncio.TimeoutError:
+                logger.error("Generation timed out after 55s")
+                final_response = "I'm sorry, the response took too long to generate. Please try again."
+                break
             timings[f"gen_{revision_count}"] = int((time.time() - t0) * 1000)
 
             t0           = time.time()
