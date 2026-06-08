@@ -115,7 +115,7 @@ class Limits:
     GEMINI_RPM_SAFE:       int   = 14    # Leave buffer under 15
     OPENROUTER_RPM_SAFE:   int   = 20
     TOGETHER_RPM_SAFE:     int   = 55
-    HTTP_TIMEOUT:          int   = 30
+    HTTP_TIMEOUT:          int   = 45
 
     # Training
     LORA_RANK:             int   = 16
