@@ -510,21 +510,40 @@ async def spotify_connector(req: SpotifyRequest):
 
 @router.get("/status")
 async def connector_status():
+    gc = bool(os.getenv("GOOGLE_CLIENT_ID"))
+    gh = bool(os.getenv("GITHUB_TOKEN"))
     connectors = [
-        {"id":"github",    "name":"GitHub",       "env":"GITHUB_TOKEN",           "free":True,  "connected":bool(os.getenv("GITHUB_TOKEN")),   "icon":"🐙"},
-        {"id":"notion",    "name":"Notion",        "env":"NOTION_TOKEN",           "free":True,  "connected":bool(os.getenv("NOTION_TOKEN")),    "icon":"📝"},
-        {"id":"telegram",  "name":"Telegram",      "env":"TELEGRAM_BOT_TOKEN",     "free":True,  "connected":bool(os.getenv("TELEGRAM_BOT_TOKEN")),"icon":"✈️"},
-        {"id":"discord",   "name":"Discord",       "env":"DISCORD_WEBHOOK_URL",    "free":True,  "connected":bool(os.getenv("DISCORD_WEBHOOK_URL")),"icon":"🎮"},
-        {"id":"weather",   "name":"Weather",       "env":"OPENWEATHER_API_KEY",    "free":True,  "connected":bool(os.getenv("OPENWEATHER_API_KEY")),"icon":"🌤"},
-        {"id":"news",      "name":"News",           "env":"NEWS_API_KEY",           "free":True,  "connected":bool(os.getenv("NEWS_API_KEY")),    "icon":"📰"},
-        {"id":"wolfram",   "name":"WolframAlpha",  "env":"WOLFRAM_APP_ID",         "free":True,  "connected":bool(os.getenv("WOLFRAM_APP_ID")),  "icon":"🔢"},
-        {"id":"wikipedia", "name":"Wikipedia",     "env":None,                     "free":True,  "connected":True,                              "icon":"📖"},
-        {"id":"spotify",   "name":"Spotify",       "env":"SPOTIFY_CLIENT_ID",      "free":True,  "connected":bool(os.getenv("SPOTIFY_CLIENT_ID")),"icon":"🎵"},
-        {"id":"google",    "name":"Google",        "env":"GOOGLE_CLIENT_ID",       "free":True,  "connected":bool(os.getenv("GOOGLE_CLIENT_ID")),"icon":"G"},
-        {"id":"gmail",     "name":"Gmail",         "env":"GOOGLE_CLIENT_ID",       "free":True,  "connected":bool(os.getenv("GOOGLE_CLIENT_ID")),"icon":"📧"},
-        {"id":"gcal",      "name":"Google Calendar","env":"GOOGLE_CLIENT_ID",      "free":True,  "connected":bool(os.getenv("GOOGLE_CLIENT_ID")),"icon":"📅"},
-        {"id":"gdrive",    "name":"Google Drive",  "env":"GOOGLE_CLIENT_ID",       "free":True,  "connected":bool(os.getenv("GOOGLE_CLIENT_ID")),"icon":"💾"},
-        {"id":"gist",      "name":"GitHub Gist",   "env":"GITHUB_TOKEN",           "free":True,  "connected":bool(os.getenv("GITHUB_TOKEN")),   "icon":"📋"},
+        # Productivity
+        {"id":"notion",    "name":"Notion",         "env":"NOTION_TOKEN",          "free":True, "connected":bool(os.getenv("NOTION_TOKEN")),    "icon":"📝", "cat":"productivity"},
+        {"id":"todoist",   "name":"Todoist",         "env":"TODOIST_TOKEN",         "free":True, "connected":bool(os.getenv("TODOIST_TOKEN")),   "icon":"✅", "cat":"productivity"},
+        {"id":"airtable",  "name":"Airtable",        "env":"AIRTABLE_TOKEN",        "free":True, "connected":bool(os.getenv("AIRTABLE_TOKEN")),  "icon":"🗃", "cat":"productivity"},
+        {"id":"linear",    "name":"Linear",          "env":"LINEAR_API_KEY",        "free":True, "connected":bool(os.getenv("LINEAR_API_KEY")),  "icon":"📐", "cat":"productivity"},
+        {"id":"slack",     "name":"Slack",           "env":"SLACK_BOT_TOKEN",       "free":True, "connected":bool(os.getenv("SLACK_BOT_TOKEN")), "icon":"💬", "cat":"productivity"},
+        # Google
+        {"id":"gmail",     "name":"Gmail",           "env":"GOOGLE_CLIENT_ID",      "free":True, "connected":gc, "icon":"📧", "cat":"google"},
+        {"id":"gcal",      "name":"Google Calendar", "env":"GOOGLE_CLIENT_ID",      "free":True, "connected":gc, "icon":"📅", "cat":"google"},
+        {"id":"gdrive",    "name":"Google Drive",    "env":"GOOGLE_CLIENT_ID",      "free":True, "connected":gc, "icon":"💾", "cat":"google"},
+        # Microsoft
+        {"id":"microsoft", "name":"Microsoft 365",   "env":"MS_CLIENT_ID",          "free":True, "connected":bool(os.getenv("MS_CLIENT_ID")),   "icon":"🪟", "cat":"microsoft"},
+        # Communication
+        {"id":"telegram",  "name":"Telegram",        "env":"TELEGRAM_BOT_TOKEN",    "free":True, "connected":bool(os.getenv("TELEGRAM_BOT_TOKEN")),"icon":"✈️","cat":"comms"},
+        {"id":"discord",   "name":"Discord",         "env":"DISCORD_WEBHOOK_URL",   "free":True, "connected":bool(os.getenv("DISCORD_WEBHOOK_URL")),"icon":"🎮","cat":"comms"},
+        # Dev
+        {"id":"github",    "name":"GitHub",          "env":"GITHUB_TOKEN",          "free":True, "connected":gh,                                 "icon":"🐙", "cat":"dev"},
+        {"id":"gist",      "name":"GitHub Gist",     "env":"GITHUB_TOKEN",          "free":True, "connected":gh,                                 "icon":"📋", "cat":"dev"},
+        {"id":"vercel",    "name":"Vercel",          "env":"VERCEL_TOKEN",           "free":True, "connected":bool(os.getenv("VERCEL_TOKEN")),    "icon":"▲",  "cat":"dev"},
+        {"id":"huggingface","name":"HuggingFace",    "env":"HUGGINGFACE_TOKEN",      "free":True, "connected":bool(os.getenv("HUGGINGFACE_TOKEN")),"icon":"🤗","cat":"dev"},
+        {"id":"stripe",    "name":"Stripe",          "env":"STRIPE_SECRET_KEY",      "free":True, "connected":bool(os.getenv("STRIPE_SECRET_KEY")),"icon":"💳","cat":"dev"},
+        # Design
+        {"id":"figma",     "name":"Figma",           "env":"FIGMA_TOKEN",            "free":True, "connected":bool(os.getenv("FIGMA_TOKEN")),     "icon":"🎨", "cat":"design"},
+        {"id":"canva",     "name":"Canva",           "env":"CANVA_CLIENT_ID",        "free":True, "connected":bool(os.getenv("CANVA_CLIENT_ID")), "icon":"✏️", "cat":"design"},
+        # Data & Info
+        {"id":"wikipedia", "name":"Wikipedia",       "env":None,                     "free":True, "connected":True,                               "icon":"📖", "cat":"data"},
+        {"id":"wolfram",   "name":"WolframAlpha",    "env":"WOLFRAM_APP_ID",         "free":True, "connected":bool(os.getenv("WOLFRAM_APP_ID")),  "icon":"🔢", "cat":"data"},
+        {"id":"news",      "name":"News",             "env":"NEWS_API_KEY",           "free":True, "connected":bool(os.getenv("NEWS_API_KEY")),    "icon":"📰", "cat":"data"},
+        {"id":"weather",   "name":"Weather",          "env":"OPENWEATHER_API_KEY",   "free":True, "connected":bool(os.getenv("OPENWEATHER_API_KEY")),"icon":"🌤","cat":"data"},
+        # Media
+        {"id":"spotify",   "name":"Spotify",         "env":"SPOTIFY_CLIENT_ID",      "free":True, "connected":bool(os.getenv("SPOTIFY_CLIENT_ID")),"icon":"🎵","cat":"media"},
     ]
     return {"connectors": connectors, "total": len(connectors), "active": sum(1 for c in connectors if c["connected"])}
 
@@ -708,5 +727,444 @@ async def pastebin_connector(req: PastebinRequest):
                     "api_dev_key":api_key,"api_option":"paste","api_paste_code":req.content,
                     "api_paste_name":req.title,"api_paste_expire_date":req.expiry,"api_paste_private":1})
                 return _ok({"url": r.text if r.text.startswith("https") else None, "error": r.text if not r.text.startswith("https") else None})
+    except Exception as e:
+        return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# HUGGING FACE
+# Env: HUGGINGFACE_TOKEN (free at huggingface.co/settings/tokens)
+# ══════════════════════════════════════════════════════════════
+
+class HuggingFaceRequest(BaseModel):
+    action: str        # search_models | model_info | run_inference | list_datasets
+    query:  str = ""
+    model:  str = ""
+    inputs: str = ""
+    task:   str = "text-generation"
+
+@router.post("/huggingface")
+async def huggingface_connector(req: HuggingFaceRequest):
+    token = os.getenv("HUGGINGFACE_TOKEN", "")
+    hdrs  = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        async with httpx.AsyncClient(timeout=20) as c:
+            if req.action == "search_models":
+                r = await c.get("https://huggingface.co/api/models",
+                    params={"search": req.query, "limit": 10, "sort": "downloads"}, headers=hdrs)
+                items = r.json()
+                return _ok([{"id":m["modelId"],"task":m.get("pipeline_tag",""),"downloads":m.get("downloads",0),"likes":m.get("likes",0)} for m in items])
+            elif req.action == "model_info":
+                r = await c.get(f"https://huggingface.co/api/models/{req.model}", headers=hdrs)
+                d = r.json()
+                return _ok({"id":d.get("modelId"),"task":d.get("pipeline_tag"),"downloads":d.get("downloads"),"likes":d.get("likes"),"tags":d.get("tags",[])[:10]})
+            elif req.action == "run_inference":
+                if not token: return _err("HUGGINGFACE_TOKEN required for inference")
+                r = await c.post(f"https://api-inference.huggingface.co/models/{req.model}",
+                    json={"inputs": req.inputs}, headers=hdrs)
+                return _ok(r.json())
+            elif req.action == "list_datasets":
+                r = await c.get("https://huggingface.co/api/datasets",
+                    params={"search": req.query, "limit": 10}, headers=hdrs)
+                return _ok([{"id":d["id"],"downloads":d.get("downloads",0)} for d in r.json()])
+    except Exception as e:
+        return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# VERCEL
+# Env: VERCEL_TOKEN (free at vercel.com/account/tokens)
+# ══════════════════════════════════════════════════════════════
+
+class VercelRequest(BaseModel):
+    action:     str        # list_projects | list_deployments | get_deployment | create_deployment | get_logs
+    project_id: str = ""
+    deployment_id: str = ""
+    name:       str = ""
+
+@router.post("/vercel")
+async def vercel_connector(req: VercelRequest):
+    token = os.getenv("VERCEL_TOKEN", "")
+    if not token: return _err("VERCEL_TOKEN not set. Get free token at vercel.com/account/tokens")
+    hdrs = {"Authorization": f"Bearer {token}"}
+    base = "https://api.vercel.com"
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "list_projects":
+                r = await c.get(f"{base}/v9/projects", params={"limit":20}, headers=hdrs)
+                projects = r.json().get("projects",[])
+                return _ok([{"id":p["id"],"name":p["name"],"framework":p.get("framework"),"url":f"https://{p['name']}.vercel.app"} for p in projects])
+            elif req.action == "list_deployments":
+                params = {"limit":10}
+                if req.project_id: params["projectId"] = req.project_id
+                r = await c.get(f"{base}/v6/deployments", params=params, headers=hdrs)
+                deps = r.json().get("deployments",[])
+                return _ok([{"id":d["uid"],"url":d.get("url"),"state":d.get("state"),"created":d.get("createdAt")} for d in deps])
+            elif req.action == "get_deployment":
+                r = await c.get(f"{base}/v13/deployments/{req.deployment_id}", headers=hdrs)
+                d = r.json()
+                return _ok({"id":d.get("id"),"url":d.get("url"),"state":d.get("status"),"created":d.get("createdAt")})
+            elif req.action == "get_logs":
+                r = await c.get(f"{base}/v2/deployments/{req.deployment_id}/events", headers=hdrs)
+                events = r.json()
+                logs = [e.get("text","") for e in (events if isinstance(events,list) else []) if e.get("text")]
+                return _ok({"logs": logs[:50]})
+    except Exception as e:
+        return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# FIGMA
+# Env: FIGMA_TOKEN (free at figma.com/developers/api#access-tokens)
+# ══════════════════════════════════════════════════════════════
+
+class FigmaRequest(BaseModel):
+    action:  str        # list_files | get_file | get_comments | list_projects
+    file_key: str = ""
+    team_id:  str = ""
+    project_id: str = ""
+
+@router.post("/figma")
+async def figma_connector(req: FigmaRequest):
+    token = os.getenv("FIGMA_TOKEN", "")
+    if not token: return _err("FIGMA_TOKEN not set. Get free token at figma.com → Account → Personal access tokens")
+    hdrs = {"X-Figma-Token": token}
+    base = "https://api.figma.com/v1"
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "list_files":
+                if not req.project_id: return _err("project_id required")
+                r = await c.get(f"{base}/projects/{req.project_id}/files", headers=hdrs)
+                files = r.json().get("files",[])
+                return _ok([{"key":f["key"],"name":f["name"],"last_modified":f.get("last_modified")} for f in files])
+            elif req.action == "get_file":
+                r = await c.get(f"{base}/files/{req.file_key}", headers=hdrs)
+                d = r.json()
+                return _ok({"name":d.get("name"),"last_modified":d.get("lastModified"),"components":len(d.get("components",{})),"pages":len(d.get("document",{}).get("children",[]))})
+            elif req.action == "get_comments":
+                r = await c.get(f"{base}/files/{req.file_key}/comments", headers=hdrs)
+                comments = r.json().get("comments",[])
+                return _ok([{"id":c_["id"],"message":c_.get("message",""),"author":c_.get("user",{}).get("handle","")} for c_ in comments[:20]])
+            elif req.action == "list_projects":
+                if not req.team_id: return _err("team_id required")
+                r = await c.get(f"{base}/teams/{req.team_id}/projects", headers=hdrs)
+                return _ok(r.json().get("projects",[]))
+    except Exception as e:
+        return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# MICROSOFT 365 (via Graph API)
+# Env: MS_CLIENT_ID, MS_CLIENT_SECRET, MS_TENANT_ID (free Azure app)
+# ══════════════════════════════════════════════════════════════
+
+class MicrosoftRequest(BaseModel):
+    action:       str        # list_emails | send_email | list_calendar | create_event | list_files | get_file
+    access_token: str = ""   # OAuth token from frontend
+    query:        str = ""
+    to:           str = ""
+    subject:      str = ""
+    body:         str = ""
+    event_title:  str = ""
+    event_start:  str = ""
+    event_end:    str = ""
+    file_id:      str = ""
+    top:          int = 10
+
+@router.post("/microsoft")
+async def microsoft_connector(req: MicrosoftRequest):
+    token = req.access_token
+    if not token: return _err("access_token required. Use Microsoft OAuth2 (MSAL) to authenticate.")
+    hdrs = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    base = "https://graph.microsoft.com/v1.0"
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "list_emails":
+                r = await c.get(f"{base}/me/messages",
+                    params={"$top":req.top,"$select":"subject,from,receivedDateTime,bodyPreview","$filter":req.query or ""}, headers=hdrs)
+                msgs = r.json().get("value",[])
+                return _ok([{"id":m["id"],"subject":m.get("subject",""),"from":m.get("from",{}).get("emailAddress",{}).get("address",""),"received":m.get("receivedDateTime",""),"preview":m.get("bodyPreview","")} for m in msgs])
+            elif req.action == "send_email":
+                body = {"message":{"subject":req.subject,"body":{"contentType":"HTML","content":req.body},"toRecipients":[{"emailAddress":{"address":req.to}}]}}
+                r = await c.post(f"{base}/me/sendMail", json=body, headers=hdrs)
+                return _ok({"sent": r.status_code == 202})
+            elif req.action == "list_calendar":
+                r = await c.get(f"{base}/me/events", params={"$top":req.top,"$select":"subject,start,end,location"}, headers=hdrs)
+                events = r.json().get("value",[])
+                return _ok([{"id":e["id"],"title":e.get("subject",""),"start":e.get("start",{}).get("dateTime",""),"end":e.get("end",{}).get("dateTime",""),"location":e.get("location",{}).get("displayName","")} for e in events])
+            elif req.action == "create_event":
+                body = {"subject":req.event_title,"start":{"dateTime":req.event_start,"timeZone":"UTC"},"end":{"dateTime":req.event_end,"timeZone":"UTC"}}
+                r = await c.post(f"{base}/me/events", json=body, headers=hdrs)
+                d = r.json()
+                return _ok({"id":d.get("id"),"title":d.get("subject"),"webLink":d.get("webLink")})
+            elif req.action == "list_files":
+                r = await c.get(f"{base}/me/drive/root/children", params={"$top":req.top}, headers=hdrs)
+                items = r.json().get("value",[])
+                return _ok([{"id":i["id"],"name":i["name"],"size":i.get("size",0),"type":"folder" if "folder" in i else "file"} for i in items])
+            elif req.action == "get_file":
+                r = await c.get(f"{base}/me/drive/items/{req.file_id}/content", headers=hdrs, follow_redirects=True)
+                return _ok({"content": r.text[:5000]})
+    except Exception as e:
+        return _err(str(e))
+
+@router.get("/microsoft/auth-url")
+async def microsoft_auth_url(redirect_uri: str = "http://localhost:8000"):
+    cid = os.getenv("MS_CLIENT_ID","")
+    tid = os.getenv("MS_TENANT_ID","common")
+    if not cid: return _err("MS_CLIENT_ID not set. Register free app at portal.azure.com")
+    import urllib.parse
+    scope = "Mail.ReadWrite Mail.Send Calendars.ReadWrite Files.Read offline_access"
+    params = {"client_id":cid,"response_type":"code","redirect_uri":redirect_uri,"scope":scope,"response_mode":"query"}
+    url = f"https://login.microsoftonline.com/{tid}/oauth2/v2.0/authorize?" + urllib.parse.urlencode(params)
+    return _ok({"auth_url": url})
+
+
+# ══════════════════════════════════════════════════════════════
+# TODOIST
+# Env: TODOIST_TOKEN (free at app.todoist.com/app/settings/integrations/developer)
+# ══════════════════════════════════════════════════════════════
+
+class TodoistRequest(BaseModel):
+    action:   str        # list_tasks | create_task | complete_task | list_projects
+    content:  str = ""
+    project_id: str = ""
+    task_id:  str = ""
+    due:      str = ""   # "today", "tomorrow", "2026-06-10"
+    priority: int = 1    # 1-4
+
+@router.post("/todoist")
+async def todoist_connector(req: TodoistRequest):
+    token = os.getenv("TODOIST_TOKEN","")
+    if not token: return _err("TODOIST_TOKEN not set. Get free token at app.todoist.com → Settings → Integrations → Developer")
+    hdrs = {"Authorization":f"Bearer {token}","Content-Type":"application/json"}
+    base = "https://api.todoist.com/rest/v2"
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "list_tasks":
+                params = {}
+                if req.project_id: params["project_id"] = req.project_id
+                if req.due: params["filter"] = req.due
+                r = await c.get(f"{base}/tasks", params=params, headers=hdrs)
+                tasks = r.json()
+                return _ok([{"id":t["id"],"content":t["content"],"due":t.get("due",{}).get("string","") if t.get("due") else "","priority":t.get("priority",1),"project_id":t.get("project_id")} for t in tasks[:20]])
+            elif req.action == "create_task":
+                body = {"content":req.content,"priority":req.priority}
+                if req.project_id: body["project_id"] = req.project_id
+                if req.due: body["due_string"] = req.due
+                r = await c.post(f"{base}/tasks", json=body, headers=hdrs)
+                d = r.json()
+                return _ok({"id":d["id"],"content":d["content"],"url":d.get("url")})
+            elif req.action == "complete_task":
+                r = await c.post(f"{base}/tasks/{req.task_id}/close", headers=hdrs)
+                return _ok({"completed": r.status_code == 204})
+            elif req.action == "list_projects":
+                r = await c.get(f"{base}/projects", headers=hdrs)
+                return _ok([{"id":p["id"],"name":p["name"],"color":p.get("color")} for p in r.json()])
+    except Exception as e:
+        return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# LINEAR (Issues & Projects)
+# Env: LINEAR_API_KEY (free at linear.app/settings/api)
+# ══════════════════════════════════════════════════════════════
+
+class LinearRequest(BaseModel):
+    action:  str        # list_issues | create_issue | list_teams | get_issue
+    title:   str = ""
+    description: str = ""
+    team_id: str = ""
+    issue_id: str = ""
+    state:   str = ""
+
+@router.post("/linear")
+async def linear_connector(req: LinearRequest):
+    key = os.getenv("LINEAR_API_KEY","")
+    if not key: return _err("LINEAR_API_KEY not set. Get free key at linear.app/settings/api")
+    hdrs = {"Authorization":key,"Content-Type":"application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "list_teams":
+                query = '{"query":"{teams{nodes{id name key}}}"}'
+                r = await c.post("https://api.linear.app/graphql", content=query, headers=hdrs)
+                teams = r.json().get("data",{}).get("teams",{}).get("nodes",[])
+                return _ok(teams)
+            elif req.action == "list_issues":
+                filter_str = f'filter:{{team:{{id:{{eq:"{req.team_id}"}}}}}}' if req.team_id else ""
+                query = '{{"query":"{{issues({filter_str}){{nodes{{id title state{{name}} priority assignee{{name}} createdAt}}}}}}"}}'.format(filter_str=filter_str)
+                r = await c.post("https://api.linear.app/graphql", content=query, headers=hdrs)
+                issues = r.json().get("data",{}).get("issues",{}).get("nodes",[])
+                return _ok([{"id":i["id"],"title":i["title"],"state":i.get("state",{}).get("name",""),"priority":i.get("priority")} for i in issues[:20]])
+            elif req.action == "create_issue":
+                mutation = f'{{"query":"mutation{{issueCreate(input:{{title:\\"{req.title}\\",description:\\"{req.description}\\",teamId:\\"{req.team_id}\\"}}){{success issue{{id title url}}}}}}}"}}'
+                r = await c.post("https://api.linear.app/graphql", content=mutation, headers=hdrs)
+                d = r.json().get("data",{}).get("issueCreate",{})
+                return _ok({"success":d.get("success"),"issue":d.get("issue")})
+    except Exception as e:
+        return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# CANVA (Public APIs — free)
+# Env: CANVA_CLIENT_ID, CANVA_CLIENT_SECRET
+# Note: Canva uses OAuth2, user must authenticate
+# ══════════════════════════════════════════════════════════════
+
+class CanvaRequest(BaseModel):
+    action:       str        # list_designs | get_design | create_design
+    access_token: str = ""
+    design_id:    str = ""
+    title:        str = ""
+    design_type:  str = "presentation"
+
+@router.post("/canva")
+async def canva_connector(req: CanvaRequest):
+    token = req.access_token
+    if not token: return _err("access_token required. Use Canva OAuth2 — get CANVA_CLIENT_ID at canva.dev")
+    hdrs = {"Authorization": f"Bearer {token}"}
+    base = "https://api.canva.com/rest/v1"
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "list_designs":
+                r = await c.get(f"{base}/designs", headers=hdrs)
+                items = r.json().get("items",[])
+                return _ok([{"id":d["id"],"title":d.get("title",""),"type":d.get("design_type",{}).get("name",""),"url":d.get("urls",{}).get("edit_url","")} for d in items[:20]])
+            elif req.action == "get_design":
+                r = await c.get(f"{base}/designs/{req.design_id}", headers=hdrs)
+                d = r.json()
+                return _ok({"id":d.get("id"),"title":d.get("title"),"type":d.get("design_type",{}).get("name"),"thumbnail":d.get("thumbnail",{}).get("url"),"edit_url":d.get("urls",{}).get("edit_url")})
+    except Exception as e:
+        return _err(str(e))
+
+@router.get("/canva/auth-url")
+async def canva_auth_url(redirect_uri: str = ""):
+    cid = os.getenv("CANVA_CLIENT_ID","")
+    if not cid: return _err("CANVA_CLIENT_ID not set. Register free app at canva.dev")
+    import urllib.parse
+    params = {"client_id":cid,"response_type":"code","redirect_uri":redirect_uri,"scope":"design:content:read design:meta:read"}
+    url = "https://www.canva.com/api/oauth/authorize?" + urllib.parse.urlencode(params)
+    return _ok({"auth_url": url})
+
+
+# ══════════════════════════════════════════════════════════════
+# AIRTABLE
+# Env: AIRTABLE_TOKEN (free personal access token at airtable.com/create/tokens)
+# ══════════════════════════════════════════════════════════════
+
+class AirtableRequest(BaseModel):
+    action:   str        # list_bases | list_tables | list_records | create_record | update_record
+    base_id:  str = ""
+    table:    str = ""
+    record_id: str = ""
+    fields:   dict = {}
+    filter:   str = ""
+    max_records: int = 20
+
+@router.post("/airtable")
+async def airtable_connector(req: AirtableRequest):
+    token = os.getenv("AIRTABLE_TOKEN","")
+    if not token: return _err("AIRTABLE_TOKEN not set. Get free token at airtable.com/create/tokens")
+    hdrs = {"Authorization":f"Bearer {token}","Content-Type":"application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "list_bases":
+                r = await c.get("https://api.airtable.com/v0/meta/bases", headers=hdrs)
+                bases = r.json().get("bases",[])
+                return _ok([{"id":b["id"],"name":b["name"],"permissionLevel":b.get("permissionLevel")} for b in bases])
+            elif req.action == "list_tables":
+                r = await c.get(f"https://api.airtable.com/v0/meta/bases/{req.base_id}/tables", headers=hdrs)
+                tables = r.json().get("tables",[])
+                return _ok([{"id":t["id"],"name":t["name"],"fields":[f["name"] for f in t.get("fields",[])[:10]]} for t in tables])
+            elif req.action == "list_records":
+                params = {"maxRecords":req.max_records}
+                if req.filter: params["filterByFormula"] = req.filter
+                r = await c.get(f"https://api.airtable.com/v0/{req.base_id}/{req.table}", params=params, headers=hdrs)
+                records = r.json().get("records",[])
+                return _ok([{"id":rec["id"],"fields":rec.get("fields",{})} for rec in records])
+            elif req.action == "create_record":
+                r = await c.post(f"https://api.airtable.com/v0/{req.base_id}/{req.table}", json={"fields":req.fields}, headers=hdrs)
+                d = r.json()
+                return _ok({"id":d.get("id"),"fields":d.get("fields")})
+            elif req.action == "update_record":
+                r = await c.patch(f"https://api.airtable.com/v0/{req.base_id}/{req.table}/{req.record_id}", json={"fields":req.fields}, headers=hdrs)
+                d = r.json()
+                return _ok({"id":d.get("id"),"fields":d.get("fields")})
+    except Exception as e:
+        return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# SLACK
+# Env: SLACK_BOT_TOKEN (free at api.slack.com/apps)
+# ══════════════════════════════════════════════════════════════
+
+class SlackRequest(BaseModel):
+    action:   str        # list_channels | send_message | get_messages | list_users
+    channel:  str = ""   # channel ID or name
+    text:     str = ""
+    limit:    int = 10
+
+@router.post("/slack")
+async def slack_connector(req: SlackRequest):
+    token = os.getenv("SLACK_BOT_TOKEN","")
+    if not token: return _err("SLACK_BOT_TOKEN not set. Create free app at api.slack.com/apps")
+    hdrs = {"Authorization":f"Bearer {token}","Content-Type":"application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "list_channels":
+                r = await c.get("https://slack.com/api/conversations.list", params={"limit":req.limit}, headers=hdrs)
+                channels = r.json().get("channels",[])
+                return _ok([{"id":ch["id"],"name":ch["name"],"members":ch.get("num_members",0),"topic":ch.get("topic",{}).get("value","")} for ch in channels])
+            elif req.action == "send_message":
+                r = await c.post("https://slack.com/api/chat.postMessage", json={"channel":req.channel,"text":req.text}, headers=hdrs)
+                d = r.json()
+                return _ok({"ok":d.get("ok"),"ts":d.get("ts"),"channel":d.get("channel")})
+            elif req.action == "get_messages":
+                r = await c.get("https://slack.com/api/conversations.history", params={"channel":req.channel,"limit":req.limit}, headers=hdrs)
+                msgs = r.json().get("messages",[])
+                return _ok([{"text":m.get("text",""),"user":m.get("user",""),"ts":m.get("ts","")} for m in msgs])
+            elif req.action == "list_users":
+                r = await c.get("https://slack.com/api/users.list", headers=hdrs)
+                members = r.json().get("members",[])
+                return _ok([{"id":u["id"],"name":u.get("name"),"real_name":u.get("real_name"),"email":u.get("profile",{}).get("email","")} for u in members if not u.get("is_bot")])
+    except Exception as e:
+        return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# STRIPE (payments data — read only for safety)
+# Env: STRIPE_SECRET_KEY (free test key at dashboard.stripe.com)
+# ══════════════════════════════════════════════════════════════
+
+class StripeRequest(BaseModel):
+    action: str        # list_customers | list_payments | list_products | get_balance
+    limit:  int = 10
+    customer_id: str = ""
+
+@router.post("/stripe")
+async def stripe_connector(req: StripeRequest):
+    key = os.getenv("STRIPE_SECRET_KEY","")
+    if not key: return _err("STRIPE_SECRET_KEY not set. Get free test key at dashboard.stripe.com")
+    hdrs = {"Authorization":f"Bearer {key}"}
+    base = "https://api.stripe.com/v1"
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "list_customers":
+                r = await c.get(f"{base}/customers", params={"limit":req.limit}, headers=hdrs)
+                custs = r.json().get("data",[])
+                return _ok([{"id":c_["id"],"email":c_.get("email",""),"name":c_.get("name",""),"created":c_.get("created")} for c_ in custs])
+            elif req.action == "list_payments":
+                r = await c.get(f"{base}/payment_intents", params={"limit":req.limit}, headers=hdrs)
+                pis = r.json().get("data",[])
+                return _ok([{"id":p["id"],"amount":p["amount"],"currency":p["currency"],"status":p["status"],"created":p.get("created")} for p in pis])
+            elif req.action == "list_products":
+                r = await c.get(f"{base}/products", params={"limit":req.limit,"active":True}, headers=hdrs)
+                prods = r.json().get("data",[])
+                return _ok([{"id":p["id"],"name":p["name"],"description":p.get("description","")} for p in prods])
+            elif req.action == "get_balance":
+                r = await c.get(f"{base}/balance", headers=hdrs)
+                d = r.json()
+                avail = d.get("available",[])
+                return _ok({"available":[{"amount":a["amount"],"currency":a["currency"]} for a in avail]})
     except Exception as e:
         return _err(str(e))
