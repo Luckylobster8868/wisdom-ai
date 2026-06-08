@@ -1227,7 +1227,7 @@ async function sendMessage(){
   history.push({role:"user",content:txt});
   const _last=txt, body=buildBody(txt);
   try{
-    const res=await fetch(`${API}/chat`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const res=await fetch(`${API}/chat`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
     rmTyping();
     if(res.status===429){
       addAI({response:"Too many requests — please wait.",blocked:true,block_reason:"Rate limit",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
@@ -1239,7 +1239,7 @@ async function sendMessage(){
         saveHist();
       }
     }
-  }catch(e){rmTyping();addAI({response:`Connection error — ${e.message}`,blocked:true,block_reason:"Network",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});}
+  }catch(e){rmTyping();const errMsg=e.name==="TimeoutError"?"Request timed out — the AI is taking too long. Please try again.":`Connection error — ${e.message}`;addAI({response:errMsg,blocked:true,block_reason:"Network",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});}
   if(imgB64){imgB64=null;document.getElementById("imgLbl").style.display="none";document.getElementById("imgPill").classList.remove("on");document.getElementById("imgInput").value="";}
   loading=false;btn.disabled=false;box.focus();
 }
