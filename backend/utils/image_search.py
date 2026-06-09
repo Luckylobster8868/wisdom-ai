@@ -12,6 +12,7 @@ DON'T show for:    code-only questions, simple facts, math calculations,
 import os
 import re
 import httpx
+from typing import Optional
 from monitoring.logger import get_logger
 
 logger = get_logger("wisdom.image_search")
@@ -86,19 +87,34 @@ def should_search_images(query: str, response_text: str = "") -> bool:
     return False
 
 
-def _clean_query(query: str) -> str:
-    """Strip question words to get a better image search query."""
+def _clean_query(query: str) -> Optional[str]:
+    """
+    Strip question words to get a concrete image search query.
+    Returns None if the remaining query is too vague to search meaningfully.
+    """
     q = query.lower().strip()
     for phrase in [
         "explain", "what is", "what are", "how does", "how do",
         "teach me about", "tell me about", "describe", "show me",
         "give me an overview of", "overview of", "can you explain",
-        "please explain", "help me understand",
+        "please explain", "help me understand", "in detail", "in depth",
+        "i said", "i mean", "by that", "more about",
     ]:
         q = q.replace(phrase, "").strip()
-    # Remove trailing punctuation
-    q = re.sub(r'[?.!,]+$', '', q).strip()
-    return q or query
+    q = re.sub(r'[?.!,;:]+$', '', q).strip()
+
+    # Guard: if cleaned query is < 3 characters or just stop words, reject it
+    meaningful_words = [
+        w for w in q.split()
+        if len(w) > 2 and w not in {
+            "the","a","an","is","are","was","were","be","to","of","and","or",
+            "it","its","i","me","my","we","you","he","she","they","this","that",
+        }
+    ]
+    if len(meaningful_words) < 1:
+        return None
+
+    return q or None
 
 
 def get_topic_images(query: str, response_text: str = "", max_images: int = 3) -> list[dict]:
@@ -115,6 +131,12 @@ def get_topic_images(query: str, response_text: str = "", max_images: int = 3) -
         return []  # Key not set — silently skip, don't warn every request
 
     search_query = _clean_query(query)
+    if not search_query:
+        return []   # Query too vague after cleaning — skip image search
+
+    # Minimum useful length: at least one real word
+    if len(search_query.strip()) < 3:
+        return []
 
     try:
         resp = httpx.post(
