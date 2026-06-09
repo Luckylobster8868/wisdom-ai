@@ -1023,23 +1023,62 @@ function _detectSubject(msg) {
   return null;
 }
 
+// Generate Wikipedia lookup candidates for a subject
+// e.g. "dj alok" → ["dj alok", "Alok (DJ)", "DJ Alok", "Alok"]
+function _wikiCandidates(subject) {
+  const s = subject.trim();
+  const candidates = [s];
+  const sl = s.toLowerCase();
+
+  // "dj X" → "X (DJ)" and "DJ X"
+  const djMatch = sl.match(/^dj\s+(.+)$/);
+  if (djMatch) {
+    const name = djMatch[1].replace(/\b\w/g, c => c.toUpperCase());
+    candidates.push(`${name} (DJ)`, `DJ ${name}`);
+  }
+  // "X dj" → "X (DJ)"
+  const djSuffix = sl.match(/^(.+?)\s+dj$/);
+  if (djSuffix) {
+    const name = djSuffix[1].replace(/\b\w/g, c => c.toUpperCase());
+    candidates.push(`${name} (DJ)`);
+  }
+  // "actor X" / "singer X" / "rapper X" → "X (actor)" etc.
+  const roleMatch = sl.match(/^(actor|singer|rapper|director|cricketer|footballer|player|artist|musician|comedian|politician)\s+(.+)$/);
+  if (roleMatch) {
+    const role = roleMatch[1];
+    const name = roleMatch[2].replace(/\b\w/g, c => c.toUpperCase());
+    candidates.push(`${name} (${role})`, name);
+  }
+  // Title-case the original as a fallback
+  const titled = s.replace(/\b\w/g, c => c.toUpperCase());
+  if (titled !== s) candidates.push(titled);
+
+  return [...new Set(candidates)];
+}
+
 async function _fetchSubjectImage(subject) {
   // 1. Try Wikimedia — best for real people, places, historical figures
-  try {
-    const wikiUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(subject)}`;
-    const r = await fetch(wikiUrl, { signal: AbortSignal.timeout(4000) });
-    if (r.ok) {
-      const d = await r.json();
-      const img = d.thumbnail?.source || d.originalimage?.source;
-      if (img) return {
-        url: img,
-        title: d.title || subject,
-        desc: (d.extract || "").slice(0, 120),
-        source: "Wikipedia",
-        wiki_url: d.content_urls?.desktop?.page || "",
-      };
-    }
-  } catch(_) {}
+  // Try multiple name candidates to handle "dj alok" → "Alok (DJ)" etc.
+  const wikiCandidates = _wikiCandidates(subject);
+  for (const candidate of wikiCandidates) {
+    try {
+      const wikiUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(candidate)}`;
+      const r = await fetch(wikiUrl, { signal: AbortSignal.timeout(4000) });
+      if (r.ok) {
+        const d = await r.json();
+        // Skip disambiguation pages
+        if (d.type === "disambiguation") continue;
+        const img = d.thumbnail?.source || d.originalimage?.source;
+        if (img) return {
+          url: img,
+          title: d.title || subject,
+          desc: (d.extract || "").slice(0, 120),
+          source: "Wikipedia",
+          wiki_url: d.content_urls?.desktop?.page || "",
+        };
+      }
+    } catch(_) {}
+  }
 
   // 2. Try DuckDuckGo instant answer — good for anime, fictional, pop culture
   try {
@@ -1625,15 +1664,33 @@ async function jSend(){
   };
 
   try{
-    const res = await fetch(`${API}/chat`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    const res = await fetch(`${API}/chat`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body), signal:AbortSignal.timeout(120000)});
     const data = await res.json();
     const resp = data.response || "No response";
     jAddAI(resp);
     jHistory.push({role:"assistant", content:resp});
     if(jHistory.length > 30) jHistory = jHistory.slice(-30);
     jSetStatus("ready");
+    // Inject identity image card if it's a "who is / do you know about" query
+    (async () => {
+      const subject = _detectSubject(txt);
+      if (subject) {
+        const imgData = await _fetchSubjectImage(subject);
+        if (imgData) {
+          const bubbles = document.querySelectorAll("#jMsgs .jp-msg-a");
+          const lastBub = bubbles[bubbles.length - 1];
+          if (lastBub) _injectIdentityCard(lastBub, imgData, subject);
+        }
+      }
+    })();
   }catch(e){
-    jAddAI("Connection error — " + e.message);
+    let errMsg = "Connection error — " + e.message;
+    if (e.name === "TimeoutError" || e.message.includes("timeout")) {
+      errMsg = "⏱ Task timed out — this was a complex multi-step task. Try breaking it into smaller steps (e.g. first open the app, then search).";
+    } else if (e.message.includes("Unexpected token") || e.message.includes("JSON")) {
+      errMsg = "⚠ Server returned an unexpected response. The task may have timed out on the backend. Try a simpler command first.";
+    }
+    jAddAI(errMsg);
     jSetStatus("error");
   }
   document.getElementById("jOrb").classList.remove("thinking");
