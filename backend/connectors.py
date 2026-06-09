@@ -544,6 +544,19 @@ async def connector_status():
         {"id":"weather",   "name":"Weather",          "env":"OPENWEATHER_API_KEY",   "free":True, "connected":bool(os.getenv("OPENWEATHER_API_KEY")),"icon":"🌤","cat":"data"},
         # Media
         {"id":"spotify",   "name":"Spotify",         "env":"SPOTIFY_CLIENT_ID",      "free":True, "connected":bool(os.getenv("SPOTIFY_CLIENT_ID")),"icon":"🎵","cat":"media"},
+        # Finance & Crypto
+        {"id":"coingecko", "name":"CoinGecko",        "env":None,                     "free":True, "connected":True,                                "icon":"🪙","cat":"data"},
+        {"id":"exchange",  "name":"Exchange Rates",   "env":None,                     "free":True, "connected":True,                                "icon":"💱","cat":"data"},
+        # Science & Discovery
+        {"id":"nasa",      "name":"NASA",             "env":"NASA_API_KEY",           "free":True, "connected":True,                                "icon":"🚀","cat":"data"},
+        {"id":"openlibrary","name":"Open Library",    "env":None,                     "free":True, "connected":True,                                "icon":"📚","cat":"data"},
+        # Social
+        {"id":"reddit",    "name":"Reddit",           "env":"REDDIT_CLIENT_ID",       "free":True, "connected":bool(os.getenv("REDDIT_CLIENT_ID")), "icon":"🤖","cat":"comms"},
+        # Database
+        {"id":"supabase",  "name":"Supabase",         "env":"SUPABASE_URL",           "free":True, "connected":bool(os.getenv("SUPABASE_URL")),     "icon":"⚡","cat":"dev"},
+        # Utilities
+        {"id":"ipinfo",    "name":"IP Info",          "env":None,                     "free":True, "connected":True,                                "icon":"🌍","cat":"data"},
+        {"id":"tmdb",      "name":"Movies & TV (TMDB)","env":"TMDB_API_KEY",          "free":True, "connected":bool(os.getenv("TMDB_API_KEY")),      "icon":"🎬","cat":"media"},
     ]
     return {"connectors": connectors, "total": len(connectors), "active": sum(1 for c in connectors if c["connected"])}
 
@@ -1171,3 +1184,324 @@ async def stripe_connector(req: StripeRequest):
                 return _ok({"available":[{"amount":a["amount"],"currency":a["currency"]} for a in avail]})
     except Exception as e:
         return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# SUPABASE  (Env: SUPABASE_URL, SUPABASE_ANON_KEY)
+# ══════════════════════════════════════════════════════════════
+
+class SupabaseRequest(BaseModel):
+    action: str        # query | insert | update | delete | rpc
+    table:  str = ""
+    filter: str = ""   # e.g. "id=eq.1"
+    data:   dict = {}
+    fn:     str = ""   # for rpc
+
+@router.post("/supabase")
+async def supabase_connector(req: SupabaseRequest):
+    url = os.getenv("SUPABASE_URL",""); key = os.getenv("SUPABASE_ANON_KEY","")
+    if not url or not key: return _err("Set SUPABASE_URL and SUPABASE_ANON_KEY in env")
+    hdrs = {"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json", "Prefer": "return=representation"}
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            base = f"{url}/rest/v1"
+            if req.action == "query":
+                params = {}
+                if req.filter: params.update(dict(p.split("=",1) for p in req.filter.split("&") if "=" in p))
+                r = await c.get(f"{base}/{req.table}", params=params, headers=hdrs)
+                return _ok(r.json())
+            elif req.action == "insert":
+                r = await c.post(f"{base}/{req.table}", json=req.data, headers=hdrs)
+                return _ok(r.json())
+            elif req.action == "update":
+                params = dict(p.split("=",1) for p in req.filter.split("&") if "=" in p) if req.filter else {}
+                r = await c.patch(f"{base}/{req.table}", params=params, json=req.data, headers=hdrs)
+                return _ok(r.json())
+            elif req.action == "delete":
+                params = dict(p.split("=",1) for p in req.filter.split("&") if "=" in p) if req.filter else {}
+                r = await c.delete(f"{base}/{req.table}", params=params, headers=hdrs)
+                return _ok({"deleted": r.status_code == 200})
+            elif req.action == "rpc":
+                r = await c.post(f"{base}/rpc/{req.fn}", json=req.data, headers=hdrs)
+                return _ok(r.json())
+            else: return _err(f"Unknown action: {req.action}")
+    except Exception as e: return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# REDDIT  (Env: REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET, REDDIT_USER_AGENT)
+# ══════════════════════════════════════════════════════════════
+
+class RedditRequest(BaseModel):
+    action:    str        # hot | new | search | post | comments
+    subreddit: str = ""
+    query:     str = ""
+    post_id:   str = ""
+    limit:     int = 10
+
+@router.post("/reddit")
+async def reddit_connector(req: RedditRequest):
+    cid = os.getenv("REDDIT_CLIENT_ID",""); cs = os.getenv("REDDIT_CLIENT_SECRET","")
+    ua  = os.getenv("REDDIT_USER_AGENT","wisdom-ai/1.0")
+    if not cid or not cs: return _err("Set REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET in env (free app at reddit.com/prefs/apps)")
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            tok_r = await c.post("https://www.reddit.com/api/v1/access_token",
+                auth=(cid,cs), data={"grant_type":"client_credentials"}, headers={"User-Agent":ua})
+            token = tok_r.json().get("access_token","")
+            hdrs = {"Authorization":f"Bearer {token}","User-Agent":ua}
+            base = "https://oauth.reddit.com"
+            if req.action == "hot":
+                r = await c.get(f"{base}/r/{req.subreddit}/hot", params={"limit":req.limit}, headers=hdrs)
+                posts = r.json()["data"]["children"]
+                return _ok([{"title":p["data"]["title"],"score":p["data"]["score"],"url":p["data"]["url"],"comments":p["data"]["num_comments"]} for p in posts])
+            elif req.action == "new":
+                r = await c.get(f"{base}/r/{req.subreddit}/new", params={"limit":req.limit}, headers=hdrs)
+                posts = r.json()["data"]["children"]
+                return _ok([{"title":p["data"]["title"],"score":p["data"]["score"],"url":p["data"]["url"]} for p in posts])
+            elif req.action == "search":
+                r = await c.get(f"{base}/search", params={"q":req.query,"limit":req.limit,"sort":"relevance"}, headers=hdrs)
+                posts = r.json()["data"]["children"]
+                return _ok([{"title":p["data"]["title"],"subreddit":p["data"]["subreddit"],"score":p["data"]["score"],"url":p["data"]["url"]} for p in posts])
+            elif req.action == "comments":
+                r = await c.get(f"{base}/comments/{req.post_id}", params={"limit":req.limit}, headers=hdrs)
+                data = r.json()
+                comments = data[1]["data"]["children"] if len(data) > 1 else []
+                return _ok([{"body":cm["data"].get("body",""),"score":cm["data"].get("score",0)} for cm in comments if cm["kind"]=="t1"][:req.limit])
+            else: return _err(f"Unknown action: {req.action}")
+    except Exception as e: return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# COINGECKO  (Free — no API key needed for basic)
+# ══════════════════════════════════════════════════════════════
+
+class CoinGeckoRequest(BaseModel):
+    action: str    # price | trending | coin | markets
+    coin:   str = "bitcoin"
+    vs:     str = "usd"
+    limit:  int = 10
+
+@router.post("/coingecko")
+async def coingecko_connector(req: CoinGeckoRequest):
+    base = "https://api.coingecko.com/api/v3"
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "price":
+                r = await c.get(f"{base}/simple/price", params={"ids":req.coin,"vs_currencies":req.vs,"include_24hr_change":"true"})
+                return _ok(r.json())
+            elif req.action == "trending":
+                r = await c.get(f"{base}/search/trending")
+                coins = r.json().get("coins",[])
+                return _ok([{"name":x["item"]["name"],"symbol":x["item"]["symbol"],"rank":x["item"]["market_cap_rank"]} for x in coins[:req.limit]])
+            elif req.action == "coin":
+                r = await c.get(f"{base}/coins/{req.coin}", params={"localization":"false","tickers":"false","community_data":"false"})
+                d = r.json(); md = d.get("market_data",{})
+                return _ok({"name":d.get("name"),"symbol":d.get("symbol"),"price":md.get("current_price",{}).get(req.vs),"market_cap":md.get("market_cap",{}).get(req.vs),"change_24h":md.get("price_change_percentage_24h")})
+            elif req.action == "markets":
+                r = await c.get(f"{base}/coins/markets", params={"vs_currency":req.vs,"per_page":req.limit,"order":"market_cap_desc"})
+                return _ok([{"name":x["name"],"symbol":x["symbol"],"price":x["current_price"],"change_24h":x["price_change_percentage_24h"],"market_cap":x["market_cap"]} for x in r.json()])
+            else: return _err(f"Unknown action: {req.action}")
+    except Exception as e: return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# NASA  (Env: NASA_API_KEY — free at api.nasa.gov)
+# ══════════════════════════════════════════════════════════════
+
+class NasaRequest(BaseModel):
+    action: str    # apod | neows | mars | epic
+    date:   str = ""
+    start:  str = ""
+    end:    str = ""
+    rover:  str = "curiosity"
+    sol:    int = 1000
+
+@router.post("/nasa")
+async def nasa_connector(req: NasaRequest):
+    key = os.getenv("NASA_API_KEY","DEMO_KEY")
+    base = "https://api.nasa.gov"
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "apod":
+                params = {"api_key":key}
+                if req.date: params["date"] = req.date
+                r = await c.get(f"{base}/planetary/apod", params=params)
+                d = r.json()
+                return _ok({"title":d.get("title"),"date":d.get("date"),"explanation":d.get("explanation","")[:500],"url":d.get("url"),"media_type":d.get("media_type")})
+            elif req.action == "neows":
+                params = {"api_key":key}
+                if req.start: params["start_date"] = req.start
+                if req.end:   params["end_date"]   = req.end
+                r = await c.get(f"{base}/neo/rest/v1/feed", params=params)
+                d = r.json(); neos = []
+                for date_key, items in d.get("near_earth_objects",{}).items():
+                    for n in items: neos.append({"name":n["name"],"date":date_key,"hazardous":n["is_potentially_hazardous_asteroid"],"diameter_m":n["estimated_diameter"]["meters"]["estimated_diameter_max"]})
+                return _ok(neos[:20])
+            elif req.action == "mars":
+                r = await c.get(f"{base}/mars-photos/api/v1/rovers/{req.rover}/photos", params={"sol":req.sol,"api_key":key,"page":1})
+                photos = r.json().get("photos",[])
+                return _ok([{"id":p["id"],"date":p["earth_date"],"camera":p["camera"]["full_name"],"url":p["img_src"]} for p in photos[:10]])
+            elif req.action == "epic":
+                r = await c.get(f"{base}/EPIC/api/natural", params={"api_key":key})
+                imgs = r.json()
+                return _ok([{"date":i.get("date"),"caption":i.get("caption","")[:200]} for i in imgs[:5]])
+            else: return _err(f"Unknown action: {req.action}")
+    except Exception as e: return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# IPINFO  (Free tier — Env: IPINFO_TOKEN optional)
+# ══════════════════════════════════════════════════════════════
+
+class IpInfoRequest(BaseModel):
+    ip: str = ""   # empty = caller's own IP
+
+@router.post("/ipinfo")
+async def ipinfo_connector(req: IpInfoRequest):
+    token = os.getenv("IPINFO_TOKEN","")
+    path  = req.ip if req.ip else "json"
+    url   = f"https://ipinfo.io/{path}"
+    if token: url += f"?token={token}"
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get(url)
+            d = r.json()
+            return _ok({"ip":d.get("ip"),"city":d.get("city"),"region":d.get("region"),"country":d.get("country"),"org":d.get("org"),"timezone":d.get("timezone"),"loc":d.get("loc")})
+    except Exception as e: return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# EXCHANGERATE  (Free — no key — Env: none)
+# ══════════════════════════════════════════════════════════════
+
+class ExchangeRequest(BaseModel):
+    base_currency: str = "USD"
+    target:        str = "INR"
+    amount:        float = 1.0
+
+@router.post("/exchange")
+async def exchange_connector(req: ExchangeRequest):
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            r = await c.get(f"https://open.er-api.com/v6/latest/{req.base_currency.upper()}")
+            d = r.json()
+            if d.get("result") != "success": return _err("Exchange rate fetch failed")
+            rates = d.get("rates",{})
+            target_rate = rates.get(req.target.upper())
+            if not target_rate: return _err(f"Currency {req.target} not found")
+            return _ok({"from":req.base_currency.upper(),"to":req.target.upper(),"rate":target_rate,"converted":round(req.amount*target_rate,4),"updated":d.get("time_last_update_utc")})
+    except Exception as e: return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# TMDB — Movies & TV  (Env: TMDB_API_KEY — free at themoviedb.org)
+# ══════════════════════════════════════════════════════════════
+
+class TMDBRequest(BaseModel):
+    action: str        # search | trending | movie | tv | person
+    query:  str = ""
+    id:     int = 0
+    media:  str = "movie"   # movie | tv
+
+@router.post("/tmdb")
+async def tmdb_connector(req: TMDBRequest):
+    key = os.getenv("TMDB_API_KEY","")
+    if not key: return _err("TMDB_API_KEY not set. Get free key at themoviedb.org/settings/api")
+    base = "https://api.themoviedb.org/3"
+    params_base = {"api_key": key}
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "search":
+                r = await c.get(f"{base}/search/{req.media}", params={**params_base,"query":req.query})
+                results = r.json().get("results",[])
+                return _ok([{"id":x["id"],"title":x.get("title",x.get("name","")),"year":x.get("release_date",x.get("first_air_date",""))[:4],"rating":x.get("vote_average"),"overview":x.get("overview","")[:200]} for x in results[:8]])
+            elif req.action == "trending":
+                r = await c.get(f"{base}/trending/{req.media}/week", params=params_base)
+                results = r.json().get("results",[])
+                return _ok([{"id":x["id"],"title":x.get("title",x.get("name","")),"rating":x.get("vote_average"),"overview":x.get("overview","")[:150]} for x in results[:10]])
+            elif req.action == "movie":
+                r = await c.get(f"{base}/movie/{req.id}", params=params_base)
+                d = r.json()
+                return _ok({"title":d.get("title"),"tagline":d.get("tagline"),"overview":d.get("overview","")[:400],"rating":d.get("vote_average"),"runtime":d.get("runtime"),"genres":[g["name"] for g in d.get("genres",[])],"release_date":d.get("release_date")})
+            elif req.action == "tv":
+                r = await c.get(f"{base}/tv/{req.id}", params=params_base)
+                d = r.json()
+                return _ok({"name":d.get("name"),"overview":d.get("overview","")[:400],"rating":d.get("vote_average"),"seasons":d.get("number_of_seasons"),"episodes":d.get("number_of_episodes"),"status":d.get("status"),"genres":[g["name"] for g in d.get("genres",[])]})
+            else: return _err(f"Unknown action: {req.action}")
+    except Exception as e: return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# OPEN LIBRARY  (Free — no key)
+# ══════════════════════════════════════════════════════════════
+
+class OpenLibraryRequest(BaseModel):
+    action: str    # search | book | author
+    query:  str = ""
+    key:    str = ""   # book /works/OL... or author /authors/OL...
+    limit:  int = 8
+
+@router.post("/openlibrary")
+async def openlibrary_connector(req: OpenLibraryRequest):
+    base = "https://openlibrary.org"
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            if req.action == "search":
+                r = await c.get(f"{base}/search.json", params={"q":req.query,"limit":req.limit,"fields":"key,title,author_name,first_publish_year,subject"})
+                docs = r.json().get("docs",[])
+                return _ok([{"title":d.get("title"),"authors":d.get("author_name",[]),"year":d.get("first_publish_year"),"key":d.get("key")} for d in docs])
+            elif req.action == "book":
+                r = await c.get(f"{base}{req.key}.json")
+                d = r.json()
+                desc = d.get("description","")
+                if isinstance(desc, dict): desc = desc.get("value","")
+                return _ok({"title":d.get("title"),"description":str(desc)[:500],"subjects":d.get("subjects",[])[:10],"first_publish_date":d.get("first_publish_date")})
+            elif req.action == "author":
+                r = await c.get(f"{base}{req.key}.json")
+                d = r.json()
+                bio = d.get("bio","")
+                if isinstance(bio, dict): bio = bio.get("value","")
+                return _ok({"name":d.get("name"),"bio":str(bio)[:400],"birth_date":d.get("birth_date"),"death_date":d.get("death_date")})
+            else: return _err(f"Unknown action: {req.action}")
+    except Exception as e: return _err(str(e))
+
+
+# ══════════════════════════════════════════════════════════════
+# CONNECTOR STATUS (updated)
+# ══════════════════════════════════════════════════════════════
+
+@router.get("/list")
+async def list_connectors():
+    """List all connectors and which ones are configured."""
+    env_checks = {
+        "github":      bool(os.getenv("GITHUB_TOKEN")),
+        "notion":      bool(os.getenv("NOTION_TOKEN")),
+        "telegram":    bool(os.getenv("TELEGRAM_BOT_TOKEN")),
+        "discord":     bool(os.getenv("DISCORD_WEBHOOK_URL")),
+        "weather":     bool(os.getenv("OPENWEATHER_API_KEY")),
+        "news":        bool(os.getenv("NEWS_API_KEY")),
+        "wolfram":     bool(os.getenv("WOLFRAM_APP_ID")),
+        "wikipedia":   True,  # no key needed
+        "spotify":     bool(os.getenv("SPOTIFY_CLIENT_ID")),
+        "google":      bool(os.getenv("GOOGLE_CLIENT_ID")),
+        "huggingface": bool(os.getenv("HUGGINGFACE_API_KEY")),
+        "vercel":      bool(os.getenv("VERCEL_TOKEN")),
+        "figma":       bool(os.getenv("FIGMA_ACCESS_TOKEN")),
+        "microsoft":   bool(os.getenv("MICROSOFT_CLIENT_ID")),
+        "todoist":     bool(os.getenv("TODOIST_API_TOKEN")),
+        "linear":      bool(os.getenv("LINEAR_API_KEY")),
+        "canva":       bool(os.getenv("CANVA_CLIENT_ID")),
+        "airtable":    bool(os.getenv("AIRTABLE_API_KEY")),
+        "slack":       bool(os.getenv("SLACK_BOT_TOKEN")),
+        "stripe":      bool(os.getenv("STRIPE_SECRET_KEY")),
+        "supabase":    bool(os.getenv("SUPABASE_URL")),
+        "reddit":      bool(os.getenv("REDDIT_CLIENT_ID")),
+        "coingecko":   True,  # no key needed (basic)
+        "nasa":        True,  # DEMO_KEY works
+        "ipinfo":      True,  # no key for basic
+        "exchange":    True,  # no key needed
+        "tmdb":        bool(os.getenv("TMDB_API_KEY")),
+        "openlibrary": True,  # no key needed
+    }
+    return {"connectors": env_checks, "total": len(env_checks), "configured": sum(env_checks.values())}
