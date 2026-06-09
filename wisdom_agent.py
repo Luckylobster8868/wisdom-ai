@@ -1094,6 +1094,53 @@ def kill_process(name: str, x_secret: str = Header(None)):
 # STARTUP
 # ══════════════════════════════════════════════════════════════
 
+def auto_register_backend(url: str):
+    """
+    Push this agent's ngrok URL directly to the live Render backend.
+    No Render API key or redeploy needed — instant, zero-downtime.
+    Falls back to auto_update_render() if BACKEND_URL is not set.
+    """
+    import urllib.request, json as _json
+
+    backend_url = os.getenv("BACKEND_URL", "").strip().rstrip("/")
+    secret      = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
+
+    # Load from local .env if not in environment
+    if not backend_url:
+        env_file = os.path.join(os.path.dirname(__file__), ".env")
+        if os.path.exists(env_file):
+            with open(env_file) as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("BACKEND_URL=") and not backend_url:
+                        backend_url = line.split("=", 1)[1].strip().strip('"').strip("'")
+
+    if not backend_url:
+        print("  ⚠  BACKEND_URL not set — trying Render API fallback")
+        auto_update_render(url)
+        return
+
+    try:
+        payload = _json.dumps({"url": url, "secret": secret}).encode()
+        req = urllib.request.Request(
+            f"{backend_url}/admin/agent-register",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as r:
+            resp = _json.loads(r.read())
+        if resp.get("status") == "ok":
+            print(f"  ✓ Backend registered instantly — no redeploy needed!")
+            print(f"    {backend_url}/admin/agent-register ← {url}")
+        else:
+            print(f"  ⚠  Backend register unexpected response: {resp}")
+    except Exception as e:
+        print(f"  ⚠  Backend register failed: {e}")
+        print(f"     Falling back to Render API method...")
+        auto_update_render(url)
+
+
 def auto_update_render(url: str):
     """Automatically update DEVICE_AGENT_URL in Render env vars and trigger redeploy."""
     render_api_key    = os.getenv("RENDER_API_KEY", "")
@@ -1197,8 +1244,8 @@ def start_ngrok():
         print(f"  Secret key : {SECRET_KEY}")
         print(f"  Capabilities: gui, files, code, monitor, phone")
         print(f"{'='*60}\n")
-        # Auto-update Render so you never have to do it manually
-        auto_update_render(url)
+        # Push URL to live backend instantly — no Render redeploy needed
+        auto_register_backend(url)
         return url
     except ImportError:
         print(f"\n⚠  pyngrok not installed — pip install pyngrok")
