@@ -248,7 +248,8 @@ class ProviderHealth:
     _request_times: deque = field(default_factory=deque)
     _error_count:   int   = 0
     _last_error:    float = 0.0
-    _cooldown_sec:  int   = 30   # After error, wait this long before retrying
+    _cooldown_sec:  int   = 30   # After generic error, wait this long
+    _hard_blocked_until: float = 0.0   # After 429, block until this timestamp
 
     def record_success(self) -> None:
         """Record a successful request and prune old timestamps."""
@@ -263,6 +264,12 @@ class ProviderHealth:
         self._error_count += 1
         self._last_error   = time.time()
 
+    def record_rate_limit(self) -> None:
+        """Hard 429 — block this provider for 90 seconds (full RPM window reset)."""
+        self._error_count     += 1
+        self._last_error       = time.time()
+        self._hard_blocked_until = time.time() + 90   # 90s > 60s window, always clears
+
     @property
     def current_rpm(self) -> int:
         now = time.time()
@@ -274,6 +281,8 @@ class ProviderHealth:
 
     @property
     def is_in_cooldown(self) -> bool:
+        if time.time() < self._hard_blocked_until:
+            return True   # Hard-blocked after a 429
         if self._error_count == 0:
             return False
         return (time.time() - self._last_error) < self._cooldown_sec
@@ -629,22 +638,28 @@ class TeacherStudentPipeline:
 
 # Provider and model registry
 _PROVIDER_MODELS: list[ModelCandidate] = [
-    # Groq providers
+    # Groq — fastest, primary for most tasks
     ModelCandidate("groq", "llama-3.3-70b-versatile",        ["default","reasoning","agent","coding"],           False, 32_768),
     ModelCandidate("groq", "llama-3.1-8b-instant",           ["fast","planning"],                                False, 8_192),
-    # Gemini providers (ONLY free multimodal)
+    ModelCandidate("groq", "llama3-70b-8192",                ["default","reasoning"],                            False, 8_192),
+    ModelCandidate("groq", "mixtral-8x7b-32768",             ["coding","long_context"],                          False, 32_768),
+    ModelCandidate("groq", "gemma2-9b-it",                   ["fast","planning"],                                False, 8_192),
+    # Gemini — free multimodal, large context
     ModelCandidate("gemini", "gemini-2.0-flash",             ["vision","multimodal","fast","default"],           True,  1_000_000),
-    ModelCandidate("gemini", "gemini-2.0-flash-lite",        ["reasoning","long_context"],                      True,  1_000_000),
-    # OpenRouter free models
-    ModelCandidate("openrouter", "deepseek/deepseek-r1:free",            ["reasoning"],          False, 32_768),
-    ModelCandidate("openrouter", "deepseek/deepseek-coder-v2-lite-instruct:free", ["coding"],   False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.3-70b-instruct:free", ["default","agent"], False, 32_768),
-    ModelCandidate("openrouter", "qwen/qwen-2.5-72b-instruct:free",        ["fast","planning"], False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free", ["vision"],   True,  32_768),
-    # Together AI
-    ModelCandidate("together", "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo", ["reasoning"], False, 32_768),
-    ModelCandidate("together", "Qwen/Qwen2.5-Coder-32B-Instruct",              ["coding"],     False, 32_768),
-    ModelCandidate("together", "meta-llama/Llama-3.2-3B-Instruct-Turbo",       ["fast"],       False, 8_192),
+    ModelCandidate("gemini", "gemini-2.0-flash-lite",        ["reasoning","long_context","coding"],              True,  1_000_000),
+    ModelCandidate("gemini", "gemini-1.5-flash",             ["default","agent"],                                True,  1_000_000),
+    # OpenRouter free models — fallback layer
+    ModelCandidate("openrouter", "deepseek/deepseek-r1:free",                         ["reasoning"],              False, 32_768),
+    ModelCandidate("openrouter", "deepseek/deepseek-coder-v2-lite-instruct:free",     ["coding"],                 False, 32_768),
+    ModelCandidate("openrouter", "meta-llama/llama-3.3-70b-instruct:free",            ["default","agent"],        False, 32_768),
+    ModelCandidate("openrouter", "qwen/qwen-2.5-72b-instruct:free",                   ["fast","planning"],        False, 32_768),
+    ModelCandidate("openrouter", "google/gemma-3-27b-it:free",                        ["default","reasoning"],    False, 32_768),
+    ModelCandidate("openrouter", "microsoft/phi-4-reasoning:free",                    ["reasoning","coding"],     False, 32_768),
+    ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free",     ["vision"],                 True,  32_768),
+    # Together AI — deep reasoning/coding fallback
+    ModelCandidate("together", "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo", ["reasoning"],  False, 32_768),
+    ModelCandidate("together", "Qwen/Qwen2.5-Coder-32B-Instruct",              ["coding"],      False, 32_768),
+    ModelCandidate("together", "meta-llama/Llama-3.2-3B-Instruct-Turbo",       ["fast"],        False, 8_192),
 ]
 
 
@@ -800,12 +815,14 @@ class AIRouter:
                 logger.warning(f"Timeout: {candidate.provider_name}/{candidate.model_id}")
                 self._health[candidate.provider_name].record_error()
             except requests.HTTPError as e:
-                logger.warning(f"HTTP {e.response.status_code}: {candidate.provider_name}")
-                self._health[candidate.provider_name].record_error()
-                if e.response.status_code == 429:
-                    # Hard rate limit hit — mark as limited immediately
-                    for _ in range(5):
-                        self._health[candidate.provider_name].record_success()
+                status_code = e.response.status_code if hasattr(e, 'response') and e.response is not None else 0
+                logger.warning(f"HTTP {status_code}: {candidate.provider_name}/{candidate.model_id}")
+                if status_code == 429:
+                    # Real rate limit — block this provider for 90s (full window reset)
+                    self._health[candidate.provider_name].record_rate_limit()
+                    logger.info(f"Provider {candidate.provider_name} rate-limited — blocked for 90s")
+                else:
+                    self._health[candidate.provider_name].record_error()
             except Exception as e:
                 logger.warning(f"Provider {candidate.provider_name} error: {e}")
                 self._health[candidate.provider_name].record_error()
