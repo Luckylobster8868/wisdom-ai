@@ -986,6 +986,118 @@ function addUser(text){
   row.appendChild(bub);msgs.appendChild(row);scrollBot();
 }
 
+// ── WHO IS / WHAT IS — Image Lookup ────────────────────────────────────
+// Detects identity/subject queries and fetches a portrait/image card
+// Uses Wikimedia API (free, no key) with DuckDuckGo instant answer fallback
+
+const _WHO_PATTERNS = [
+  /^who\s+is\s+(.+?)\??$/i,
+  /^what\s+is\s+(.+?)\??$/i,
+  /^tell\s+me\s+about\s+(.+?)\??$/i,
+  /^who\s+was\s+(.+?)\??$/i,
+  /^who\s+are\s+(.+?)\??$/i,
+  /^(.+?)\s+kaun\s+hai\??$/i,
+  /^(.+?)\s+kya\s+hai\??$/i,
+];
+
+function _detectSubject(msg) {
+  const m = msg.trim();
+  for (const pat of _WHO_PATTERNS) {
+    const match = m.match(pat);
+    if (match) return match[1].trim().replace(/[?!.]+$/, "");
+  }
+  return null;
+}
+
+async function _fetchSubjectImage(subject) {
+  // 1. Try Wikimedia — best for real people, places, historical figures
+  try {
+    const wikiUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(subject)}`;
+    const r = await fetch(wikiUrl, { signal: AbortSignal.timeout(4000) });
+    if (r.ok) {
+      const d = await r.json();
+      const img = d.thumbnail?.source || d.originalimage?.source;
+      if (img) return {
+        url: img,
+        title: d.title || subject,
+        desc: (d.extract || "").slice(0, 120),
+        source: "Wikipedia",
+        wiki_url: d.content_urls?.desktop?.page || "",
+      };
+    }
+  } catch(_) {}
+
+  // 2. Try DuckDuckGo instant answer — good for anime, fictional, pop culture
+  try {
+    const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(subject)}&format=json&no_redirect=1&no_html=1&skip_disambig=1`;
+    const r = await fetch(ddgUrl, { signal: AbortSignal.timeout(4000) });
+    if (r.ok) {
+      const d = await r.json();
+      const img = d.Image || d.RelatedTopics?.[0]?.Icon?.URL;
+      if (img && img.length > 5) return {
+        url: img.startsWith("http") ? img : "https://duckduckgo.com" + img,
+        title: d.Heading || subject,
+        desc: (d.AbstractText || d.RelatedTopics?.[0]?.Text || "").slice(0, 120),
+        source: "DuckDuckGo",
+        wiki_url: d.AbstractURL || "",
+      };
+    }
+  } catch(_) {}
+
+  return null;
+}
+
+function _injectIdentityCard(container, imgData, subject) {
+  const card = document.createElement("div");
+  card.style.cssText = `
+    display:flex; gap:12px; align-items:flex-start;
+    background:var(--surface2); border:1px solid var(--border2);
+    border-radius:12px; padding:12px; margin-bottom:12px;
+    max-width:420px;
+  `;
+
+  const imgWrap = document.createElement("div");
+  imgWrap.style.cssText = "flex-shrink:0;";
+  const img = document.createElement("img");
+  img.src = imgData.url;
+  img.alt = imgData.title;
+  img.style.cssText = "width:72px;height:72px;border-radius:10px;object-fit:cover;background:var(--surface3);display:block;";
+  img.onerror = () => card.remove();
+  imgWrap.appendChild(img);
+
+  const info = document.createElement("div");
+  info.style.cssText = "flex:1;min-width:0;";
+
+  const name = document.createElement("div");
+  name.style.cssText = "font-weight:600;font-size:13px;color:var(--text);margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+  name.textContent = imgData.title;
+
+  const desc = document.createElement("div");
+  desc.style.cssText = "font-size:11px;color:var(--text3);line-height:1.5;margin-bottom:5px;";
+  desc.textContent = imgData.desc || "";
+
+  const src = document.createElement("div");
+  src.style.cssText = "font-family:var(--mono);font-size:10px;color:var(--text3);display:flex;align-items:center;gap:4px;";
+  if (imgData.wiki_url) {
+    const lnk = document.createElement("a");
+    lnk.href = imgData.wiki_url; lnk.target = "_blank"; lnk.rel = "noopener";
+    lnk.style.cssText = "color:var(--purple);text-decoration:none;font-size:10px;";
+    lnk.textContent = "→ " + imgData.source;
+    src.appendChild(lnk);
+  } else {
+    src.textContent = imgData.source;
+  }
+
+  info.appendChild(name);
+  if (imgData.desc) info.appendChild(desc);
+  info.appendChild(src);
+
+  card.appendChild(imgWrap);
+  card.appendChild(info);
+
+  container.insertBefore(card, container.firstChild);
+}
+
 function addAI(data){
   const msgs=document.getElementById("msgs");
   const row=document.createElement("div");row.className="mrow";
@@ -1239,6 +1351,19 @@ async function sendMessage(){
       addAI({response:"Too many requests — please wait.",blocked:true,block_reason:"Rate limit",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
     }else{
       const data=await res.json();data._userMsg=_last;addAI(data);
+      // Who is / What is — inject identity image card if applicable
+      (async () => {
+        const subject = _detectSubject(_last);
+        if (subject) {
+          const imgData = await _fetchSubjectImage(subject);
+          if (imgData) {
+            // Find the last AI bubble and prepend the card
+            const bubbles = document.querySelectorAll(".aibub");
+            const lastBub = bubbles[bubbles.length - 1];
+            if (lastBub) _injectIdentityCard(lastBub, imgData, subject);
+          }
+        }
+      })();
       if(data.response&&!data.blocked){
         history.push({role:"assistant",content:data.response});
         if(history.length>40)history=history.slice(-40);
@@ -1476,9 +1601,12 @@ async function jSend(){
   document.getElementById("jOrb").classList.add("thinking");
   jHistory.push({role:"user", content:txt});
 
+  // Auto-detect device/Jarvis commands in widget
+  const deviceKeywords = ["open ","launch ","run ","play ","type ","click ","search ","screenshot","youtube","spotify","chrome","firefox","notepad","terminal","cmd","browser","tab","window"];
+  const isDeviceCmd = deviceKeywords.some(k => txt.toLowerCase().includes(k));
   const body = {
     message: txt, domain, user_id: "web-user",
-    session_id: sessionId, agent_mode: false,
+    session_id: sessionId, agent_mode: isDeviceCmd,
     history: jHistory.slice(-12)
   };
 
