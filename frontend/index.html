@@ -998,13 +998,27 @@ const _WHO_PATTERNS = [
   /^who\s+are\s+(.+?)\??$/i,
   /^(.+?)\s+kaun\s+hai\??$/i,
   /^(.+?)\s+kya\s+hai\??$/i,
+  // "do you know about X" / "do you know X" / "know about X"
+  /^do\s+you\s+know\s+about\s+(.+?)\??$/i,
+  /^do\s+you\s+know\s+(?:about\s+)?(.+?)\??$/i,
+  /^know\s+about\s+(.+?)\??$/i,
+  /^(?:have\s+you\s+heard\s+(?:of|about)|heard\s+(?:of|about))\s+(.+?)\??$/i,
+  /^(?:tell\s+me\s+(?:something\s+)?about|what\s+do\s+you\s+know\s+about)\s+(.+?)\??$/i,
+  /^(?:info|information)\s+(?:on|about)\s+(.+?)\??$/i,
 ];
 
 function _detectSubject(msg) {
   const m = msg.trim();
   for (const pat of _WHO_PATTERNS) {
     const match = m.match(pat);
-    if (match) return match[1].trim().replace(/[?!.]+$/, "");
+    if (match) {
+      let subject = match[1].trim().replace(/[?!.]+$/, "");
+      // Strip leading filler: "the", "a", "an"
+      subject = subject.replace(/^(the|a|an)\s+/i, "");
+      // If too long (>5 words), likely not a name — skip
+      if (subject.split(" ").length > 5) return null;
+      return subject;
+    }
   }
   return null;
 }
