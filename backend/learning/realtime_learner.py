@@ -241,21 +241,22 @@ class RealTimeLearner:
         self, message: str, domain: str, user_id: str, session_id: str
     ) -> list[Fact]:
         """
-        User ke behavior se seekho — preferences, patterns, knowledge level.
+        Track user behavior: what they ask, how they ask it, emotional state,
+        expertise signals — everything needed for adaptive responses over time.
         """
         facts   = []
         msg_low = message.lower()
+        uid     = f"user_{user_id[:8]}"
 
-        # User is asking about X → user is learning X
+        # What is the user learning / asking about
         question_words = ["what is", "what are", "how to", "how do", "explain", "tell me about"]
         for qw in question_words:
             if qw in msg_low:
-                # Extract what they're asking about
                 after = msg_low[msg_low.index(qw) + len(qw):].strip()
                 topic = after.split("?")[0].split(".")[0][:40].strip()
                 if len(topic) > 2:
                     facts.append(Fact(
-                        subject    = f"user_{user_id[:8]}",
+                        subject    = uid,
                         predicate  = "is_learning",
                         obj        = topic,
                         confidence = 0.70,
@@ -266,7 +267,7 @@ class RealTimeLearner:
         # Domain preference
         if domain != "general":
             facts.append(Fact(
-                subject    = f"user_{user_id[:8]}",
+                subject    = uid,
                 predicate  = "uses_domain",
                 obj        = domain,
                 confidence = 0.65,
@@ -274,27 +275,78 @@ class RealTimeLearner:
                 session_id = session_id,
             ))
 
-        # Detect expertise level from message complexity
-        word_count   = len(message.split())
-        tech_terms   = sum(1 for w in message.lower().split()
-                          if len(w) > 8 and w.isalpha())
-        tech_ratio   = tech_terms / max(word_count, 1)
+        # Expertise inference from message complexity
+        word_count = len(message.split())
+        tech_terms = sum(1 for w in message.lower().split() if len(w) > 8 and w.isalpha())
+        tech_ratio = tech_terms / max(word_count, 1)
 
-        if tech_ratio > 0.15:
+        if tech_ratio > 0.15 or word_count > 30:
             expertise = "intermediate_to_advanced"
-        elif tech_ratio > 0.05:
+        elif tech_ratio > 0.05 or word_count > 15:
             expertise = "beginner_to_intermediate"
         else:
             expertise = "beginner"
 
         facts.append(Fact(
-            subject    = f"user_{user_id[:8]}",
+            subject    = uid,
             predicate  = "expertise_level",
             obj        = expertise,
             confidence = 0.55,
             source     = "behavior_inference",
             session_id = session_id,
         ))
+
+        # Emotional state tracking — feeds into tone adaptation
+        if any(w in msg_low for w in ["not working","broken","hate","wtf","ugh","terrible","awful"]):
+            facts.append(Fact(
+                subject    = uid,
+                predicate  = "expressed_frustration_in",
+                obj        = domain,
+                confidence = 0.80,
+                source     = "emotion_detection",
+                session_id = session_id,
+            ))
+        if any(w in msg_low for w in ["confused","don't understand","lost","unclear","stuck"]):
+            facts.append(Fact(
+                subject    = uid,
+                predicate  = "expressed_confusion_about",
+                obj        = msg_low[:40],
+                confidence = 0.75,
+                source     = "emotion_detection",
+                session_id = session_id,
+            ))
+
+        # Response depth preference — did user ask for detail?
+        if any(w in msg_low for w in ["in detail","in depth","step by step","thoroughly"]):
+            facts.append(Fact(
+                subject    = uid,
+                predicate  = "prefers",
+                obj        = "detailed_responses",
+                confidence = 0.70,
+                source     = "preference_detection",
+                session_id = session_id,
+            ))
+        elif word_count <= 5:
+            facts.append(Fact(
+                subject    = uid,
+                predicate  = "prefers",
+                obj        = "concise_responses",
+                confidence = 0.50,
+                source     = "preference_detection",
+                session_id = session_id,
+            ))
+
+        # Language style — formal vs casual
+        casual_words = ["gonna","wanna","yeah","nah","btw","lol","idk","tbh","imo"]
+        if any(w in msg_low for w in casual_words):
+            facts.append(Fact(
+                subject    = uid,
+                predicate  = "communication_style",
+                obj        = "casual",
+                confidence = 0.65,
+                source     = "style_detection",
+                session_id = session_id,
+            ))
 
         return facts
 
