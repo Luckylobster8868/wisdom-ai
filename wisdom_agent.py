@@ -28,6 +28,23 @@ Prints a public URL — add to Render as DEVICE_AGENT_URL
 import os, sys, json, time, base64, subprocess, platform, threading, shutil, tempfile, re
 from typing import Optional, List, Dict, Any
 from fastapi import FastAPI, HTTPException, Header, Request
+
+# ── Load .env file from same directory (no python-dotenv needed) ──────────────
+def _load_env_file():
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.exists(env_path):
+        return
+    with open(env_path) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and key not in os.environ:  # don't override real env vars
+                os.environ[key] = val
+_load_env_file()
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import uvicorn
