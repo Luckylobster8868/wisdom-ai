@@ -60,3 +60,37 @@ async def kb_search(request: Request, topic: str, secret: str = "") -> dict:
     p     = request.app.state.pipeline
     facts = p.kb.get_about(topic)
     return {"topic": topic, "facts": [str(f) for f in facts[:20]], "count": len(facts)}
+
+
+@router.post("/vision_task")
+async def vision_task(request: Request) -> dict:
+    """
+    Drive a multi-turn see→think→act loop on the connected device agent.
+    POST body: {"goal": "click the first YouTube result", "max_steps": 5}
+    Proxies to /vision_act on the laptop agent.
+    """
+    import httpx as _httpx
+    body         = await request.json()
+    goal         = body.get("goal", "")
+    max_steps    = int(body.get("max_steps", 5))
+    agent_url    = get_registered_agent_url()
+    agent_secret = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
+
+    if not goal:
+        raise HTTPException(400, "goal is required")
+    if not agent_url:
+        raise HTTPException(503, "Device agent not connected — run wisdom_agent.py on your laptop")
+
+    try:
+        resp = _httpx.post(
+            f"{agent_url}/vision_act",
+            json={"goal": goal, "max_steps": max_steps},
+            headers={"x-secret": agent_secret, "Content-Type": "application/json"},
+            timeout=120,   # vision loop can take up to 2 min
+        )
+        resp.raise_for_status()
+        return resp.json()
+    except _httpx.TimeoutException:
+        raise HTTPException(504, "Vision loop timed out on device agent")
+    except Exception as e:
+        raise HTTPException(502, f"Device agent error: {e}")
