@@ -75,71 +75,39 @@ logger = get_logger("sentient.router")
 
 class OwnModelProvider:
     """
-    Loads and runs WISDOM's own trained HuggingFace model locally.
-    Used as the first-priority provider when quality threshold is met.
-
-    The model loads lazily on first use — no startup delay.
-    Falls back gracefully if GPU/model unavailable.
+    Calls WISDOM's own trained model via HuggingFace Inference API.
+    No local RAM/GPU needed — runs on HF's servers.
+    Used as Priority 0: tried first on every request.
+    Falls back to API providers if HF is unavailable or cold-starting.
     """
 
-    def __init__(self) -> None:
-        self._model     = None
-        self._tokenizer = None
-        self._device    = None
-        self._ready     = False
-        self._failed    = False   # Don't retry after fatal load error
-        self._load_attempted = False
+    # HF Inference API endpoint
+    _HF_URL = "https://api-inference.huggingface.co/models/{repo}"
 
-    def _load(self) -> bool:
-        """Lazy-load the model. Returns True if successful."""
+    def __init__(self) -> None:
+        self._ready          = False
+        self._failed         = False
+        self._load_attempted = False
+        self._consecutive_failures = 0
+        self._max_failures   = 3   # Stop trying after 3 consecutive failures per session
+
+    def _check(self) -> bool:
+        """Verify repo and token are configured."""
         if self._load_attempted:
             return self._ready
         self._load_attempted = True
 
-        repo  = cfg.providers.own_model_repo   # "Luckylobster/wisdom_ai"
-        token = cfg.providers.own_model_token   # HF_TOKEN
+        repo  = cfg.providers.own_model_repo
+        token = cfg.providers.own_model_token
 
         if not repo or not token:
             logger.info("Own model: HF_MODEL_REPO or HF_TOKEN not set — skipping")
             self._failed = True
             return False
 
-        try:
-            import torch
-            from transformers import AutoModelForCausalLM, AutoTokenizer
-
-            logger.info(f"Loading own model: {repo}")
-
-            self._tokenizer = AutoTokenizer.from_pretrained(repo, token=token)
-
-            # Use GPU if available, else CPU
-            has_cuda = torch.cuda.is_available()
-            self._device = "cuda" if has_cuda else "cpu"
-
-            self._model = AutoModelForCausalLM.from_pretrained(
-                repo,
-                token       = token,
-                torch_dtype = torch.float16 if has_cuda else torch.float32,
-                device_map  = "auto" if has_cuda else None,
-            )
-            if not has_cuda:
-                self._model = self._model.to("cpu")
-
-            self._ready = True
-            logger.info(
-                "Own model loaded successfully",
-                extra={"repo": repo, "device": self._device}
-            )
-            return True
-
-        except ImportError:
-            logger.warning("Own model: transformers/torch not installed — skipping")
-            self._failed = True
-            return False
-        except Exception as e:
-            logger.warning(f"Own model load failed: {e}")
-            self._failed = True
-            return False
+        self._ready = True
+        logger.info("Own model (HF Inference API) ready", extra={"repo": repo})
+        return True
 
     def generate(
         self,
@@ -149,65 +117,95 @@ class OwnModelProvider:
         max_tokens:  int   = 512,
     ) -> str | None:
         """
-        Generate response using own model.
-        Returns None if model unavailable (triggers fallback to API providers).
+        Call your HuggingFace model via Inference API.
+        Returns None on failure so caller falls back to other providers.
         """
         if self._failed:
             return None
-        if not self._load():
+        if self._consecutive_failures >= self._max_failures:
+            return None
+        if not self._check():
             return None
 
+        repo  = cfg.providers.own_model_repo
+        token = cfg.providers.own_model_token
+        url   = self._HF_URL.format(repo=repo)
+
+        system_msg = system or (
+            "You are WISDOM, a reasoning assistant with a knowledge base. "
+            "You reason carefully and thoughtfully before answering. "
+            "You are direct, warm, and insightful — like a brilliant friend, "
+            "not a textbook. You never say hollow phrases like 'Great question!' "
+            "or 'Certainly!'. You think before you speak."
+        )
+
+        # Format as chat string — works for most instruction-tuned models
+        formatted = f"<|system|>\n{system_msg}\n<|user|>\n{prompt}\n<|assistant|>\n"
+
+        payload = {
+            "inputs": formatted,
+            "parameters": {
+                "max_new_tokens":     max_tokens,
+                "temperature":        max(temperature, 0.01),
+                "top_p":              0.92,
+                "repetition_penalty": 1.15,
+                "do_sample":          temperature > 0,
+                "return_full_text":   False,   # Only return new tokens
+            },
+            "options": {
+                "wait_for_model": True,    # Don't fail on cold start — wait
+                "use_cache":      False,
+            }
+        }
+
         try:
-            import torch
-
-            messages = []
-            if system:
-                messages.append({"role": "system", "content": system})
-            else:
-                messages.append({
-                    "role": "system",
-                    "content": (
-                        "You are WISDOM, a reasoning assistant with a knowledge base. "
-                        "You reason carefully and thoughtfully before answering. "
-                        "You are direct, warm, and insightful — like a brilliant friend, "
-                        "not a textbook. You never say hollow phrases like 'Great question!' "
-                        "or 'Certainly!'. You think before you speak."
-                    )
-                })
-            messages.append({"role": "user", "content": prompt})
-
-            text   = self._tokenizer.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True
+            resp = requests.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type":  "application/json",
+                },
+                json    = payload,
+                timeout = 30,   # HF can be slow on cold start
             )
-            inputs = self._tokenizer(text, return_tensors="pt").to(self._device)
 
-            with torch.no_grad():
-                outputs = self._model.generate(
-                    **inputs,
-                    max_new_tokens      = max_tokens,
-                    do_sample           = temperature > 0,
-                    temperature         = max(temperature, 0.01),
-                    top_p               = 0.92,
-                    repetition_penalty  = 1.15,
-                    min_new_tokens      = 20,
-                    pad_token_id        = self._tokenizer.eos_token_id,
-                )
+            if resp.status_code == 503:
+                # Model loading (cold start) — wait_for_model handles this but just in case
+                logger.info("Own model cold-starting on HF, will retry next request")
+                self._consecutive_failures += 1
+                return None
 
-            # Decode only newly generated tokens
-            input_len = inputs["input_ids"].shape[1]
-            new_tokens = outputs[0][input_len:]
-            response = self._tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
+            if resp.status_code == 200:
+                data = resp.json()
+                # HF returns [{"generated_text": "..."}]
+                if isinstance(data, list) and data:
+                    text = data[0].get("generated_text", "").strip()
+                elif isinstance(data, dict):
+                    text = data.get("generated_text", "").strip()
+                else:
+                    text = ""
 
-            return response if response else None
+                if text:
+                    self._consecutive_failures = 0
+                    logger.info("Own model (HF API) responded", extra={"repo": repo, "length": len(text)})
+                    return text
 
+            logger.warning(f"Own model HF API error: HTTP {resp.status_code} — {resp.text[:200]}")
+            self._consecutive_failures += 1
+            return None
+
+        except requests.Timeout:
+            logger.warning("Own model HF API timed out (30s)")
+            self._consecutive_failures += 1
+            return None
         except Exception as e:
-            logger.warning(f"Own model inference error: {e}")
+            logger.warning(f"Own model HF API error: {e}")
+            self._consecutive_failures += 1
             return None
 
     @property
     def is_available(self) -> bool:
-        """True if model is loaded and ready."""
-        return self._ready
+        return self._ready and self._consecutive_failures < self._max_failures
 
     @property
     def attempted(self) -> bool:
@@ -740,12 +738,12 @@ class AIRouter:
         max_tok = max_tokens or cfg.providers.max_tokens
         t_start = time.time()
 
-        # ── Priority 0: WISDOM's own trained model ─────────────────────────────
-        # Try own model first only if its quality has crossed the threshold.
-        # If APIs are all exhausted later, we try it again as last-resort regardless.
+        # ── Priority 0: WISDOM's own trained model (HF Inference API) ───────────
+        # Always try own model first — no quality gate needed since it runs on
+        # HF's servers, not locally. Falls back to APIs if HF is unavailable.
         own_response_cache: str | None = None
 
-        if cfg.providers.own_model_repo and self.own_model.is_ready:
+        if cfg.providers.own_model_repo and cfg.providers.own_model_token:
             try:
                 own_response_cache = self._own_provider.generate(
                     prompt      = prompt,
@@ -753,16 +751,14 @@ class AIRouter:
                     temperature = temperature,
                     max_tokens  = min(max_tok, 1024),
                 )
-                if own_response_cache and len(own_response_cache.split()) >= 15:
+                if own_response_cache and len(own_response_cache.split()) >= 8:
                     elapsed = int((time.time() - t_start) * 1000)
                     quality = self._scorer.score(prompt, own_response_cache)
                     self.own_model.record_own_response(quality)
-                    logger.info("Own model responded", extra={
+                    logger.info("Own model (HF API) responded", extra={
                         "quality": quality, "latency_ms": elapsed, "domain": domain})
                     metrics.increment("own_model_responses")
-                    if quality >= 5.0:
-                        return own_response_cache
-                    logger.info(f"Own model quality ({quality:.1f}) < 5.0 — using API fallback")
+                    return own_response_cache   # Always use it — no quality gate
             except Exception as e:
                 logger.warning(f"Own model attempt failed: {e}")
 
