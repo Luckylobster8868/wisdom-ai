@@ -1407,18 +1407,37 @@ PROJECT: {message}
             word_count <= 4 or
             any(w in msg_lower for w in [
                 "hi","hello","hey","sup","good morning","good evening",
-                "how are you","what's up","whats up","yo",
+                "how are you","what's up","whats up","yo","kya haal","kaise ho",
+                "kya chal","bhai","yaar","kya re","kem cho",
             ])
         )
-        is_thanks   = any(w in msg_lower for w in ["thanks","thank you","thx","appreciate","ty"])
+        is_thanks   = any(w in msg_lower for w in ["thanks","thank you","thx","appreciate","ty","shukriya","dhanyawad"])
+
+        # ── JOKE / WORDPLAY / HINGLISH DETECTION ──────────────────────────
+        is_joke = False
+        joke_signals = [
+            "lmao","lol","💀","😂","😭","haha","hehe","xd","XD",
+            "savdhan","satark","na gym","na kuch","wali baat","bcoz his","bcoz her",
+            "sounds like","naam se","name se","because his name","because her name",
+            "get it","samjha","samjhi","pun","wordplay","roast",
+            "dalla","gadha","bakwaas","pagal","bhai kya","yaar kya",
+            "matlab kya","kya matlab","aisa kyun","aisa kyu","toh","matlab",
+        ]
+        if any(sig in msg_lower for sig in joke_signals):
+            is_joke = True
+        # Detect "is he/she/it [adj] so he is known as [name]" pun pattern
+        if re.search(r'is (he|she|it|this).{0,40}(known as|called|named)', msg_lower):
+            is_joke = True
+        # Hinglish casual: 2+ Hindi words in short message = treat as casual/joke
+        hinglish_words = ["bhai","yaar","na","toh","kya","matlab","aur","nahi","hai","tha","kya re","acha","chal","bas"]
+        hinglish_count = sum(1 for w in hinglish_words if f" {w} " in f" {msg_lower} " or msg_lower.startswith(w+" ") or msg_lower.endswith(" "+w))
+        if hinglish_count >= 2 and word_count <= 15:
+            is_joke = True
+
         is_casual   = (
-            word_count <= 8 and
+            word_count <= 8 and not is_joke and
             not any(w in msg_lower for w in ["explain","what is","how","why","code","help","build","create"])
         )
-        is_code     = any(w in msg_lower for w in [
-            "write code","write a","create a","build a","make a","script",
-            "function that","class that","implement","program that",
-        ]) and not is_explain if True else False
         is_explain  = any(w in msg_lower for w in [
             "explain","what is","what are","how does","how do",
             "teach me","tell me about","describe","overview of","help me understand",
@@ -1428,7 +1447,7 @@ PROJECT: {message}
             "advanced","step by step","every step","full explanation","complete guide",
         ])
         is_simple   = (
-            word_count <= 15 and not is_explain and not is_deep and not is_code
+            word_count <= 15 and not is_explain and not is_deep and not is_code and not is_joke
         )
 
         # Recompute is_code after is_explain is defined
@@ -1457,8 +1476,36 @@ PROJECT: {message}
         elif is_urgent:
             emotion_note = "[TONE NOTE: User needs this fast. Lead with the answer immediately. Details after.]\n"
 
+        # ── EMOJI NOTE ───────────────────────────────────────────────────
+        emoji_note = ""
+        if is_joke or is_greeting or is_casual:
+            emoji_note = "[EMOJI NOTE: Use 1-3 emojis naturally — like a friend texting, not spam. Mandatory in joke/casual mode.]\n"
+
         # ── MODE INSTRUCTION ───────────────────────────────────────────────
-        if is_greeting:
+        if is_joke:
+            mode_instruction = (
+                "MODE: JOKE / WORDPLAY / HINGLISH\n"
+                "The user is cracking a pun, joke, or casual Hinglish banter.\n"
+                "REACT like a friend who just got it — not a professor analysing it.\n"
+                "\n"
+                "RULES:\n"
+                "- 1-3 lines MAX. Never a paragraph.\n"
+                "- Show you caught the joke immediately (💀 / 😄 / 😂 welcome)\n"
+                "- Play along, add to the joke, or roast lightly\n"
+                "- NEVER formally explain the pun ('That\'s clever because...')\n"
+                "- NEVER write a paragraph about the topic of the joke\n"
+                "- Match their energy: silly in → silly out\n"
+                "\n"
+                "EXAMPLES:\n"
+                "User: 'is he savdhan satark so he is known as tony satark'\n"
+                "GOOD: '😭 Tony Satark — savdhan rahein satark rahein 💀 Marvel India edition confirmed'\n"
+                "BAD:  'Tony Stark\'s character is indeed vigilant and cautious...'\n"
+                "\n"
+                "User: 'bcoz his name says na gym'\n"
+                "GOOD: '😄 Na-zim = Na gym 💀 bhai ye toh certified hai'\n"
+                "BAD:  'That\'s a clever observation. Nazim does sound like na gym...'"
+            )
+        elif is_greeting:
             mode_instruction = (
                 "MODE: GREETING\n"
                 "1-2 sentences only. Warm, human, natural.\n"
@@ -1607,9 +1654,12 @@ ABSOLUTE RULES — NEVER BREAK:
 - Never repeat the user's question back at them
 - Never write padding that adds zero information
 - Never end with a hollow closing line — just stop when the answer is complete
+- NEVER formally analyse a joke — just react to it like a friend
+- You understand Hinglish, Indian humour, name puns, and cultural references
+- When someone jokes, joke back. When casual, be casual with emojis.
 
 {mode_instruction}
-{emotion_note}{fewshot_block}
+{emotion_note}{emoji_note}{fewshot_block}
 DOMAIN: {str(domain).upper()}
 GOAL: {plan.goal}
 {context_block}{history_block}{length_adjustment}
