@@ -111,6 +111,10 @@ class ActionResult(BaseModel):
     error: str = ""
     data: Optional[dict] = None
 
+class VisionActRequest(BaseModel):
+    goal: str
+    max_steps: int = 5
+
 
 # ══════════════════════════════════════════════════════════════
 # SECURITY
@@ -613,6 +617,60 @@ def laptop_action(action: str, params: dict) -> ActionResult:
         webbrowser.open(url)
         return ActionResult(success=True, output=f"Searching: {query}")
 
+    # ── Play Media (YouTube / Spotify) ────────────────────────
+    # Opens search results page directly and clicks the first result.
+    # Avoids the open_url + type_text + press_key anti-pattern.
+    elif action == "play_media":
+        query   = params.get("query", "")
+        service = params.get("service", "youtube").lower()
+        if not query:
+            return ActionResult(success=False, error="No query provided for play_media")
+
+        q_enc = query.replace(" ", "+").replace("&", "%26")
+
+        if service in ("youtube", "yt"):
+            url = f"https://www.youtube.com/results?search_query={q_enc}"
+            import webbrowser
+            webbrowser.open(url)
+            time.sleep(3.2)   # let the page fully render
+
+            if PYAUTOGUI_OK:
+                # Use vision loop to find and click the first video — reliable across resolutions
+                vision_result = vision_act_loop(
+                    goal      = "click the first video result (thumbnail or title) on this YouTube search results page",
+                    max_steps = 4,
+                )
+                if vision_result.get("success"):
+                    return ActionResult(success=True, output=f"▶ Playing on YouTube: {query}")
+                # Fallback: Tab-key navigation (Tab ×8 puts focus on the 1st video link)
+                screen_w, screen_h = pyautogui.size()
+                pyautogui.click(screen_w // 2, screen_h // 2)
+                time.sleep(0.3)
+                for _ in range(8):
+                    pyautogui.press("tab")
+                    time.sleep(0.1)
+                pyautogui.press("enter")
+                time.sleep(1.5)
+                return ActionResult(success=True, output=f"▶ Playing on YouTube (tab-nav): {query}")
+
+            return ActionResult(success=True, output=f"Opened YouTube search: {query} (pyautogui not installed)")
+
+        elif service in ("spotify",):
+            import webbrowser
+            # Try native Spotify URI first
+            try:
+                webbrowser.open(f"spotify:search:{query}")
+                time.sleep(1.5)
+            except Exception:
+                webbrowser.open(f"https://open.spotify.com/search/{q_enc}")
+            return ActionResult(success=True, output=f"🎵 Opened Spotify: {query}")
+
+        else:
+            # Generic fallback — YouTube
+            import webbrowser
+            webbrowser.open(f"https://www.youtube.com/results?search_query={q_enc}")
+            return ActionResult(success=True, output=f"Opened search for: {query}")
+
     # ── System Info ───────────────────────────────────────────
     elif action == "system_info":
         info = {"platform": PLATFORM}
@@ -986,6 +1044,190 @@ def phone_action(action: str, params: dict) -> ActionResult:
 
 
 # ══════════════════════════════════════════════════════════════
+# VISION PERCEPTION LOOP — See → Think → Act
+# ══════════════════════════════════════════════════════════════
+
+def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
+    """
+    Perception-action loop driven by Groq vision.
+    Each iteration:
+      1. Take a screenshot (1280×720 JPEG)
+      2. Send to llama-3.2-11b-vision-preview with a structured prompt
+      3. Parse the returned JSON for action + coordinates
+      4. Execute: click / type / press_key / wait
+      5. Repeat until done=true or max_steps reached
+
+    Returns a dict with success, steps_taken, steps (log), screenshot.
+    """
+    import urllib.request as _ur, json as _j, re as _r
+
+    groq_key = os.getenv("GROQ_API_KEY", "")
+    if not groq_key:
+        return {"success": False, "error": "GROQ_API_KEY not set on device agent", "steps_taken": 0, "steps": []}
+
+    if not PYAUTOGUI_OK:
+        return {"success": False, "error": "pyautogui not installed — pip install pyautogui", "steps_taken": 0, "steps": []}
+
+    steps_log: List[dict] = []
+
+    VISION_PROMPT = (
+        f'You are a precise computer-use agent. Your goal: "{goal}"\n\n'
+        "Look at the screenshot (1280×720 pixels) and decide the NEXT single action.\n\n"
+        "RESPOND ONLY with this JSON object — no other text:\n"
+        '{\n'
+        '  "observation": "what you see on screen in 1 sentence",\n'
+        '  "action": "click" | "double_click" | "type" | "press_key" | "scroll" | "wait" | "done",\n'
+        '  "x": <integer 0-1280 — centre of target element>,\n'
+        '  "y": <integer 0-720 — centre of target element>,\n'
+        '  "text": "<text to type if action=type>",\n'
+        '  "key": "<key name if action=press_key, e.g. enter tab escape f5>",\n'
+        '  "scroll_dir": "up" | "down",\n'
+        '  "done": true | false,\n'
+        '  "reason": "1-sentence reason"\n'
+        "}\n\n"
+        "Rules:\n"
+        "- Set done=true if the goal is already achieved or cannot be completed.\n"
+        "- For YouTube: the first video result title/thumbnail is in the left content column, ~y=280-380 range.\n"
+        "- Coordinates must be the CENTER of the clickable element.\n"
+        "- Prefer clicking hyperlinks/titles over thumbnails when possible.\n"
+        "- If the page hasn't loaded yet, use action=wait."
+    )
+
+    screen_w, screen_h = pyautogui.size()
+
+    for step_num in range(max_steps):
+        # 1. Screenshot
+        b64 = take_screenshot_b64(resize=(1280, 720))
+        if not b64:
+            steps_log.append({"step": step_num + 1, "error": "Screenshot failed"})
+            break
+
+        # 2. Call Groq vision
+        payload = _j.dumps({
+            "model": "llama-3.2-11b-vision-preview",
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                    {"type": "text", "text": VISION_PROMPT},
+                ]
+            }],
+            "max_tokens": 256,
+            "temperature": 0.05,
+        }).encode("utf-8")
+
+        try:
+            req = _ur.Request(
+                "https://api.groq.com/openai/v1/chat/completions",
+                data=payload,
+                headers={
+                    "Authorization": f"Bearer {groq_key}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with _ur.urlopen(req, timeout=18) as resp:
+                raw_json = _j.loads(resp.read())
+            raw_text = raw_json["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            steps_log.append({"step": step_num + 1, "error": f"Vision API: {e}"})
+            continue
+
+        # 3. Parse
+        match = _r.search(r"\{.*\}", raw_text, _r.DOTALL)
+        if not match:
+            steps_log.append({"step": step_num + 1, "error": f"No JSON in vision response: {raw_text[:120]}"})
+            continue
+        try:
+            cmd = _j.loads(match.group(0))
+        except _j.JSONDecodeError as e:
+            steps_log.append({"step": step_num + 1, "error": f"JSON parse: {e}"})
+            continue
+
+        action     = cmd.get("action", "wait")
+        done       = cmd.get("done", False)
+        reason     = cmd.get("reason", "")
+        observation= cmd.get("observation", "")
+
+        log_entry = {
+            "step":        step_num + 1,
+            "observation": observation,
+            "action":      action,
+            "reason":      reason,
+        }
+
+        if done or action == "done":
+            log_entry["executed"] = "goal achieved"
+            steps_log.append(log_entry)
+            return {
+                "success":     True,
+                "message":     f"Goal achieved: {goal}",
+                "steps_taken": step_num + 1,
+                "steps":       steps_log,
+                "screenshot":  b64,
+            }
+
+        # 4. Execute
+        # Scale 1280×720 coords → actual screen resolution
+        x_raw = int(cmd.get("x", 640))
+        y_raw = int(cmd.get("y", 360))
+        ax    = int(x_raw * screen_w / 1280)
+        ay    = int(y_raw * screen_h / 720)
+
+        try:
+            if action == "click":
+                pyautogui.moveTo(ax, ay, duration=0.15)
+                pyautogui.click()
+                log_entry["executed"] = f"click({ax}, {ay})"
+                time.sleep(0.6)
+
+            elif action == "double_click":
+                pyautogui.moveTo(ax, ay, duration=0.15)
+                pyautogui.doubleClick()
+                log_entry["executed"] = f"double_click({ax}, {ay})"
+                time.sleep(0.6)
+
+            elif action == "type":
+                text = cmd.get("text", "")
+                pyautogui.typewrite(text, interval=0.04)
+                log_entry["executed"] = f"type({text!r})"
+                time.sleep(0.3)
+
+            elif action == "press_key":
+                key = cmd.get("key", "enter").lower()
+                pyautogui.press(key)
+                log_entry["executed"] = f"press({key})"
+                time.sleep(0.4)
+
+            elif action == "scroll":
+                direction = cmd.get("scroll_dir", "down")
+                amount    = 3 if direction == "down" else -3
+                pyautogui.scroll(amount, x=ax, y=ay)
+                log_entry["executed"] = f"scroll_{direction}({ax},{ay})"
+                time.sleep(0.4)
+
+            elif action == "wait":
+                time.sleep(1.5)
+                log_entry["executed"] = "wait(1.5s)"
+
+            else:
+                log_entry["error"] = f"Unknown action: {action}"
+
+        except Exception as e:
+            log_entry["error"] = f"Execution error: {e}"
+
+        steps_log.append(log_entry)
+        time.sleep(0.3)   # brief pause between iterations
+
+    return {
+        "success":     False,
+        "message":     f"Goal not achieved in {max_steps} steps",
+        "steps_taken": max_steps,
+        "steps":       steps_log,
+    }
+
+
+# ══════════════════════════════════════════════════════════════
 # MULTI-STEP TASK EXECUTOR (Jarvis mode)
 # ══════════════════════════════════════════════════════════════
 
@@ -1085,6 +1327,16 @@ def execute_task_route(req: TaskRequest, x_secret: str = Header(None)):
 def quick_screenshot(x_secret: str = Header(None)):
     verify_secret(x_secret)
     return laptop_action("screenshot", {})
+
+@app.post("/vision_act")
+def vision_act_endpoint(req: VisionActRequest, x_secret: str = Header(None)):
+    """
+    Perception-action loop: take screenshot → Groq vision → execute → repeat.
+    Use this for any UI task that needs to *see* the screen to act.
+    The loop runs on the laptop so coordinates are correct for the local display.
+    """
+    verify_secret(x_secret)
+    return vision_act_loop(req.goal, req.max_steps)
 
 @app.get("/status")
 def agent_status(x_secret: str = Header(None)):
