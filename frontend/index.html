@@ -1057,45 +1057,48 @@ function _wikiCandidates(subject) {
 }
 
 async function _fetchSubjectImage(subject) {
-  // 1. Try Wikimedia — best for real people, places, historical figures
-  // Try multiple name candidates to handle "dj alok" → "Alok (DJ)" etc.
-  const wikiCandidates = _wikiCandidates(subject);
-  for (const candidate of wikiCandidates) {
+  // Helper: fetch a Wikipedia page summary and return image data if found
+  async function _wikiPageImage(title) {
     try {
-      const wikiUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(candidate)}`;
-      const r = await fetch(wikiUrl, { signal: AbortSignal.timeout(4000) });
-      if (r.ok) {
-        const d = await r.json();
-        // Skip disambiguation pages
-        if (d.type === "disambiguation") continue;
-        const img = d.thumbnail?.source || d.originalimage?.source;
-        if (img) return {
-          url: img,
-          title: d.title || subject,
-          desc: (d.extract || "").slice(0, 120),
-          source: "Wikipedia",
-          wiki_url: d.content_urls?.desktop?.page || "",
-        };
-      }
-    } catch(_) {}
+      const url = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`;
+      const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (!r.ok) return null;
+      const d = await r.json();
+      if (d.type === "disambiguation") return null;
+      const img = d.thumbnail?.source || d.originalimage?.source;
+      if (!img) return null;
+      return {
+        url: img,
+        title: d.title || title,
+        desc: (d.extract || "").slice(0, 140),
+        source: "Wikipedia",
+        wiki_url: d.content_urls?.desktop?.page || "",
+      };
+    } catch(_) { return null; }
   }
 
-  // 2. Try DuckDuckGo instant answer — good for anime, fictional, pop culture
+  // 1. Wikipedia full-text search — handles typos like "tony satark" → "Tony Stark"
+  //    Uses the opensearch API which supports CORS and fuzzy matching
   try {
-    const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(subject)}&format=json&no_redirect=1&no_html=1&skip_disambig=1`;
-    const r = await fetch(ddgUrl, { signal: AbortSignal.timeout(4000) });
+    const searchUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(subject)}&limit=3&format=json&origin=*`;
+    const r = await fetch(searchUrl, { signal: AbortSignal.timeout(5000) });
     if (r.ok) {
       const d = await r.json();
-      const img = d.Image || d.RelatedTopics?.[0]?.Icon?.URL;
-      if (img && img.length > 5) return {
-        url: img.startsWith("http") ? img : "https://duckduckgo.com" + img,
-        title: d.Heading || subject,
-        desc: (d.AbstractText || d.RelatedTopics?.[0]?.Text || "").slice(0, 120),
-        source: "DuckDuckGo",
-        wiki_url: d.AbstractURL || "",
-      };
+      // d[1] is array of titles, d[3] is array of page URLs
+      const titles = d[1] || [];
+      for (const title of titles) {
+        const result = await _wikiPageImage(title);
+        if (result) return result;
+      }
     }
   } catch(_) {}
+
+  // 2. Direct lookup with name candidates (dj alok → Alok (DJ), etc.)
+  const candidates = _wikiCandidates(subject);
+  for (const candidate of candidates) {
+    const result = await _wikiPageImage(candidate);
+    if (result) return result;
+  }
 
   return null;
 }
