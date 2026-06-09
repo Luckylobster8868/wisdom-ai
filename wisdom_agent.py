@@ -34,7 +34,7 @@ def _load_env_file():
     env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
     if not os.path.exists(env_path):
         return
-    with open(env_path) as f:
+    with open(env_path, encoding="utf-8", errors="ignore") as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
