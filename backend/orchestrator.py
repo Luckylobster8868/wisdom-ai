@@ -350,7 +350,50 @@ def _review_code_file_bugs(groq_key: str, file_info: dict) -> dict:
 # PARALLEL API RUNNER
 # ══════════════════════════════════════════════════════════════════════════════
 
-class ParallelAPIRunner:
+class RefinementPipeline:
+    """
+    Two-stage pipeline:
+
+    Stage 1 — Your model (HF Inference API) generates a raw response.
+    Stage 2 — API model (Groq/Gemini) refines it: improves quality,
+              humanises tone, adapts to user emotion/context, then returns
+              both the final response AND structured feedback.
+    Stage 3 — Feedback is saved as training data so your model learns
+              to produce Stage-2 quality responses on its own over time.
+
+    Goal: ~1-1.5 years → your model no longer needs the API refinement step.
+    """
+
+    # Refinement instruction sent to the API model
+    _REFINE_SYSTEM = """You are a world-class response editor. You receive a raw AI response and a user message.
+Your job: rewrite the raw response to be PERFECT. Not just better — perfect.
+
+WHAT PERFECT MEANS:
+- Sounds like a brilliant human expert wrote it, not an AI or bot
+- Tone exactly matches the user's emotional state and expertise level
+- For casual messages: warm, conversational, zero structure
+- For explanations: clear story arc, concrete analogies, real examples
+- For code: production-quality, minimum complexity, every line justified, comments explain WHY not what
+- For frustrated users: solution first, zero preamble, empathetic but not patronising
+- No hollow openers like "Great question!", "Certainly!", "Of course!"
+- Never starts a sentence with "I"
+- Never ends with "Let me know if you need anything else"
+- No AI-isms: "delve", "leverage", "utilize", "it's worth noting", "in conclusion"
+- Feels like it was written specifically for THIS person in THIS moment
+
+WHAT TO RETURN — a JSON object with exactly these fields:
+{
+  "refined": "<the fully rewritten response>",
+  "feedback": {
+    "what_was_wrong": "<1-2 sentences: main issues in the raw response>",
+    "tone_adjustment": "<what tone change was made and why>",
+    "quality_delta": <integer 1-10, how much better is refined vs raw>,
+    "key_improvements": ["improvement 1", "improvement 2", "improvement 3"]
+  }
+}
+
+Return ONLY the JSON. No explanation before or after."""
+
     def __init__(self, router) -> None:
         self.router = router
 
@@ -363,58 +406,140 @@ class ParallelAPIRunner:
         domain:      str   = "general",
         timeout:     float = 25.0,
     ) -> str:
-        import concurrent.futures
-        provider_map = {
-            "groq":       "GROQ_API_KEY",
-            "gemini":     "GEMINI_API_KEY",
-            "openrouter": "OPENROUTER_API_KEY",
-            "together":   "TOGETHER_API_KEY",
-        }
-        available = [p for p, k in provider_map.items() if os.getenv(k, "")]
+        """
+        Entry point — called by orchestrator.
+        Runs the two-stage refinement pipeline.
+        Falls back to direct API generation if own model is unavailable.
+        """
+        import json as _json
 
-        if len(available) <= 1:
+        max_tok     = max_tokens or cfg.providers.max_tokens
+        own_repo    = cfg.providers.own_model_repo
+        own_token   = cfg.providers.own_model_token
+
+        # ── Stage 1: Get raw response from your own model ──────────────────
+        raw_response = None
+        if own_repo and own_token:
+            try:
+                raw_response = self.router._own_provider.generate(
+                    prompt      = prompt,
+                    temperature = temperature,
+                    max_tokens  = min(max_tok, 1024),
+                )
+            except Exception as e:
+                logger.warning(f"Own model stage 1 failed: {e}")
+
+        # If own model unavailable, skip to direct API generation
+        if not raw_response or len(raw_response.split()) < 5:
+            logger.info("Own model unavailable — direct API generation")
             return self.router.generate(
-                prompt, task_type=task_type,
-                temperature=temperature,
-                max_tokens=max_tokens or cfg.providers.max_tokens,
-                domain=domain,
+                prompt,
+                task_type   = task_type,
+                temperature = temperature,
+                max_tokens  = max_tok,
+                domain      = domain,
             )
 
-        results: dict[str, str] = {}
+        logger.info("Own model stage 1 complete", extra={"words": len(raw_response.split())})
 
-        def call_provider(provider_name: str) -> tuple[str, str]:
-            try:
-                text = self.router.generate(
-                    prompt, task_type=task_type,
-                    temperature=temperature,
-                    max_tokens=max_tokens or cfg.providers.max_tokens,
-                    domain=domain,
+        # ── Stage 2: API refines the raw response ──────────────────────────
+        refine_prompt = (
+            f"USER MESSAGE:\n{prompt}\n\n"
+            f"RAW RESPONSE FROM YOUR MODEL:\n{raw_response}\n\n"
+            "Rewrite this to be perfect. Return the JSON as instructed."
+        )
+
+        try:
+            refined_raw = self.router.generate(
+                refine_prompt,
+                task_type   = "reasoning",
+                temperature = 0.4,   # Low temp for consistent quality
+                max_tokens  = max_tok,
+                domain      = domain,
+                system      = self._REFINE_SYSTEM,
+            )
+
+            # Parse JSON response
+            clean = refined_raw.strip()
+            # Strip markdown fences if present
+            if clean.startswith("```"):
+                clean = clean.split("```")[1]
+                if clean.startswith("json"):
+                    clean = clean[4:]
+            clean = clean.strip()
+
+            data = _json.loads(clean)
+            refined   = data.get("refined", "").strip()
+            feedback  = data.get("feedback", {})
+
+            if refined and len(refined.split()) >= 10:
+                # ── Stage 3: Save feedback as training data ────────────────
+                self._save_training_pair(
+                    user_message  = prompt,
+                    raw_response  = raw_response,
+                    refined       = refined,
+                    feedback      = feedback,
+                    domain        = domain,
                 )
-                return provider_name, text
-            except Exception:
-                return provider_name, ""
+                logger.info(
+                    "Refinement complete",
+                    extra={
+                        "quality_delta": feedback.get("quality_delta", "?"),
+                        "domain": domain,
+                    }
+                )
+                return refined
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(available)) as pool:
-            futures = {pool.submit(call_provider, p): p for p in available[:3]}
-            done, _ = concurrent.futures.wait(futures, timeout=timeout)
-            for fut in done:
-                name, text = fut.result()
-                if text:
-                    results[name] = text
+        except (_json.JSONDecodeError, KeyError, Exception) as e:
+            logger.warning(f"Refinement parse failed: {e} — using raw API response")
 
-        if not results:
-            return "I was unable to generate a response. Please try again."
+        # If refinement JSON parsing failed, fall back to direct API
+        return self.router.generate(
+            prompt,
+            task_type   = task_type,
+            temperature = temperature,
+            max_tokens  = max_tok,
+            domain      = domain,
+        )
 
-        from backend.providers.router import ResponseQualityScorer
-        scorer     = ResponseQualityScorer()
-        best_text  = ""
-        best_score = -1.0
-        for provider_name, text in results.items():
-            score = scorer.score(prompt, text)
-            if score > best_score:
-                best_score = score
-                best_text  = text
-        return best_text
+    def _save_training_pair(
+        self,
+        user_message: str,
+        raw_response: str,
+        refined:      str,
+        feedback:     dict,
+        domain:       str,
+    ) -> None:
+        """
+        Save (raw → refined + feedback) as training data.
+        Your model learns: "given this input, here is what good looks like
+        and here is specifically what was wrong with your first attempt."
+        This is how it improves over time toward matching API quality.
+        """
+        import json as _json, hashlib, time as _time
+        from pathlib import Path
+
+        train_dir = Path("./data/refinement_training")
+        train_dir.mkdir(parents=True, exist_ok=True)
+        train_file = train_dir / "refinement_pairs.jsonl"
+
+        entry = {
+            "timestamp":    _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime()),
+            "domain":       domain,
+            "instruction":  user_message[:2000],
+            "raw_output":   raw_response[:2000],
+            "refined_output": refined[:3000],
+            "feedback":     feedback,
+            "id": hashlib.md5(
+                f"{user_message[:80]}{refined[:80]}".encode()
+            ).hexdigest()[:12],
+        }
+
+        try:
+            with open(train_file, "a", encoding="utf-8") as f:
+                f.write(_json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError as e:
+            logger.warning(f"Training pair save failed: {e}")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -448,7 +573,7 @@ class SentientPipelineV2:
         self.tone_adapter    = ToneAdapter(self.kb)
         self.conv_tracker    = ConversationTracker()
         self.router          = get_router()
-        self.parallel        = ParallelAPIRunner(self.router)
+        self.parallel        = RefinementPipeline(self.router)
         self.groq            = GroqClient()
         self.planner         = WorldModelPlanner(self.groq)
         self.verifier        = SymbolicVerifier()
