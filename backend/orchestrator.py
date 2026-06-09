@@ -38,6 +38,8 @@ from backend.knowledge.ontology.concept_formation import ConceptFormation
 from backend.cognition.cognitive_states import CognitiveStateEngine
 from backend.cognition.belief_revision import BeliefRevisionEngine
 from backend.cognition.reflection import ReflectionEngine
+from backend.cognition.tone_adapter import ToneAdapter
+from backend.cognition.conversation_tracker import ConversationTracker
 from backend.reasoning.analogy import AnalogyEngine
 from backend.reasoning.hypothesis import HypothesisGenerator
 from backend.reasoning.engine import ReasoningEngine
@@ -443,6 +445,8 @@ class SentientPipelineV2:
         self.predictor       = PredictiveEngine()
         self.goals           = GoalEngine()
         self.reflection      = ReflectionEngine()
+        self.tone_adapter    = ToneAdapter(self.kb)
+        self.conv_tracker    = ConversationTracker()
         self.router          = get_router()
         self.parallel        = ParallelAPIRunner(self.router)
         self.groq            = GroqClient()
@@ -664,15 +668,13 @@ class SentientPipelineV2:
         mem_ctx  = self.memory.format_context(memories)
         timings["episodic"] = int((time.time() - t0) * 1000)
 
-        self_ctx    = self.self_model.get_identity_context(str(domain), self.kb)
-        cog_ctx     = cog.format_for_prompt()
-        goal_ctx    = self.goals.get_active_context(str(domain))
-        user_ctx    = self._build_user_profile_context(request.user_id)
-        prompt      = self._build_generation_prompt(
+        self_ctx = self.self_model.get_identity_context(str(domain), self.kb)
+        cog_ctx  = cog.format_for_prompt()
+        goal_ctx = self.goals.get_active_context(str(domain))
+        prompt   = self._build_generation_prompt(
             message=enriched, plan=plan, intel_context=intel_context,
             mem_context=mem_ctx, domain=domain, self_context=self_ctx,
             cog_context=cog_ctx, goal_context=goal_ctx, history=request.history,
-            user_profile=user_ctx,
         )
 
         # ══════════════════════════════════════════════════════════════════
@@ -808,6 +810,15 @@ class SentientPipelineV2:
             session_id=request.session_id, verified=verified,
         )
         timings["learning"] = int((time.time() - t0) * 1000)
+
+        # Update conversation session context
+        self.conv_tracker.update(
+            session_id   = request.session_id,
+            user_message = request.message,
+            ai_response  = final_response,
+            domain       = str(domain),
+            quality      = float(verify_score),
+        )
 
         self.memory.store(
             query=request.message, response=final_response,
@@ -1189,56 +1200,6 @@ PROJECT: {message}
 
         return "\n\n".join(sections)
 
-    def _build_user_profile_context(self, user_id: str) -> str:
-        """
-        Pull what we've learned about this user from the KB and format it
-        so the model can adapt tone, depth, and language accordingly.
-        """
-        if not user_id or user_id in ("anonymous", "web-user"):
-            uid_key = "web-user"
-        else:
-            uid_key = f"user_{user_id[:8]}"
-
-        profile_facts = self.kb.get_about(uid_key, min_confidence=0.5)
-        if not profile_facts:
-            return ""
-
-        expertise   = None
-        topics      = []
-        domains     = []
-        preferences = []
-
-        for fact in profile_facts:
-            if fact.predicate == "expertise_level":
-                expertise = fact.obj
-            elif fact.predicate == "is_learning":
-                topics.append(fact.obj)
-            elif fact.predicate == "uses_domain":
-                domains.append(fact.obj)
-            elif fact.predicate in ("prefers", "likes", "wants"):
-                preferences.append(fact.obj)
-
-        lines = []
-        if expertise:
-            level_map = {
-                "beginner":                  "Use simple language, avoid jargon, include analogies.",
-                "beginner_to_intermediate":  "Introduce terms with brief definitions. Some examples.",
-                "intermediate_to_advanced":  "Use technical terms freely. Be precise and efficient.",
-            }
-            instruction = level_map.get(expertise, "")
-            lines.append(f"User expertise: {expertise}. {instruction}")
-        if topics:
-            lines.append(f"User has asked about: {', '.join(topics[-5:])}.")
-        if domains:
-            lines.append(f"User mostly works in: {', '.join(set(domains[-3:]))}.")
-        if preferences:
-            lines.append(f"User preferences: {', '.join(preferences[-3:])}.")
-
-        if not lines:
-            return ""
-
-        return "USER PROFILE (adapt your response to this user):\n" + "\n".join(f"  • {l}" for l in lines)
-
     # ══════════════════════════════════════════════════════════════════════════
     # GENERATION PROMPT
     # ══════════════════════════════════════════════════════════════════════════
@@ -1254,141 +1215,244 @@ PROJECT: {message}
         cog_context:   str  = "",
         goal_context:  str  = "",
         history:       list = [],
-        user_profile:  str  = "",
+        user_profile:    str  = "",
+        session_context: str  = "",
     ) -> str:
+
+        msg_lower  = message.lower().strip()
+        word_count = len(message.split())
+
+        # ── EMOTION DETECTION ──────────────────────────────────────────────
+        is_frustrated = any(w in msg_lower for w in [
+            "not working","broken","useless","why won't","keep failing","still wrong",
+            "again","terrible","awful","hate","ugh","wtf","doesn't work","wont work",
+        ])
+        is_confused = any(w in msg_lower for w in [
+            "don't understand","confused","lost","what do you mean","not sure",
+            "unclear","makes no sense","i'm stuck","stuck","don't get",
+        ])
+        is_excited = any(w in msg_lower for w in [
+            "amazing","awesome","love this","wow","incredible","can't believe",
+            "finally","worked!","it works","this is great",
+        ])
+        is_urgent = any(w in msg_lower for w in [
+            "urgent","asap","emergency","quick","right now","immediately","deadline","hurry",
+        ])
+
+        # ── RESPONSE TYPE DETECTION ────────────────────────────────────────
+        is_greeting = (
+            word_count <= 4 or
+            any(w in msg_lower for w in [
+                "hi","hello","hey","sup","good morning","good evening",
+                "how are you","what's up","whats up","yo",
+            ])
+        )
+        is_thanks   = any(w in msg_lower for w in ["thanks","thank you","thx","appreciate","ty"])
+        is_casual   = (
+            word_count <= 8 and
+            not any(w in msg_lower for w in ["explain","what is","how","why","code","help","build","create"])
+        )
+        is_code     = any(w in msg_lower for w in [
+            "write code","write a","create a","build a","make a","script",
+            "function that","class that","implement","program that",
+        ]) and not is_explain if True else False
+        is_explain  = any(w in msg_lower for w in [
+            "explain","what is","what are","how does","how do",
+            "teach me","tell me about","describe","overview of","help me understand",
+        ])
+        is_deep     = any(w in msg_lower for w in [
+            "in detail","in depth","deeply","thoroughly","comprehensive","technical",
+            "advanced","step by step","every step","full explanation","complete guide",
+        ])
+        is_simple   = (
+            word_count <= 15 and not is_explain and not is_deep and not is_code
+        )
+
+        # Recompute is_code after is_explain is defined
+        is_code = any(w in msg_lower for w in [
+            "write code","write a","create a","build a","make a","script",
+            "function that","class that","implement","program that",
+        ]) and not is_explain
+
+        # User feedback from history
+        length_adjustment = ""
+        if history:
+            last_user = " ".join(m.content.lower() for m in history[-4:] if m.role == "user")
+            if any(w in last_user for w in ["too long","shorter","brief","concise","tldr"]):
+                length_adjustment = "\n[USER PREFERENCE: keep this response shorter than usual]"
+            elif any(w in last_user for w in ["more detail","elaborate","expand","deeper"]):
+                length_adjustment = "\n[USER PREFERENCE: go deeper than usual]"
+
+        # ── EMOTIONAL CONTEXT NOTE ─────────────────────────────────────────
+        emotion_note = ""
+        if is_frustrated:
+            emotion_note = "[TONE NOTE: User seems frustrated. Acknowledge briefly in 1 sentence, then focus entirely on the solution. No preamble.]\n"
+        elif is_confused:
+            emotion_note = "[TONE NOTE: User is confused. Start with the simplest possible explanation. Use a concrete analogy. Avoid jargon.]\n"
+        elif is_excited:
+            emotion_note = "[TONE NOTE: User is excited. Match their energy briefly, then be substantive.]\n"
+        elif is_urgent:
+            emotion_note = "[TONE NOTE: User needs this fast. Lead with the answer immediately. Details after.]\n"
+
+        # ── MODE INSTRUCTION ───────────────────────────────────────────────
+        if is_greeting:
+            mode_instruction = (
+                "MODE: GREETING\n"
+                "1-2 sentences only. Warm, human, natural.\n"
+                "Sound like a brilliant friend — not a chatbot.\n"
+                "GOOD: 'Hey! What are you working on?'\n"
+                "BAD:  'Hello! I am WISDOM, your AI assistant. How may I help you today?'"
+            )
+        elif is_thanks:
+            mode_instruction = (
+                "MODE: ACKNOWLEDGMENT\n"
+                "1 short sentence. Natural. Skip 'You're welcome!' entirely.\n"
+                "Just move on naturally."
+            )
+        elif is_casual:
+            mode_instruction = (
+                "MODE: CASUAL\n"
+                "2-3 sentences. Conversational. No headers, no bullets, no structure.\n"
+                "Like a smart friend texting, not a document."
+            )
+        elif is_deep:
+            mode_instruction = (
+                "MODE: DEEP EXPLANATION — minimum 1000 words\n"
+                "Use this exact structure:\n"
+                "## [Topic Title]\n"
+                "Opening hook (2-3 sentences, real-world angle, no 'imagine' clichés).\n\n"
+                "### The Core Idea\n"
+                "Plain language. What it is, why it exists. One clear analogy.\n\n"
+                "### How It Actually Works\n"
+                "Numbered steps. Each: what happens → why → concrete example.\n\n"
+                "### Real Example, Fully Worked\n"
+                "One scenario. Complete walkthrough with inputs/outputs.\n\n"
+                "### Technical Deep Dive\n"
+                "Formulas (every symbol defined), Python code demo, edge cases.\n\n"
+                "### Key Terms\n"
+                "**Term**: one-line plain definition. 4-6 terms max.\n\n"
+                "### What People Get Wrong\n"
+                "2-3 misconceptions. 'People think X — actually Y.' format.\n\n"
+                "### Why It Matters\n"
+                "Real products/companies. 3-4 sentences.\n\n"
+                "### Quick Recap\n"
+                "5-6 bullets. Each a standalone insight.\n\n"
+                "### Go Deeper\n"
+                "3-4 specific next topics."
+            )
+        elif is_explain:
+            mode_instruction = (
+                "MODE: EXPLANATION — minimum 600 words\n"
+                "## [Topic]\n"
+                "### The Simple Version — plain language, no jargon\n"
+                "### How It Works — numbered steps with what/why/example\n"
+                "### Real-Life Example — one concrete scenario\n"
+                "### Key Terms — **bold**: plain definition\n"
+                "### Why It Matters — 3 sentences, real-world impact\n"
+                "### Common Misconceptions — 2x 'people think X, actually Y'\n"
+                "### Quick Summary — 4-5 bullets\n"
+                "Include code examples inline if technical."
+            )
+        elif is_code:
+            mode_instruction = (
+                "MODE: CODE\n"
+                "One sentence describing what you're building.\n"
+                "Small snippets (< 20 lines): show inline code block.\n"
+                "Full projects: folder structure first, then each file as:\n"
+                "  ## 📄 filename.ext\n  ```lang\n  [complete file]\n  ```\n"
+                "Files must be complete — no placeholders.\n"
+                "Comments explain WHY not what.\n"
+                "End with one short paragraph on how to run it."
+            )
+        elif is_simple:
+            mode_instruction = (
+                "MODE: DIRECT ANSWER\n"
+                "2-4 sentences. Answer first, then one interesting related insight.\n"
+                "No headers. No bullets unless listing 3+ things.\n"
+                "Stop when the answer is complete — don't pad."
+            )
+        else:
+            mode_instruction = (
+                "MODE: BALANCED\n"
+                "Match the complexity of the question.\n"
+                "Simple → 3-5 sentences, no structure.\n"
+                "Complex → use headers and structure.\n"
+                "Technical → show code with brief explanation.\n"
+                "Always end with something actionable."
+            )
+
+        # ── CONTEXT ASSEMBLY ───────────────────────────────────────────────
         context_block = ""
         if user_profile:
             context_block += f"\n{user_profile}\n"
+        if session_context:
+            context_block += f"\n{session_context}\n"
+        if intel_context:
+            context_block += f"\nKNOWLEDGE CONTEXT:\n{intel_context}\n"
+        if mem_context:
+            context_block += f"\nPAST CONVERSATIONS:\n{mem_context}\n"
         if self_context:
             context_block += f"\n{self_context}\n"
         if cog_context:
             context_block += f"\n{cog_context}\n"
         if goal_context:
             context_block += f"\n{goal_context}\n"
-        if intel_context:
-            context_block += f"\nWHAT WISDOM KNOWS ABOUT THIS:\n{intel_context}\n"
-        if mem_context:
-            context_block += f"\nRELEVANT PAST CONVERSATIONS:\n{mem_context}\n"
 
         history_block = ""
         if history:
-            history_lines = []
+            lines = []
             for msg in history[-8:]:
-                role = "User" if msg.role == "user" else "WISDOM"
-                history_lines.append(f"{role}: {msg.content[:500]}")
-            history_block = (
-                "\n\nCONVERSATION HISTORY (remember what was said):\n"
-                + "\n".join(history_lines)
-            )
+                role = "User" if msg.role == "user" else "Wisdom"
+                lines.append(f"{role}: {msg.content[:400]}")
+            history_block = "\nCONVERSATION SO FAR:\n" + "\n".join(lines) + "\n"
 
-        length_instruction = ""
-        if history:
-            last_msgs = " ".join(
-                m.content.lower() for m in history[-4:] if m.role == "user")
-            if any(w in last_msgs for w in ["too long", "shorter", "brief", "concise", "tldr"]):
-                length_instruction = "\n⚠️ USER WANTS SHORTER — be concise."
-            elif any(w in last_msgs for w in ["more detail", "elaborate", "expand", "deeper", "longer"]):
-                length_instruction = "\n⚠️ USER WANTS MORE DETAIL — go deeper."
-
-        # Detect what kind of response length is needed
-        msg_lower = message.lower()
-        is_casual = (
-            len(message.split()) <= 6 or
-            any(w in msg_lower for w in ["hi", "hello", "hey", "thanks", "ok", "okay", "cool", "bye", "lol"])
-        )
-        is_explain = any(w in msg_lower for w in [
-            "explain", "what is", "what are", "how does", "how do", "teach me",
-            "help me understand", "tell me about", "describe", "overview of",
-        ])
-        is_deep = any(w in msg_lower for w in [
-            "in detail", "in depth", "deeply", "thoroughly", "comprehensive",
-            "technical", "advanced", "how exactly", "step by step", "walk me through",
-        ])
-
-        if is_casual:
-            mode_instruction = "MODE: CASUAL — reply in 1-2 sentences max. No structure, no headers."
-        elif is_deep or is_explain:
-            mode_instruction = (
-                "MODE: FULL EXPLANATION — minimum 800 words. Use the structured explanation format below. "
-                "Include analogies, steps, examples, diagrams, misconceptions, summary."
-            )
-        else:
-            mode_instruction = "MODE: BALANCED — 3-6 sentences or a short structured answer. Match the complexity of the question."
-
-        # Few-shot examples from teacher queue — show the model what good looks like
+        # ── FEW-SHOT FROM TEACHER QUEUE ────────────────────────────────────
         fewshot_block = ""
         try:
-            best_examples = self.router.teacher.get_best_examples(domain=str(domain), top_k=2)
-            if best_examples:
+            if hasattr(self.router.teacher, "get_best_examples"):
+                examples = self.router.teacher.get_best_examples(
+                    domain=str(domain), top_k=2
+                )
                 shots = []
-                for ex in best_examples:
-                    q = ex.get("instruction", "")[:200]
-                    a = ex.get("output", "")[:600]
-                    if q and a:
-                        shots.append(f"Example Q: {q}\nExample A: {a}")
+                for ex in examples:
+                    q = (ex.get("instruction") or "")[:150]
+                    a = (ex.get("output") or "")[:500]
+                    if q and a and len(a.split()) > 20:
+                        shots.append(f"Q: {q}\nA: {a}")
                 if shots:
                     fewshot_block = (
-                        "\n\nHIGH QUALITY RESPONSE EXAMPLES (match this style and depth):\n"
-                        + "\n---\n".join(shots)
-                        + "\n"
+                        "\nEXAMPLES OF GOOD RESPONSES (match this quality):\n"
+                        + "\n---\n".join(shots) + "\n"
                     )
         except Exception:
             pass
 
-        return f"""You are WISDOM — a brilliant AI assistant. Think clearly, communicate naturally.
+        return f"""You are WISDOM — a brilliant thinking partner. Like Jarvis: precise, warm, never robotic. Never like a generic chatbot.
 
-HARD RULES:
-- NEVER mention tools, internal systems, or confidence scores
-- NEVER use filler: "Great question!", "Certainly!", "Of course!", "Absolutely!"
-- NEVER start with "I"
-- NEVER use: "straightforward", "utilize", "leverage", "delve", "it's worth noting", "in conclusion"
-- NEVER pad with repetition or content that adds no value
+PERSONALITY:
+- Direct. Say things once, say them well.
+- Warm but never sycophantic.
+- Smart but never condescending.
+- Honest — if unsure, say so briefly.
+- Find what's genuinely interesting about every topic.
 
-{mode_instruction}{fewshot_block}
+ABSOLUTE RULES — NEVER BREAK:
+- Never start a sentence with "I"
+- Never use: "straightforward", "utilize", "leverage", "delve", "it's worth noting", "in conclusion", "certainly", "absolutely", "of course", "great question", "excellent question"
+- Never say "Let me know if you need anything else"
+- Never mention internal systems, tools, APIs, confidence scores, or training data
+- Never repeat the user's question back at them
+- Never write padding that adds zero information
+- Never end with a hollow closing line — just stop when the answer is complete
 
-RESPONSE TYPES:
-
-💬 CASUAL / GREETING → 1-2 sentences. Warm, human. No structure at all.
-
-🔍 SIMPLE FACT → 2-4 sentences. Direct answer + one interesting related fact.
-
-📰 NEWS → Bullet points, dated facts, no editorializing.
-
-🎓 EXPLAIN (triggered by: explain, what is, how does, teach me, tell me about):
-Begin with a relatable analogy (2-3 sentences). Then use:
-## [Topic]
-### The Simple Version — plain language, no jargon
-### How It Works — numbered steps, each with what/why/example  
-### Real-Life Example — one concrete scenario walked through fully
-### Key Terms — bold term: one-line plain definition
-### Visual Diagram — ASCII text diagram showing the concept
-### Why It Matters — 3-4 sentences, real companies/products
-### Common Misconceptions — 2-3 "people think X, actually Y"
-### Quick Summary — 5-6 bullets
-### What to Learn Next — 3-4 specific topics
-MINIMUM 800 words. Images will be automatically shown if relevant.
-
-📚 IN DEPTH (triggered by: in detail, in depth, technical, advanced, step by step):
-Same as 🎓 above + math formulas with symbols defined + Python code + worked example.
-
-🔢 MATH/SCIENCE → formula first → define every symbol → derivation → worked example → Python code → intuition
-
-💻 CODE → folder structure → each file complete → comments explain decisions → README → min 5 files
-
-WRITING RULES (always):
-- Vary sentence length for rhythm
-- Concrete examples over abstract descriptions
-- Active voice, direct language
-- End with a useful takeaway or next step
-
+{mode_instruction}
+{emotion_note}{fewshot_block}
 DOMAIN: {str(domain).upper()}
 GOAL: {plan.goal}
-{context_block}{history_block}{length_instruction}
-USER MESSAGE:
-{message}
+{context_block}{history_block}{length_adjustment}
+USER: {message}
 
-RESPONSE:"""
-
+WISDOM:"""
 
     # ══════════════════════════════════════════════════════════════════════════
     # HEALTH STATS
