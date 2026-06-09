@@ -8,19 +8,22 @@ from monitoring.logger import metrics
 router     = APIRouter()
 _start     = time.time()
 
-@router.api_route("/health", methods=["GET","HEAD"], response_model=HealthResponse)
-async def health(request: Request) -> HealthResponse:
+@router.api_route("/health", methods=["GET","HEAD"])
+async def health(request: Request) -> dict:
+    import os as _os
     p = request.app.state.pipeline
     ai_stats = p.get_ai_stats()
-    return HealthResponse(
-        status         = "online" if cfg.app.active else "maintenance",
-        version        = cfg.app.version,
-        environment    = cfg.app.environment,
-        active         = cfg.app.active,
-        memory_docs    = ai_stats["episodic_memory"],
-        kb_facts       = ai_stats["knowledge_base"]["total_facts"],
-        uptime_seconds = int(time.time() - _start),
-    )
+    agent_connected = bool(_os.getenv("DEVICE_AGENT_URL", ""))
+    return {
+        "status":          "online" if cfg.app.active else "maintenance",
+        "version":         cfg.app.version,
+        "environment":     cfg.app.environment,
+        "active":          cfg.app.active,
+        "memory_docs":     ai_stats["episodic_memory"],
+        "kb_facts":        ai_stats["knowledge_base"]["total_facts"],
+        "uptime_seconds":  int(time.time() - _start),
+        "agent_connected": agent_connected,
+    }
 
 @router.get("/providers")
 async def provider_status(request: Request) -> dict:
