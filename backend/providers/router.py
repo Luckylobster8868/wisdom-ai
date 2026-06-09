@@ -590,14 +590,14 @@ class TeacherStudentPipeline:
 
     def get_best_examples(self, domain: str = "general", top_k: int = 2) -> list[dict]:
         """
-        Return top-k highest quality examples from the teacher queue
-        for a given domain. Used as few-shot examples in the generation prompt
-        so the model learns what a 'good' Wisdom response looks like.
+        Return the top-k highest quality examples from teacher queue for a domain.
+        Injected as few-shot examples into the generation prompt so the model
+        keeps improving its own responses over time — self-reinforcing loop.
         """
         if not _TEACHER_QUEUE.exists():
             return []
         try:
-            examples = []
+            candidates = []
             with open(_TEACHER_QUEUE) as f:
                 for line in f:
                     line = line.strip()
@@ -605,13 +605,15 @@ class TeacherStudentPipeline:
                         continue
                     try:
                         ex = json.loads(line)
-                        if ex.get("domain", "general") == domain and ex.get("quality", 0) >= 7.0:
-                            examples.append(ex)
+                        ex_domain = ex.get("domain", "general")
+                        quality   = ex.get("quality", 0)
+                        # Include examples from same domain OR general
+                        if quality >= 7.0 and (ex_domain == domain or ex_domain == "general"):
+                            candidates.append(ex)
                     except json.JSONDecodeError:
                         continue
-            # Sort by quality descending, return top_k
-            examples.sort(key=lambda x: x.get("quality", 0), reverse=True)
-            return examples[:top_k]
+            candidates.sort(key=lambda x: x.get("quality", 0), reverse=True)
+            return candidates[:top_k]
         except OSError:
             return []
 
@@ -630,8 +632,8 @@ class TeacherStudentPipeline:
 # Provider and model registry
 _PROVIDER_MODELS: list[ModelCandidate] = [
     # Groq providers
-    ModelCandidate("groq", "llama-3.3-70b-versatile",        ["default","general","reasoning","agent","coding"],  False, 32_768),
-    ModelCandidate("groq", "llama-3.1-8b-instant",           ["fast","planning"],                                 False, 8_192),
+    ModelCandidate("groq", "llama-3.3-70b-versatile",        ["default","reasoning","agent","coding"],           False, 32_768),
+    ModelCandidate("groq", "llama-3.1-8b-instant",           ["fast","planning"],                                False, 8_192),
     # Gemini providers (ONLY free multimodal)
     ModelCandidate("gemini", "gemini-1.5-flash",             ["vision","multimodal","fast","default"],           True,  1_000_000),
     ModelCandidate("gemini", "gemini-1.5-pro",               ["reasoning","long_context"],                      True,  1_000_000),
@@ -739,41 +741,28 @@ class AIRouter:
         t_start = time.time()
 
         # ── Priority 0: WISDOM's own trained model ─────────────────────────────
-        # Try own model first — it knows WISDOM's personality and reasoning style.
-        # Falls back to API providers automatically if it returns None.
-        if cfg.providers.own_model_repo:
+        # Try own model first only if its quality has crossed the threshold.
+        # If APIs are all exhausted later, we try it again as last-resort regardless.
+        own_response_cache: str | None = None
+
+        if cfg.providers.own_model_repo and self.own_model.is_ready:
             try:
-                own_response = self._own_provider.generate(
+                own_response_cache = self._own_provider.generate(
                     prompt      = prompt,
                     system      = system,
                     temperature = temperature,
-                    max_tokens  = min(max_tok, 512),   # Own model token limit
+                    max_tokens  = min(max_tok, 1024),
                 )
-                if own_response and len(own_response.split()) >= 15:
+                if own_response_cache and len(own_response_cache.split()) >= 15:
                     elapsed = int((time.time() - t_start) * 1000)
-                    # Score own model response and track quality
-                    quality = self._scorer.score(prompt, own_response)
+                    quality = self._scorer.score(prompt, own_response_cache)
                     self.own_model.record_own_response(quality)
-
-                    logger.info(
-                        "Own model responded",
-                        extra={
-                            "quality":    quality,
-                            "latency_ms": elapsed,
-                            "words":      len(own_response.split()),
-                            "domain":     domain,
-                        }
-                    )
+                    logger.info("Own model responded", extra={
+                        "quality": quality, "latency_ms": elapsed, "domain": domain})
                     metrics.increment("own_model_responses")
-
-                    # If quality is good enough, return it
-                    # If quality is poor, fall through to API providers
                     if quality >= 5.0:
-                        return own_response
-                    else:
-                        logger.info(
-                            f"Own model quality too low ({quality:.1f}) — using API fallback"
-                        )
+                        return own_response_cache
+                    logger.info(f"Own model quality ({quality:.1f}) < 5.0 — using API fallback")
             except Exception as e:
                 logger.warning(f"Own model attempt failed: {e}")
 
@@ -797,30 +786,6 @@ class AIRouter:
                     domain   = domain,
                 )
                 metrics.increment("teacher_quality_total", quality)
-
-                # Quality gate: if 8b returns a poor response, try 70b next
-                if quality < 3.5 and candidate.model_id == "llama-3.1-8b-instant":
-                    logger.info(
-                        f"Quality too low ({quality:.1f}) on 8b — escalating to 70b",
-                        extra={"model": candidate.model_id, "quality": quality}
-                    )
-                    try:
-                        better = next(
-                            c for c in _PROVIDER_MODELS
-                            if c.provider_name == "groq"
-                            and c.model_id == "llama-3.3-70b-versatile"
-                            and os.getenv(self._PROVIDER_KEYS["groq"], "")
-                        )
-                        result70 = self._call(better, prompt, temperature, max_tok, system)
-                        if result70.success and result70.text:
-                            q70 = self.teacher.process(
-                                prompt=prompt, response=result70.text,
-                                provider="groq", model=better.model_id, domain=domain,
-                            )
-                            logger.info(f"70b quality: {q70:.1f}")
-                            return result70.text
-                    except (StopIteration, Exception) as e:
-                        logger.warning(f"70b escalation failed: {e}")
 
                 logger.info(
                     "Generation complete",
@@ -849,12 +814,35 @@ class AIRouter:
                 logger.warning(f"Provider {candidate.provider_name} error: {e}")
                 self._health[candidate.provider_name].record_error()
 
-        # All providers failed
-        logger.error("ALL providers exhausted", extra={"task_type": task_type})
+        # ── All API providers failed — try own model regardless of quality threshold ──
+        # Better to give an imperfect response than an error message.
+        if cfg.providers.own_model_repo:
+            logger.info("All APIs exhausted — attempting own model as fallback")
+            try:
+                fallback = own_response_cache or self._own_provider.generate(
+                    prompt      = prompt,
+                    system      = system,
+                    temperature = temperature,
+                    max_tokens  = min(max_tok, 1024),
+                )
+                if fallback and len(fallback.split()) >= 8:
+                    logger.info("Own model served as API fallback")
+                    metrics.increment("own_model_fallback_responses")
+                    return fallback
+            except Exception as e:
+                logger.warning(f"Own model fallback failed: {e}")
+
+        available_keys = [p for p, k in self._PROVIDER_KEYS.items() if os.getenv(k)]
+        logger.error("ALL providers exhausted", extra={"task_type": task_type, "configured": available_keys})
         metrics.increment("provider_exhaustion_count")
+        if not available_keys:
+            return (
+                "⚠️ No AI provider API keys are configured. "
+                "Please set `GROQ_API_KEY` in your Render environment variables and redeploy."
+            )
         return (
-            "I'm temporarily unable to generate a response. "
-            "All AI providers are unavailable right now. Please try again in a moment."
+            "All configured providers are currently rate-limited. "
+            f"(Tried: {', '.join(available_keys)}) Please wait a moment and try again."
         )
 
     def generate_json(
