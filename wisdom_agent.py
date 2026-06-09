@@ -1095,48 +1095,91 @@ def kill_process(name: str, x_secret: str = Header(None)):
 # ══════════════════════════════════════════════════════════════
 
 def auto_update_render(url: str):
-    """Automatically update DEVICE_AGENT_URL in Render environment variables."""
+    """Automatically update DEVICE_AGENT_URL in Render env vars and trigger redeploy."""
     render_api_key    = os.getenv("RENDER_API_KEY", "")
     render_service_id = os.getenv("RENDER_SERVICE_ID", "")
+
+    # Also try loading from local .env file if env vars not set
     if not render_api_key or not render_service_id:
-        print("  ⚠  Set RENDER_API_KEY and RENDER_SERVICE_ID in .env to enable auto-update")
-        print("     RENDER_API_KEY  : Render dashboard → Account → API Keys")
-        print("     RENDER_SERVICE_ID: From your service URL: srv-XXXXXXXX")
+        env_file = os.path.join(os.path.dirname(__file__), ".env")
+        if os.path.exists(env_file):
+            with open(env_file) as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("RENDER_API_KEY=") and not render_api_key:
+                        render_api_key = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if line.startswith("RENDER_SERVICE_ID=") and not render_service_id:
+                        render_service_id = line.split("=", 1)[1].strip().strip('"').strip("'")
+
+    if not render_api_key or not render_service_id:
+        print("  ⚠  Set RENDER_API_KEY and RENDER_SERVICE_ID in your .env to enable auto-update")
+        print("     RENDER_API_KEY   : Render dashboard → Account Settings → API Keys")
+        print("     RENDER_SERVICE_ID: From your service URL — looks like srv-XXXXXXXX")
         return False
+
     try:
         import urllib.request, json as _json
-        # Get current env vars
+
+        headers = {
+            "Authorization": f"Bearer {render_api_key}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+
+        # ── Step 1: GET current env vars ──────────────────────────────────────
         req = urllib.request.Request(
             f"https://api.render.com/v1/services/{render_service_id}/env-vars",
-            headers={"Authorization": f"Bearer {render_api_key}", "Accept": "application/json"},
+            headers=headers,
         )
         with urllib.request.urlopen(req, timeout=10) as r:
-            env_vars = _json.loads(r.read())
+            raw = _json.loads(r.read())
 
-        # Update or add DEVICE_AGENT_URL
-        updated = False
-        for ev in env_vars:
-            if ev.get("envVar", {}).get("key") == "DEVICE_AGENT_URL":
-                ev["envVar"]["value"] = url
-                updated = True
-                break
-        if not updated:
-            env_vars.append({"envVar": {"key": "DEVICE_AGENT_URL", "value": url}})
+        # Render returns: [{"envVar": {"key": "...", "value": "..."}}, ...]
+        # Build a flat dict for easy manipulation
+        env_dict = {}
+        for item in raw:
+            ev = item.get("envVar", item)   # handle both nested and flat
+            k = ev.get("key", "")
+            v = ev.get("value", "")
+            if k:
+                env_dict[k] = v
 
-        # Put updated vars
-        payload = _json.dumps([{"key": ev["envVar"]["key"], "value": ev["envVar"]["value"]} for ev in env_vars]).encode()
+        # ── Step 2: Inject new URL ─────────────────────────────────────────────
+        env_dict["DEVICE_AGENT_URL"] = url
+
+        # ── Step 3: PUT all env vars back (Render replaces all at once) ────────
+        payload = _json.dumps(
+            [{"key": k, "value": v} for k, v in env_dict.items()]
+        ).encode()
+
         put_req = urllib.request.Request(
             f"https://api.render.com/v1/services/{render_service_id}/env-vars",
             data=payload,
-            headers={"Authorization": f"Bearer {render_api_key}", "Content-Type": "application/json", "Accept": "application/json"},
+            headers=headers,
             method="PUT",
         )
         with urllib.request.urlopen(put_req, timeout=10) as r:
             r.read()
-        print("  ✓ Render env updated automatically — no manual step needed!")
+
+        print(f"  ✓ Render env var DEVICE_AGENT_URL updated → {url}")
+
+        # ── Step 4: Trigger a redeploy so the backend picks up the new URL ─────
+        # Without this the running service still has the old URL in memory!
+        deploy_req = urllib.request.Request(
+            f"https://api.render.com/v1/services/{render_service_id}/deploys",
+            data=_json.dumps({"clearCache": "do_not_clear"}).encode(),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(deploy_req, timeout=10) as r:
+            deploy_resp = _json.loads(r.read())
+        deploy_id = deploy_resp.get("deploy", {}).get("id", "?")
+        print(f"  ✓ Render redeploy triggered (id: {deploy_id}) — backend will pick up new URL in ~30s")
         return True
+
     except Exception as e:
         print(f"  ⚠  Render auto-update failed: {e}")
+        print(f"     You can set it manually: Render dashboard → service → Environment → DEVICE_AGENT_URL = {url}")
         return False
 
 
