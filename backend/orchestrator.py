@@ -1447,15 +1447,13 @@ PROJECT: {message}
             "in detail","in depth","deeply","thoroughly","comprehensive","technical",
             "advanced","step by step","every step","full explanation","complete guide",
         ])
-        is_simple   = (
-            word_count <= 15 and not is_explain and not is_deep and not is_code and not is_joke
-        )
-
-        # Recompute is_code after is_explain is defined
-        is_code = any(w in msg_lower for w in [
+        is_code     = any(w in msg_lower for w in [
             "write code","write a","create a","build a","make a","script",
             "function that","class that","implement","program that",
         ]) and not is_explain
+        is_simple   = (
+            word_count <= 15 and not is_explain and not is_deep and not is_code and not is_joke
+        )
 
         # User feedback from history
         length_adjustment = ""
