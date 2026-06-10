@@ -1548,8 +1548,15 @@ PROJECT: {message}
             "in detail","in depth","deeply","thoroughly","comprehensive","technical",
             "advanced","step by step","every step","full explanation","complete guide",
         ])
+        # Preliminary code detection (without is_writing, which isn't defined yet)
+        _is_code_raw = (
+            any(w in msg_lower for w in [
+                "write code","write a","create a","build a","make a","script",
+                "function that","class that","implement","program that",
+            ]) and not is_explain
+        )
         is_writing  = (
-            not is_code and not is_explain and not is_deep and
+            not _is_code_raw and not is_explain and not is_deep and
             any(w in msg_lower for w in [
                 "write a letter","write an email","write a report","write an essay",
                 "write an application","write a cover letter","write a resignation",
@@ -1569,10 +1576,8 @@ PROJECT: {message}
             "make a document","create a document","make a report file",
             "make a presentation","create a presentation","make a ppt","make slides",
         ])
-        is_code     = any(w in msg_lower for w in [
-            "write code","write a","create a","build a","make a","script",
-            "function that","class that","implement","program that",
-        ]) and not is_explain and not is_writing
+        # Finalize is_code now that is_writing is known
+        is_code     = _is_code_raw and not is_writing
         is_simple   = (
             word_count <= 15 and not is_explain and not is_deep and not is_code and not is_joke
         )
