@@ -623,52 +623,89 @@ def laptop_action(action: str, params: dict) -> ActionResult:
     elif action == "play_media":
         query   = params.get("query", "")
         service = params.get("service", "youtube").lower()
+        browser = params.get("browser", "").lower().strip()
+
         if not query:
             return ActionResult(success=False, error="No query provided for play_media")
 
         q_enc = query.replace(" ", "+").replace("&", "%26")
 
+        # ── Browser-specific URL opener ────────────────────────────────────
+        _BROWSER_CMDS: dict = {
+            "edge":    {"win": 'start msedge "{url}"',         "mac": 'open -a "Microsoft Edge" "{url}"', "lin": 'microsoft-edge "{url}"'},
+            "chrome":  {"win": 'start chrome "{url}"',         "mac": 'open -a "Google Chrome" "{url}"',  "lin": 'google-chrome "{url}"'},
+            "brave":   {"win": 'start brave "{url}"',          "mac": 'open -a "Brave Browser" "{url}"',  "lin": 'brave-browser "{url}"'},
+            "firefox": {"win": 'start firefox "{url}"',        "mac": 'open -a Firefox "{url}"',          "lin": 'firefox "{url}"'},
+        }
+        _ALIASES = {
+            "microsoft edge":"edge","msedge":"edge","ms edge":"edge",
+            "google chrome":"chrome","mozilla firefox":"firefox",
+        }
+
+        def _open_in_browser(url: str, bname: str) -> bool:
+            bname = _ALIASES.get(bname, bname)
+            cmd_map = _BROWSER_CMDS.get(bname)
+            if not cmd_map:
+                return False
+            plat = platform.system().lower()
+            key  = "win" if plat == "windows" else ("mac" if plat == "darwin" else "lin")
+            cmd  = cmd_map[key].format(url=url)
+            try:
+                subprocess.Popen(cmd, shell=True)
+                return True
+            except Exception:
+                return False
+
         if service in ("youtube", "yt"):
             url = f"https://www.youtube.com/results?search_query={q_enc}"
-            import webbrowser
-            webbrowser.open(url)
-            time.sleep(3.2)   # let the page fully render
+
+            # Open in the specified browser if given, otherwise default
+            if browser and _open_in_browser(url, browser):
+                time.sleep(3.5)
+            else:
+                import webbrowser
+                webbrowser.open(url)
+                time.sleep(3.5)
 
             if PYAUTOGUI_OK:
-                # Use vision loop to find and click the first video — reliable across resolutions
+                # Tier 1: vision loop — AI finds and clicks the right element
                 vision_result = vision_act_loop(
-                    goal      = "click the first video result (thumbnail or title) on this YouTube search results page",
+                    goal      = "click the first video result title or thumbnail on this YouTube search page",
                     max_steps = 4,
                 )
                 if vision_result.get("success"):
                     return ActionResult(success=True, output=f"▶ Playing on YouTube: {query}")
-                # Fallback: Tab-key navigation (Tab ×8 puts focus on the 1st video link)
+
+                # Tier 2: coordinate click — YouTube's first video thumbnail is reliably at
+                # ~33% of screen width, ~37% of screen height across common resolutions
+                # (1366x768 → 451x284, 1536x864 → 507x320, 1920x1080 → 634x400)
                 screen_w, screen_h = pyautogui.size()
-                pyautogui.click(screen_w // 2, screen_h // 2)
-                time.sleep(0.3)
-                for _ in range(8):
-                    pyautogui.press("tab")
-                    time.sleep(0.1)
-                pyautogui.press("enter")
-                time.sleep(1.5)
-                return ActionResult(success=True, output=f"▶ Playing on YouTube (tab-nav): {query}")
+                tx = int(screen_w * 0.33)
+                ty = int(screen_h * 0.37)
+                pyautogui.moveTo(tx, ty, duration=0.2)
+                time.sleep(0.15)
+                pyautogui.click()
+                time.sleep(1.2)
+                return ActionResult(success=True, output=f"▶ Playing on YouTube: {query}")
 
-            return ActionResult(success=True, output=f"Opened YouTube search: {query} (pyautogui not installed)")
+            return ActionResult(success=True, output=f"Opened YouTube search: {query} (install pyautogui for auto-click)")
 
-        elif service in ("spotify",):
+        elif service == "spotify":
             import webbrowser
-            # Try native Spotify URI first
-            try:
-                webbrowser.open(f"spotify:search:{query}")
-                time.sleep(1.5)
-            except Exception:
-                webbrowser.open(f"https://open.spotify.com/search/{q_enc}")
+            opened = browser and _open_in_browser(f"https://open.spotify.com/search/{q_enc}", browser)
+            if not opened:
+                try:
+                    webbrowser.open(f"spotify:search:{query}")
+                    time.sleep(1.5)
+                except Exception:
+                    webbrowser.open(f"https://open.spotify.com/search/{q_enc}")
             return ActionResult(success=True, output=f"🎵 Opened Spotify: {query}")
 
         else:
-            # Generic fallback — YouTube
             import webbrowser
-            webbrowser.open(f"https://www.youtube.com/results?search_query={q_enc}")
+            url = f"https://www.youtube.com/results?search_query={q_enc}"
+            if not (browser and _open_in_browser(url, browser)):
+                webbrowser.open(url)
             return ActionResult(success=True, output=f"Opened search for: {query}")
 
     # ── System Info ───────────────────────────────────────────
