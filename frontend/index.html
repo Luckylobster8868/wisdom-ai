@@ -2032,39 +2032,34 @@ pause
 
 function agentMakeProtocolSetup(agentPath){
   var bs='\\', dir=agentPath.lastIndexOf(bs)>=0?agentPath.substring(0,agentPath.lastIndexOf(bs)):'%~dp0';
-  var vbsPath=dir+bs+'wisdom_agent_silent.vbs';
+  var batPath=dir+bs+'wisdom_agent_launch.bat';
   var L=[];
   L.push('@echo off');
-  L.push(':: Wisdom Agent Setup - Run as Administrator ONCE');
-  L.push(':: After this, Orb + Hey Wisdom auto-start the agent silently.');
+  L.push(':: Wisdom Agent Auto-Launch Setup - Run as Administrator ONCE');
+  L.push(':: No VBScript used - plain .bat launcher, no Windows blocks.');
   L.push('');
-  L.push('echo Creating silent VBS launcher...');
-  L.push('(');
-  L.push('  echo Set WshShell = CreateObject("WScript.Shell")');
-  L.push('  echo WshShell.Run "cmd /c cd /d \"'+dir+'\" ^& python \"'+agentPath+'\"", 0, False');
-  L.push(') > "'+vbsPath+'"');
+  L.push('net session >nul 2>&1 || (echo ERROR: Right-click ^& Run as administrator ^& pause ^& exit /b 1)');
   L.push('');
-  L.push('echo Registering wisdom-agent:// URL protocol in Windows Registry...');
-  L.push('set "REG=%TEMP%\\wisdom_proto.reg"');
+  L.push('echo [1/3] Creating silent bat launcher...');
   L.push('(');
-  L.push('  echo Windows Registry Editor Version 5.00');
-  L.push('  echo.');
-  L.push('  echo [HKEY_CLASSES_ROOT\\wisdom-agent]');
-  L.push('  echo @="URL:Wisdom Agent Protocol"');
-  L.push('  echo "URL Protocol"=""');
-  L.push('  echo.');
-  L.push('  echo [HKEY_CLASSES_ROOT\\wisdom-agent\\shell\\open\\command]');
-  L.push('  echo @="\\"wscript.exe\\" \\"'+vbsPath+'\\""');
-  L.push(') > "%REG%"');
-  L.push('reg import "%REG%"');
-  L.push('if %errorlevel% neq 0 (echo ERROR: Run as Admin ^& pause ^& exit /b 1)');
+  L.push('echo @echo off');
+  L.push('echo cd /d "'+dir+'"');
+  L.push('echo start "WisdomAgent" /min python "'+agentPath+'"');
+  L.push(') > "'+batPath+'"');
+  L.push('');
+  L.push('echo [2/3] Registering wisdom-agent:// URL protocol...');
+  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent" /ve /d "URL:Wisdom Agent Protocol" /f >nul');
+  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent" /v "URL Protocol" /d "" /f >nul');
+  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent\\shell\\open\\command" /ve /d "cmd /c start \\"WisdomAgent\\" /min python \\"'+agentPath+'\\"" /f >nul');
+  L.push('if %errorlevel% neq 0 (echo ERROR: Registry write failed. Run as Admin. ^& pause ^& exit /b 1)');
+  L.push('');
+  L.push('echo [3/3] Starting agent for this session...');
+  L.push('start "WisdomAgent" /min python "'+agentPath+'"');
   L.push('');
   L.push('echo.');
   L.push('echo  Done! Orb click and Hey Wisdom will now auto-start the agent silently.');
-  L.push('echo  Starting agent for this session...');
-  L.push('wscript.exe "'+vbsPath+'"');
   L.push('timeout /t 3 >nul');
-  return L.join('\n');
+  return L.join('\r\n');
 }
 
 function agentDownload(filename, text){
