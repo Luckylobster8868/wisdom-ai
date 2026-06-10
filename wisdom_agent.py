@@ -187,9 +187,24 @@ def laptop_action(action: str, params: dict) -> ActionResult:
     # ── Open Application ──────────────────────────────────────
     if action == "open_app":
         app_name = params.get("app", "")
+
+        def _resolve_brave_win() -> str:
+            """Return the Brave exe path on Windows, falling back to 'brave' if not found."""
+            import os
+            candidates = [
+                r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+                os.path.expandvars(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            ]
+            for c in candidates:
+                if os.path.exists(c):
+                    return f'"{c}"'
+            return "brave"  # last-resort: hope it's in PATH
+
         common = {
             "chrome":    {"win": "chrome.exe",             "mac": "Google Chrome",    "lin": "google-chrome"},
             "firefox":   {"win": "firefox.exe",            "mac": "Firefox",          "lin": "firefox"},
+            "brave":     {"win": _resolve_brave_win(),     "mac": "Brave Browser",    "lin": "brave-browser"},
             "edge":      {"win": "msedge.exe",             "mac": "Microsoft Edge",   "lin": "microsoft-edge"},
             "vscode":    {"win": "code.exe",               "mac": "Visual Studio Code","lin": "code"},
             "terminal":  {"win": "cmd.exe",                "mac": "Terminal",         "lin": "gnome-terminal"},
@@ -632,10 +647,21 @@ def laptop_action(action: str, params: dict) -> ActionResult:
         q_enc = query.replace(" ", "+").replace("&", "%26")
 
         # ── Browser-specific URL opener ────────────────────────────────────
+        def _brave_win_cmd(url_placeholder: str) -> str:
+            import os
+            for c in [
+                r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+                os.path.expandvars(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            ]:
+                if os.path.exists(c):
+                    return f'"{c}" "{url_placeholder}"'
+            return f'start brave "{url_placeholder}"'  # fallback
+
         _BROWSER_CMDS: dict = {
             "edge":    {"win": 'start msedge "{url}"',         "mac": 'open -a "Microsoft Edge" "{url}"', "lin": 'microsoft-edge "{url}"'},
             "chrome":  {"win": 'start chrome "{url}"',         "mac": 'open -a "Google Chrome" "{url}"',  "lin": 'google-chrome "{url}"'},
-            "brave":   {"win": 'start brave "{url}"',          "mac": 'open -a "Brave Browser" "{url}"',  "lin": 'brave-browser "{url}"'},
+            "brave":   {"win": _brave_win_cmd("{url}"),        "mac": 'open -a "Brave Browser" "{url}"',  "lin": 'brave-browser "{url}"'},
             "firefox": {"win": 'start firefox "{url}"',        "mac": 'open -a Firefox "{url}"',          "lin": 'firefox "{url}"'},
         }
         _ALIASES = {
@@ -1464,10 +1490,20 @@ def laptop_action(action: str, params: dict) -> ActionResult:
             return ActionResult(success=False, error="pyautogui not installed — install it to use browser tasks")
 
         # Open the URL
+        def _brave_path_win() -> str:
+            import os
+            for c in [
+                r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+                os.path.expandvars(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            ]:
+                if os.path.exists(c):
+                    return f'"{c}" "{{url}}"'
+            return 'start brave "{url}"'
         _BROWSER_CMDS = {
             "edge":    {"win": 'start msedge "{url}"',         "mac": 'open -a "Microsoft Edge" "{url}"', "lin": 'microsoft-edge "{url}"'},
             "chrome":  {"win": 'start chrome "{url}"',         "mac": 'open -a "Google Chrome" "{url}"',  "lin": 'google-chrome "{url}"'},
-            "brave":   {"win": 'start brave "{url}"',          "mac": 'open -a "Brave Browser" "{url}"',  "lin": 'brave-browser "{url}"'},
+            "brave":   {"win": _brave_path_win(),              "mac": 'open -a "Brave Browser" "{url}"',  "lin": 'brave-browser "{url}"'},
             "firefox": {"win": 'start firefox "{url}"',        "mac": 'open -a Firefox "{url}"',          "lin": 'firefox "{url}"'},
         }
         opened = False
