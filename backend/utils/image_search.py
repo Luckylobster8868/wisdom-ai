@@ -117,26 +117,54 @@ def _clean_query(query: str) -> Optional[str]:
     return q or None
 
 
+def _search_ddg_images(query: str, max_images: int = 3) -> list[dict]:
+    """
+    Free DuckDuckGo image search — no API key required.
+    Used as fallback when SERPER_API_KEY is not set.
+    """
+    try:
+        from duckduckgo_search import DDGS
+        images: list[dict] = []
+        with DDGS() as ddgs:
+            results = list(ddgs.images(
+                query,
+                max_results  = max_images + 3,
+                safesearch   = "moderate",
+            ))
+        for r in results:
+            url = r.get("image", "")
+            if url and url.startswith("http"):
+                images.append({
+                    "url":       url,
+                    "thumbnail": r.get("thumbnail", url),
+                    "title":     r.get("title", query),
+                    "source":    r.get("source", ""),
+                })
+            if len(images) >= max_images:
+                break
+        return images
+    except Exception as e:
+        logger.debug(f"DDG image search failed: {e}")
+        return []
+
+
 def get_topic_images(query: str, response_text: str = "", max_images: int = 3) -> list[dict]:
     """
     Search for relevant images. Returns [] if topic doesn't need visuals.
-    Uses Serper API (set SERPER_API_KEY env var).
-    Falls back gracefully — never crashes the response pipeline.
+    Tries Serper first (SERPER_API_KEY env var), falls back to DuckDuckGo (free, no key).
+    Never crashes the response pipeline.
     """
     if not should_search_images(query, response_text):
         return []
 
+    search_query = _clean_query(query)
+    if not search_query or len(search_query.strip()) < 3:
+        return []   # Query too vague after stripping question words
+
     serper_key = os.getenv("SERPER_API_KEY", "")
     if not serper_key:
-        return []  # Key not set — silently skip, don't warn every request
-
-    search_query = _clean_query(query)
-    if not search_query:
-        return []   # Query too vague after cleaning — skip image search
-
-    # Minimum useful length: at least one real word
-    if len(search_query.strip()) < 3:
-        return []
+        # Free fallback — DuckDuckGo images, no key needed
+        return _search_ddg_images(search_query, max_images)
 
     try:
         resp = httpx.post(
@@ -157,7 +185,6 @@ def get_topic_images(query: str, response_text: str = "", max_images: int = 3) -
             title     = item.get("title", "")
             source    = item.get("source", "")
             thumb_url = item.get("thumbnailUrl", img_url)
-            # Skip broken/placeholder URLs
             if not img_url or not title:
                 continue
             if any(bad in img_url for bad in ["placeholder", "blank", "noimage"]):
@@ -171,9 +198,13 @@ def get_topic_images(query: str, response_text: str = "", max_images: int = 3) -
             if len(images) >= max_images:
                 break
 
-        logger.info(f"Image search: {len(images)} results for '{search_query}'")
+        if not images:
+            # Serper returned nothing — try DDG as secondary fallback
+            return _search_ddg_images(search_query, max_images)
+
+        logger.info(f"Image search (Serper): {len(images)} results for '{search_query}'")
         return images
 
     except Exception as e:
-        logger.debug(f"Image search skipped: {e}")
-        return []
+        logger.debug(f"Serper image search failed: {e} — trying DDG fallback")
+        return _search_ddg_images(search_query, max_images)
