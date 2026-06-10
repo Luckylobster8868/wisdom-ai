@@ -595,16 +595,23 @@ class TeacherStudentPipeline:
         except OSError:
             return 0
 
-    def get_best_examples(self, domain: str = "general", top_k: int = 2) -> list[dict]:
+    def get_best_examples(
+        self,
+        domain:          str       = "general",
+        top_k:           int       = 2,
+        query_keywords:  list[str] = [],
+    ) -> list[dict]:
         """
-        Return the top-k highest quality examples from teacher queue for a domain.
-        Injected as few-shot examples into the generation prompt so the model
-        keeps improving its own responses over time — self-reinforcing loop.
+        Return the top-k most relevant high-quality examples from the teacher queue.
+        Relevance = quality score + keyword overlap with current query.
+        This is how WISDOM gets better over time — past great answers guide future ones.
         """
         if not _TEACHER_QUEUE.exists():
             return []
         try:
             candidates = []
+            kw_set = {w.lower() for w in query_keywords if len(w) > 2}
+
             with open(_TEACHER_QUEUE) as f:
                 for line in f:
                     line = line.strip()
@@ -613,13 +620,24 @@ class TeacherStudentPipeline:
                     try:
                         ex = json.loads(line)
                         ex_domain = ex.get("domain", "general")
-                        quality   = ex.get("quality", 0)
-                        # Include examples from same domain OR general
-                        if quality >= 7.0 and (ex_domain == domain or ex_domain == "general"):
-                            candidates.append(ex)
-                    except json.JSONDecodeError:
+                        quality   = float(ex.get("quality", 0))
+                        # Include examples from same domain OR general, quality >= 7
+                        if quality < 7.0:
+                            continue
+                        if ex_domain != domain and ex_domain != "general" and domain != "general":
+                            continue
+                        # Keyword overlap — how relevant is this example to current query?
+                        instruction_words = set(
+                            (ex.get("instruction") or "").lower().split()
+                        )
+                        overlap = len(kw_set & instruction_words) if kw_set else 0
+                        # Composite score: quality (max 10) + relevance bonus (up to +3)
+                        ex["_score"] = quality + min(3.0, overlap * 0.75)
+                        candidates.append(ex)
+                    except (json.JSONDecodeError, ValueError):
                         continue
-            candidates.sort(key=lambda x: x.get("quality", 0), reverse=True)
+
+            candidates.sort(key=lambda x: x.get("_score", 0), reverse=True)
             return candidates[:top_k]
         except OSError:
             return []
@@ -636,19 +654,66 @@ class TeacherStudentPipeline:
 # AI ROUTER
 # ══════════════════════════════════════════════════════════════════════════════
 
-# Provider and model registry
+class ResponseCache:
+    """
+    TTL-based response cache — eliminates redundant API calls for repeated questions.
+    Identical query + task_type → return cached answer immediately.
+    This alone prevents most rate-limit exhaustion for 24/7 operation.
+
+    TTL: 10 minutes (hot questions). Max 1000 entries (auto-evicts oldest).
+    """
+    _TTL     = 600   # seconds
+    _MAX     = 1000
+
+    def __init__(self) -> None:
+        self._store: dict[str, tuple[str, float]] = {}   # key → (response, timestamp)
+
+    def _key(self, prompt: str, task_type: str) -> str:
+        # Hash first 400 chars of prompt + task_type — short enough to be fast
+        raw = f"{task_type}:{prompt[:400]}"
+        return hashlib.sha256(raw.encode()).hexdigest()[:20]
+
+    def get(self, prompt: str, task_type: str) -> Optional[str]:
+        key = self._key(prompt, task_type)
+        entry = self._store.get(key)
+        if not entry:
+            return None
+        response, ts = entry
+        if time.time() - ts > self._TTL:
+            del self._store[key]
+            return None
+        return response
+
+    def set(self, prompt: str, task_type: str, response: str, quality: float = 0.0) -> None:
+        if quality < 4.0:
+            return   # Don't cache low-quality responses
+        if len(self._store) >= self._MAX:
+            # Evict the 10 oldest entries
+            oldest = sorted(self._store.items(), key=lambda x: x[1][1])[:10]
+            for k, _ in oldest:
+                del self._store[k]
+        self._store[self._key(prompt, task_type)] = (response, time.time())
+
+    def stats(self) -> dict:
+        return {"cached_entries": len(self._store), "ttl_seconds": self._TTL}
+
+
+# Provider and model registry — Cerebras first (30k TPM free, zero 429s in practice)
 _PROVIDER_MODELS: list[ModelCandidate] = [
-    # Groq — fastest, primary for most tasks
-    ModelCandidate("groq", "llama-3.3-70b-versatile",        ["default","reasoning","agent","coding"],           False, 32_768),
-    ModelCandidate("groq", "llama-3.1-8b-instant",           ["fast","planning"],                                False, 8_192),
-    ModelCandidate("groq", "llama3-70b-8192",                ["default","reasoning"],                            False, 8_192),
-    ModelCandidate("groq", "mixtral-8x7b-32768",             ["coding","long_context"],                          False, 32_768),
-    ModelCandidate("groq", "gemma2-9b-it",                   ["fast","planning"],                                False, 8_192),
-    # Gemini — free multimodal, large context
-    ModelCandidate("gemini", "gemini-2.0-flash",             ["vision","multimodal","fast","default"],           True,  1_000_000),
-    ModelCandidate("gemini", "gemini-2.0-flash-lite",        ["reasoning","long_context","coding"],              True,  1_000_000),
-    ModelCandidate("gemini", "gemini-1.5-flash",             ["default","agent"],                                True,  1_000_000),
-    # OpenRouter free models — fallback layer
+    # Cerebras — ultra-fast inference, 30,000 tokens/minute free, PRIMARY for 24/7
+    ModelCandidate("cerebras", "llama-3.3-70b",      ["default","reasoning","agent","coding","planning"], False, 128_000),
+    ModelCandidate("cerebras", "llama3.1-8b",         ["fast","planning"],                                 False, 128_000),
+    # Groq — fast, 30 RPM free — secondary
+    ModelCandidate("groq", "llama-3.3-70b-versatile", ["default","reasoning","agent","coding"],            False, 32_768),
+    ModelCandidate("groq", "llama-3.1-8b-instant",    ["fast","planning"],                                 False, 8_192),
+    ModelCandidate("groq", "llama3-70b-8192",          ["default","reasoning"],                            False, 8_192),
+    ModelCandidate("groq", "mixtral-8x7b-32768",       ["coding","long_context"],                          False, 32_768),
+    ModelCandidate("groq", "gemma2-9b-it",             ["fast","planning"],                                False, 8_192),
+    # Gemini — free multimodal, 15 RPM
+    ModelCandidate("gemini", "gemini-2.0-flash",       ["vision","multimodal","fast","default"],           True,  1_000_000),
+    ModelCandidate("gemini", "gemini-2.0-flash-lite",  ["reasoning","long_context","coding"],              True,  1_000_000),
+    ModelCandidate("gemini", "gemini-1.5-flash",       ["default","agent"],                                True,  1_000_000),
+    # OpenRouter free models — broad fallback layer
     ModelCandidate("openrouter", "deepseek/deepseek-r1:free",                         ["reasoning"],              False, 32_768),
     ModelCandidate("openrouter", "deepseek/deepseek-coder-v2-lite-instruct:free",     ["coding"],                 False, 32_768),
     ModelCandidate("openrouter", "meta-llama/llama-3.3-70b-instruct:free",            ["default","agent"],        False, 32_768),
@@ -656,7 +721,7 @@ _PROVIDER_MODELS: list[ModelCandidate] = [
     ModelCandidate("openrouter", "google/gemma-3-27b-it:free",                        ["default","reasoning"],    False, 32_768),
     ModelCandidate("openrouter", "microsoft/phi-4-reasoning:free",                    ["reasoning","coding"],     False, 32_768),
     ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free",     ["vision"],                 True,  32_768),
-    # Together AI — deep reasoning/coding fallback
+    # Together AI — deep fallback
     ModelCandidate("together", "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo", ["reasoning"],  False, 32_768),
     ModelCandidate("together", "Qwen/Qwen2.5-Coder-32B-Instruct",              ["coding"],      False, 32_768),
     ModelCandidate("together", "meta-llama/Llama-3.2-3B-Instruct-Turbo",       ["fast"],        False, 8_192),
@@ -681,6 +746,7 @@ class AIRouter:
     """
 
     _PROVIDER_URLS = {
+        "cerebras":   "https://api.cerebras.ai/v1/chat/completions",   # 30k TPM free
         "groq":       "https://api.groq.com/openai/v1/chat/completions",
         "openrouter": "https://openrouter.ai/api/v1/chat/completions",
         "together":   "https://api.together.xyz/v1/chat/completions",
@@ -688,6 +754,7 @@ class AIRouter:
     }
 
     _PROVIDER_KEYS = {
+        "cerebras":   "CEREBRAS_API_KEY",
         "groq":       "GROQ_API_KEY",
         "gemini":     "GEMINI_API_KEY",
         "openrouter": "OPENROUTER_API_KEY",
@@ -695,8 +762,9 @@ class AIRouter:
     }
 
     def __init__(self) -> None:
-        # Health trackers per provider
+        # Health trackers — Cerebras gets a very high RPM limit (it's 30k TPM not RPM)
         self._health: dict[str, ProviderHealth] = {
+            "cerebras":   ProviderHealth("cerebras",   1800),  # ~30k TPM ÷ avg 17 tokens = ~1800 RPM effective
             "groq":       ProviderHealth("groq",       cfg.providers.groq_rpm),
             "gemini":     ProviderHealth("gemini",     cfg.providers.gemini_rpm),
             "openrouter": ProviderHealth("openrouter", cfg.providers.openrouter_rpm),
@@ -705,6 +773,7 @@ class AIRouter:
         self.teacher   = TeacherStudentPipeline()
         self.own_model = OwnModelTracker()
         self._scorer   = ResponseQualityScorer()
+        self._cache    = ResponseCache()   # TTL cache — prevents duplicate API calls
 
         # ── Own model provider (WISDOM's trained brain) ────────────────────────
         self._own_provider = OwnModelProvider()
@@ -753,6 +822,12 @@ class AIRouter:
         max_tok = max_tokens or cfg.providers.max_tokens
         t_start = time.time()
 
+        # ── Cache check — skip API entirely for repeated questions ───────────
+        cached = self._cache.get(prompt, task_type)
+        if cached:
+            logger.info("Cache hit — skipping API call", extra={"task_type": task_type})
+            return cached
+
         # ── Priority 0: WISDOM's own trained model (HF Inference API) ───────────
         # Always try own model first — no quality gate needed since it runs on
         # HF's servers, not locally. Falls back to APIs if HF is unavailable.
@@ -797,6 +872,9 @@ class AIRouter:
                     domain   = domain,
                 )
                 metrics.increment("teacher_quality_total", quality)
+
+                # Cache successful response to avoid burning quota on repeats
+                self._cache.set(prompt, task_type, result.text, quality)
 
                 logger.info(
                     "Generation complete",
