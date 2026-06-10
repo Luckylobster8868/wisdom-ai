@@ -62,9 +62,15 @@ def should_search_images(query: str, response_text: str = "") -> bool:
     q = query.lower().strip()
     r = (response_text or "").lower()
 
-    # Hard no — never show images for these
-    if any(t in q for t in _NO_IMAGE_TRIGGERS):
-        return False
+    # Hard no — never show images for these (word-boundary safe check)
+    import re as _re2
+    for _t in _NO_IMAGE_TRIGGERS:
+        # Short tokens (<=3 chars) need word boundary to avoid false matches like "hi" in "machine"
+        if len(_t) <= 3:
+            if _re2.search(r'\b' + _re2.escape(_t) + r'\b', q):
+                return False
+        elif _t in q:
+            return False
 
     # Code-only request (no explanation)
     if q.startswith(("write ", "create ", "build ", "make ")) and \
@@ -73,8 +79,18 @@ def should_search_images(query: str, response_text: str = "") -> bool:
         if any(w in q for w in code_words):
             return False
 
-    # Positive triggers in query
+    # Positive triggers in query — check FULL query before any stripping
     if any(t in q for t in _VISUAL_TRIGGERS):
+        return True
+
+    # Also check common question patterns that imply explanation
+    question_patterns = [
+        "can you explain", "could you explain", "please explain",
+        "what is ", "what are ", "how does ", "how do ", "how is ",
+        "tell me about", "teach me", "describe ", "overview of",
+        "give me an explanation", "give me an overview",
+    ]
+    if any(p in q for p in question_patterns):
         return True
 
     # Response contains section headers → educational content → show images
@@ -82,7 +98,7 @@ def should_search_images(query: str, response_text: str = "") -> bool:
         return True
 
     # Response is long and structured → likely educational
-    if response_text and len(response_text.split()) > 200:
+    if response_text and len(response_text.split()) > 150:
         return True
 
     return False
@@ -172,7 +188,10 @@ def _search_ddg_images(query: str, max_images: int = 3) -> list[dict]:
     Falls back to Wikimedia if unavailable.
     """
     try:
-        from duckduckgo_search import DDGS
+        try:
+            from ddgs import DDGS  # new package name
+        except ImportError:
+            from duckduckgo_search import DDGS  # old package name fallback
         images: list[dict] = []
         with DDGS() as ddgs:
             results = list(ddgs.images(
