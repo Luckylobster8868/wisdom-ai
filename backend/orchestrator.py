@@ -280,6 +280,13 @@ def _needs_device_action(message: str) -> bool:
         # System
         "take a screenshot", "screenshot", "check cpu", "check memory",
         "system info", "what apps are", "list processes", "task manager",
+        # Volume / sound
+        "lower the sound", "lower sound", "increase sound", "increase the sound",
+        "volume up", "volume down", "set volume", "change volume", "mute",
+        "unmute", "louder", "quieter", "turn up the volume", "turn down the volume",
+        "reduce volume", "reduce the sound", "raise volume", "raise the sound",
+        "set the sound", "adjust volume", "adjust sound", "sound to ",
+        "volume to ",
         # GUI control
         "click on", "click the", "press ", "type ", "scroll down", "scroll up",
         "drag ", "right click", "double click",
@@ -291,6 +298,18 @@ def _needs_device_action(message: str) -> bool:
         "go to website", "open the browser", "search on google",
         "monitor ", "watch the", "check if", "notify me",
         "git ", "push to", "pull from", "commit ",
+        # Install apps
+        "install ", "download and install", "get the app", "install the app",
+        "install from store", "microsoft store", "download app",
+        # Website tasks
+        "go to ", "open amazon", "open flipkart", "open youtube", "open google",
+        "search on ", "fill the form", "log in to", "login to", "sign in to",
+        "on the website", "on the browser", "do this on", "on amazon", "on youtube",
+        "book a", "order on", "buy on", "search for on",
+        # App tasks
+        "in notepad", "in word", "in excel", "in chrome", "in edge",
+        "in vs code", "in vscode", "in photoshop", "in the app",
+        "do this in ", "perform this in ", "in the browser",
     ]
     return any(t in msg for t in triggers)
 
@@ -1242,7 +1261,16 @@ class SentientPipelineV2:
             "LAPTOP — WEB & MEDIA:\n"
             "  open_url(url)  ← open a specific known URL\n"
             "  search_web(query, engine: google|youtube|github)\n"
-            "  play_media(query, service: youtube|spotify, browser: edge|chrome|brave|firefox)  ← opens AND auto-clicks first result\n\n"
+            "  play_media(query, service: youtube|spotify, browser: edge|chrome|brave|firefox)  ← opens AND auto-clicks first result\n"
+            "  browser_task(url, goal, browser, max_steps, wait)  ← open website and do tasks on it (fill forms, click buttons, search, login, scroll, interact with any element)\n\n"
+            "LAPTOP — APP TASKS (do anything in any open app):\n"
+            "  app_task(app, goal, max_steps, launch)  ← do tasks inside any app using AI vision (rename files, click menus, edit documents, interact with any GUI element)\n\n"
+            "LAPTOP — INSTALL APPS:\n"
+            "  install_app(app, method, store_id, url, silent)\n"
+            "    method=auto   tries winget first then Microsoft Store\n"
+            "    method=winget install silently via Windows Package Manager\n"
+            "    method=store  open Microsoft Store page (add store_id for direct product page)\n"
+            "    method=browser download installer from url param and run silently\n\n"
             "LAPTOP — MISC:\n"
             "  notify(title, message), wait(seconds), list_processes()\n\n"
             "PHONE: open_app(app), close_app(app), tap(x,y), long_press(x,y,duration), "
@@ -1260,9 +1288,16 @@ class SentientPipelineV2:
             "4. SETTINGS PAGES: use open_settings(page). NEVER manually navigate.\n"
             "   Example: 'open display settings' → [{\"action\":\"open_settings\",\"params\":{\"page\":\"display\"}}]\n\n"
             "5. WALLPAPER: use set_wallpaper(path OR url). Download URL automatically if needed.\n\n"
-            "6. WAIT after opening heavy apps (browser, VSCode): add wait(seconds:1.5).\n"
-            "7. Use retries:2 for steps that may fail on first attempt.\n"
-            "8. Use device=phone ONLY if the message explicitly says 'phone' or 'mobile'.\n\n"
+            "6. INSTALL APPS: ALWAYS use install_app(app, method=auto). NEVER tell the user to install manually.\n"
+            "   Example: 'install VLC' → [{\"action\":\"install_app\",\"params\":{\"app\":\"VLC\",\"method\":\"auto\"}}]\n"
+            "   For Microsoft Store apps with known ID: method=store with store_id param.\n\n"
+            "7. WEBSITE TASKS: use browser_task(url, goal). NEVER chain open_url + type_text + click manually.\n"
+            "   Example: 'go to amazon and search for earphones' → [{\"action\":\"browser_task\",\"params\":{\"url\":\"https://amazon.in\",\"goal\":\"search for earphones\"}}]\n\n"
+            "8. APP TASKS: use app_task(app, goal) for anything inside a running app.\n"
+            "   Example: 'in notepad write Hello World' → [{\"action\":\"app_task\",\"params\":{\"app\":\"notepad\",\"goal\":\"type Hello World\"}}]\n\n"
+            "9. WAIT after opening heavy apps (browser, VSCode): add wait(seconds:1.5).\n"
+            "11. Use retries:2 for steps that may fail on first attempt.\n"
+            "12. Use device=phone ONLY if the message explicitly says 'phone' or 'mobile'.\n\n"
             "Return ONLY valid JSON — no prose, no explanation:\n"
             "{\n"
             '  "device": "laptop",\n'
