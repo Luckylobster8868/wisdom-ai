@@ -47,6 +47,21 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .hbtn.wake.on{animation:wg 2.5s infinite}
 @keyframes wg{0%,100%{box-shadow:0 0 0 0 rgba(167,139,250,.25)}50%{box-shadow:0 0 8px 2px rgba(167,139,250,.1)}}
 .hbtn.del:hover{border-color:var(--red);color:var(--red)}
+.hbtn.agent-btn{border-color:rgba(239,68,68,.4);color:var(--red)}
+.hbtn.agent-btn.connected{border-color:rgba(34,197,94,.4);color:var(--green)}
+.hbtn.agent-btn .agent-dot{width:5px;height:5px;border-radius:50%;background:currentColor;flex-shrink:0}
+.agent-popup{position:fixed;top:58px;right:12px;width:290px;background:#111;border:1px solid var(--border2);border-radius:12px;padding:18px;z-index:5000;box-shadow:0 8px 32px rgba(0,0,0,.6);animation:min .15s ease}
+.agent-popup-title{font-size:13px;font-weight:600;color:var(--text);margin-bottom:4px}
+.agent-popup-sub{font-size:11px;color:var(--text3);margin-bottom:14px;line-height:1.5}
+.agent-dl-btn{display:flex;align-items:center;gap:8px;width:100%;background:var(--surface2);border:1px solid var(--border2);color:var(--text2);padding:10px 12px;border-radius:8px;font-size:12px;cursor:pointer;text-align:left;transition:all .15s;margin-bottom:8px;font-family:var(--font)}
+.agent-dl-btn:hover{border-color:var(--green);color:var(--text);background:var(--surface3)}
+.agent-dl-btn .agent-dl-icon{font-size:16px;flex-shrink:0}
+.agent-dl-btn .agent-dl-text b{display:block;font-weight:600;color:var(--text);margin-bottom:1px}
+.agent-dl-btn .agent-dl-text span{font-size:10px;color:var(--text3)}
+.agent-path-row{display:flex;gap:6px;margin-top:6px}
+.agent-path-input{flex:1;background:var(--surface2);border:1px solid var(--border2);color:var(--text2);padding:6px 8px;border-radius:6px;font-size:11px;font-family:var(--mono);outline:none}
+.agent-path-save{background:transparent;border:1px solid var(--border2);color:var(--text3);padding:6px 10px;border-radius:6px;font-size:11px;cursor:pointer;font-family:var(--mono);transition:all .15s;white-space:nowrap}
+.agent-path-save:hover{border-color:var(--green);color:var(--green)}
 
 /* DOMAIN BAR */
 .dbar{display:flex;gap:2px;padding:6px 30px;border-bottom:1px solid var(--border);overflow-x:auto;flex-shrink:0}
@@ -742,6 +757,10 @@ textarea::placeholder{color:var(--text3)}
           <circle cx="12" cy="12" r="3"/><path d="M12 1v4M12 19v4M4.22 4.22l2.83 2.83M16.95 16.95l2.83 2.83M1 12h4M19 12h4M4.22 19.78l2.83-2.83M16.95 7.05l2.83-2.83"/>
         </svg>
         Hey Wisdom
+      </button>
+      <button class="hbtn agent-btn" id="agentLaunchBtn" onclick="agentPopupToggle()" title="Wisdom Agent">
+        <span class="agent-dot"></span>
+        Agent
       </button>
       <button class="hbtn" onclick="settOpen()" title="Settings">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1596,6 +1615,8 @@ function jToggle(){
   if(jOpen){
     setTimeout(()=>document.getElementById("jInp").focus(), 350);
     jSetStatus("ready");
+    // Auto-launch agent if not running
+    autoLaunchAgent();
   }
 }
 
@@ -1767,6 +1788,7 @@ function jStartWake(){
       jWakeRec.stop(); jWakeActive=false;
       // Open panel if closed
       if(!jOpen) jToggle();
+      autoLaunchAgent();
       setTimeout(()=>jToggleVoice(), 400);
     }
   };
@@ -1920,6 +1942,163 @@ function sbDelChat(id){
 // Init
 currentChatId = getChatId();
 
+
+// ══════════════════════════════════════════════
+// WISDOM AGENT — Launch, Status, Downloads
+// ══════════════════════════════════════════════
+
+const AGENT_PATH_KEY = 'wisdom_agent_path';
+let _agentOnline = false;
+
+function agentGetPath(){
+  return localStorage.getItem(AGENT_PATH_KEY) || 'C:\\WISDOM_AI\\wisdom_ai\\wisdom_agent.py';
+}
+function agentSavePath(){
+  const v = document.getElementById('agentPathInput').value.trim();
+  if(!v) return;
+  localStorage.setItem(AGENT_PATH_KEY, v);
+  showToast('Agent path saved ✓');
+}
+
+// Check if agent is connected right now
+async function agentIsOnline(){
+  try {
+    const r = await fetch(API + '/health', {signal: AbortSignal.timeout(2500)});
+    const d = await r.json();
+    _agentOnline = !!(d.agent_connected);
+  } catch { _agentOnline = false; }
+  document.getElementById('agentLaunchBtn').classList.toggle('connected', _agentOnline);
+  return _agentOnline;
+}
+
+// Auto-launch via custom URI protocol (only if setup done + agent offline)
+async function autoLaunchAgent(){
+  const setupDone = localStorage.getItem('wisdom_agent_protocol_setup') === '1';
+  if(!setupDone) return;
+  const online = await agentIsOnline();
+  if(online) return;
+  // Fire custom URI — Windows silently runs wisdom_agent.py
+  window.location.href = 'wisdom-agent://launch';
+  // Re-check after 7s
+  setTimeout(agentIsOnline, 7000);
+}
+
+// Poll every 15s to keep button colour accurate
+setInterval(agentIsOnline, 15000);
+
+// ── Popup ─────────────────────────────────────
+function agentPopupToggle(){
+  const p = document.getElementById('agentPopup');
+  if(p.style.display !== 'none'){ agentPopupClose(); return; }
+  p.style.display = 'block';
+  document.getElementById('agentPathInput').value = agentGetPath();
+  agentCheckPopupStatus();
+  setTimeout(()=>document.addEventListener('click', _agentOutside, {once:true}), 10);
+}
+function agentPopupClose(){
+  document.getElementById('agentPopup').style.display = 'none';
+}
+function _agentOutside(e){
+  const p = document.getElementById('agentPopup');
+  const b = document.getElementById('agentLaunchBtn');
+  if(p && !p.contains(e.target) && !b.contains(e.target)) p.style.display = 'none';
+}
+async function agentCheckPopupStatus(){
+  const sub = document.getElementById('agentPopupStatus');
+  const online = await agentIsOnline();
+  if(online){
+    sub.innerHTML = '<span style="color:var(--green)">● Agent is running</span>';
+  } else {
+    const setup = localStorage.getItem('wisdom_agent_protocol_setup') === '1';
+    sub.innerHTML = setup
+      ? '<span style="color:var(--amber)">● Agent offline — will auto-start on next Orb click</span>'
+      : '<span style="color:var(--red)">● Not running</span> — download setup below';
+  }
+}
+
+// ── BAT file generators ───────────────────────
+function agentMakeLauncherBat(agentPath){
+  const dir = agentPath.includes('\\') ? agentPath.substring(0, agentPath.lastIndexOf('\\')) : '%~dp0';
+  return `@echo off
+title Wisdom Agent
+cd /d "${dir}"
+echo  Starting Wisdom Agent...
+echo  Keep this window running in the background.
+echo.
+python "${agentPath}"
+pause
+`;
+}
+
+function agentMakeProtocolSetup(agentPath){
+  // This bat: 1) creates the silent launcher VBS, 2) writes the .reg for wisdom-agent:// URI
+  const dir = agentPath.includes('\\') ? agentPath.substring(0, agentPath.lastIndexOf('\\')) : '%~dp0';
+  const vbsPath = dir + '\\wisdom_agent_silent.vbs';
+  return `@echo off
+:: Wisdom Agent — One-Time Auto-Launch Setup
+:: Run this ONCE as Administrator.
+:: After this, clicking the Orb or saying "Hey Wisdom" auto-starts the agent silently.
+
+set AGENT_PATH=${agentPath}
+set VBS_PATH=${vbsPath}
+
+echo Creating silent launcher...
+(
+  echo Set WshShell = CreateObject^("WScript.Shell"^)
+  echo WshShell.Run "cmd /c cd /d \"${dir}\" ^& python ^"${agentPath}^"", 0, False
+) > "%VBS_PATH%"
+
+echo Registering wisdom-agent:// protocol...
+(
+  echo Windows Registry Editor Version 5.00
+  echo.
+  echo [HKEY_CLASSES_ROOT\wisdom-agent]
+  echo @="URL:Wisdom Agent Protocol"
+  echo "URL Protocol"=""
+  echo.
+  echo [HKEY_CLASSES_ROOT\wisdom-agent\shell]
+  echo.
+  echo [HKEY_CLASSES_ROOT\wisdom-agent\shell\open]
+  echo.
+  echo [HKEY_CLASSES_ROOT\wisdom-agent\shell\open\command]
+  echo @="\"wscript.exe\" \"${vbsPath}\""
+) > "%TEMP%\wisdom_agent_protocol.reg"
+
+reg import "%TEMP%\wisdom_agent_protocol.reg"
+
+echo.
+echo  Setup complete!
+echo  The Wisdom Agent will now auto-start silently whenever you:
+echo    - Click the Orb in Wisdom
+echo    - Say "Hey Wisdom"
+echo.
+echo  Starting agent now for this session...
+wscript.exe "%VBS_PATH%"
+timeout /t 3 >nul
+`;
+}
+
+function agentDownload(filename, text){
+  const blob = new Blob([text], {type:'text/plain'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function agentDownloadLauncher(){
+  agentDownload('start_wisdom_agent.bat', agentMakeLauncherBat(agentGetPath()));
+  showToast('Downloaded — double-click start_wisdom_agent.bat to launch');
+}
+
+function agentDownloadAutostart(){
+  const path = agentGetPath();
+  agentDownload('wisdom_agent_setup_autoleunch.bat', agentMakeProtocolSetup(path));
+  // Mark setup as done so autoLaunchAgent() activates
+  localStorage.setItem('wisdom_agent_protocol_setup', '1');
+  showToast('Run setup .bat as Admin ONCE — then Orb/Hey Wisdom auto-starts the agent');
+}
 
 // ══════════════════════════════════════════════
 // PWA — Service Worker + Install + Notifications
@@ -2369,6 +2548,40 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
 ══════════════════════════════════════════ -->
 
 <!-- Orb (collapsed) -->
+<!-- Agent Launch Popup -->
+<div class="agent-popup" id="agentPopup" style="display:none">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px">
+    <div>
+      <div class="agent-popup-title">⚡ Wisdom Agent</div>
+      <div class="agent-popup-sub" id="agentPopupStatus">Checking status...</div>
+    </div>
+    <button onclick="agentPopupClose()" style="background:none;border:none;color:var(--text3);font-size:18px;cursor:pointer;padding:0;line-height:1">✕</button>
+  </div>
+
+  <button class="agent-dl-btn" onclick="agentDownloadAutostart()">
+    <span class="agent-dl-icon">⚡</span>
+    <div class="agent-dl-text">
+      <b>Setup Auto-Launch (Run Once)</b>
+      <span>After this, Orb click &amp; "Hey Wisdom" auto-start the agent silently</span>
+    </div>
+  </button>
+
+  <button class="agent-dl-btn" onclick="agentDownloadLauncher()">
+    <span class="agent-dl-icon">▶</span>
+    <div class="agent-dl-text">
+      <b>Download Simple Launcher (.bat)</b>
+      <span>Just double-click any time to start manually</span>
+    </div>
+  </button>
+
+  <div style="font-size:10px;color:var(--text3);margin-top:10px;margin-bottom:4px;letter-spacing:.3px">AGENT SCRIPT LOCATION</div>
+  <div class="agent-path-row">
+    <input class="agent-path-input" id="agentPathInput" placeholder="e.g. C:\WISDOM_AI\wisdom_ai\wisdom_agent.py" />
+    <button class="agent-path-save" onclick="agentSavePath()">Save</button>
+  </div>
+  <div style="font-size:10px;color:var(--text3);margin-top:6px">Set path once — both .bat files use it automatically.</div>
+</div>
+
 <div class="jarvis-orb" id="jOrb" onclick="jToggle()" title="Wisdom — click or say Hey Wisdom">
   <svg viewBox="0 0 24 24" fill="none" stroke="rgba(167,139,250,.9)" stroke-width="1.8">
     <path d="M3 6L6 18L12 9L18 18L21 6" stroke-linecap="round" stroke-linejoin="round"/>
