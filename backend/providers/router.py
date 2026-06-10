@@ -81,22 +81,36 @@ class OwnModelProvider:
     Falls back to API providers if HF is unavailable or cold-starting.
     """
 
-    # HF Inference API endpoint
-    _HF_URL = "https://api-inference.huggingface.co/models/{repo}"
+    # HF Inference API endpoints (try both — new router is more reliable)
+    _HF_URL        = "https://api-inference.huggingface.co/models/{repo}"
+    _HF_ROUTER_URL = "https://router.huggingface.co/hf-inference/models/{repo}"
 
     def __init__(self) -> None:
-        self._ready          = False
-        self._failed         = False
-        self._load_attempted = False
+        self._ready                = False
+        self._failed               = False
+        self._load_attempted       = False
         self._consecutive_failures = 0
-        self._max_failures   = 3   # Stop trying after 3 consecutive failures per session
+        # Never permanently disable — reset failure counter every 10 minutes
+        # so DNS / network blips don't kill the model for the whole session
+        self._max_failures         = 5
+        self._last_failure_time    = 0.0
 
     def _check(self) -> bool:
         """Verify repo and token are configured."""
+        import time as _time
+        # Reset failure counter if it's been >10 minutes since last failure
+        # This lets the model recover after Render DNS blips at startup
+        if self._consecutive_failures >= self._max_failures:
+            if _time.time() - self._last_failure_time > 600:
+                logger.info("Own model: resetting failure counter after cooldown")
+                self._consecutive_failures = 0
+                self._failed = False
+                self._load_attempted = False
+
         if self._load_attempted:
             return self._ready
-        self._load_attempted = True
 
+        self._load_attempted = True
         repo  = cfg.providers.own_model_repo
         token = cfg.providers.own_model_token
 
@@ -118,18 +132,32 @@ class OwnModelProvider:
     ) -> str | None:
         """
         Call your HuggingFace model via Inference API.
+        Retries on cold start (503) and DNS errors.
         Returns None on failure so caller falls back to other providers.
         """
+        import time as _time
         if self._failed:
-            return None
-        if self._consecutive_failures >= self._max_failures:
             return None
         if not self._check():
             return None
+        if self._consecutive_failures >= self._max_failures:
+            # Check if cooldown period passed
+            if _time.time() - self._last_failure_time < 600:
+                return None
+            # Cooldown passed — reset and try again
+            self._consecutive_failures = 0
+            self._failed = False
+            self._load_attempted = False
+            if not self._check():
+                return None
 
         repo  = cfg.providers.own_model_repo
         token = cfg.providers.own_model_token
-        url   = self._HF_URL.format(repo=repo)
+        # Try the newer HF router URL first (more reliable), fall back to classic
+        urls  = [
+            self._HF_ROUTER_URL.format(repo=repo),
+            self._HF_URL.format(repo=repo),
+        ]
 
         system_msg = system or (
             "You are WISDOM, a reasoning assistant with a knowledge base. "
@@ -158,50 +186,67 @@ class OwnModelProvider:
             }
         }
 
-        try:
-            resp = requests.post(
-                url,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type":  "application/json",
-                },
-                json    = payload,
-                timeout = 30,   # HF can be slow on cold start
-            )
+        import time as _time
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
-            if resp.status_code == 503:
-                # Model loading (cold start) — wait_for_model handles this but just in case
-                logger.info("Own model cold-starting on HF, will retry next request")
-                self._consecutive_failures += 1
-                return None
+        # Try each URL with up to 3 attempts (handles cold start + DNS blips)
+        for url in urls:
+            for attempt in range(3):
+                wait = [0, 15, 30][attempt]  # HF cold start needs up to 40s
+                if wait:
+                    logger.info(f"Own model: waiting {wait}s before retry (attempt {attempt+1})")
+                    _time.sleep(wait)
+                try:
+                    resp = requests.post(
+                        url,
+                        headers = headers,
+                        json    = payload,
+                        timeout = 45,  # Increased for cold start
+                    )
 
-            if resp.status_code == 200:
-                data = resp.json()
-                # HF returns [{"generated_text": "..."}]
-                if isinstance(data, list) and data:
-                    text = data[0].get("generated_text", "").strip()
-                elif isinstance(data, dict):
-                    text = data.get("generated_text", "").strip()
-                else:
-                    text = ""
+                    if resp.status_code == 503:
+                        # Model is loading (cold start) — retry with longer wait
+                        logger.info(f"Own model cold-starting (503), attempt {attempt+1}/3")
+                        continue  # retry this URL
 
-                if text:
-                    self._consecutive_failures = 0
-                    logger.info("Own model (HF API) responded", extra={"repo": repo, "length": len(text)})
-                    return text
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        if isinstance(data, list) and data:
+                            text = data[0].get("generated_text", "").strip()
+                        elif isinstance(data, dict):
+                            text = (data.get("generated_text") or
+                                    data.get("choices", [{}])[0].get("message", {}).get("content", "")).strip()
+                        else:
+                            text = ""
 
-            logger.warning(f"Own model HF API error: HTTP {resp.status_code} — {resp.text[:200]}")
-            self._consecutive_failures += 1
-            return None
+                        if text:
+                            self._consecutive_failures = 0
+                            logger.info("Own model responded", extra={"repo": repo, "url": url, "words": len(text.split())})
+                            return text
+                        # Empty response — try next URL
+                        break
 
-        except requests.Timeout:
-            logger.warning("Own model HF API timed out (30s)")
-            self._consecutive_failures += 1
-            return None
-        except Exception as e:
-            logger.warning(f"Own model HF API error: {e}")
-            self._consecutive_failures += 1
-            return None
+                    if resp.status_code in (401, 403):
+                        logger.warning(f"Own model auth error {resp.status_code} — check HF_TOKEN")
+                        self._failed = True
+                        return None
+
+                    logger.warning(f"Own model HTTP {resp.status_code} on {url}: {resp.text[:150]}")
+                    break  # Try next URL
+
+                except requests.Timeout:
+                    logger.warning(f"Own model timeout on {url} attempt {attempt+1}")
+                    if attempt == 2:
+                        break  # Move to next URL
+                except Exception as e:
+                    logger.warning(f"Own model error on {url}: {e}")
+                    break  # Try next URL (DNS error etc)
+
+        # All URLs exhausted
+        self._consecutive_failures += 1
+        self._last_failure_time = _time.time()
+        logger.warning(f"Own model unavailable after all retries (failures={self._consecutive_failures})")
+        return None
 
     @property
     def is_available(self) -> bool:
