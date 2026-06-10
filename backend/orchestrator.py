@@ -315,8 +315,27 @@ def _needs_device_action(message: str) -> bool:
 
 def _is_code_request(message: str) -> bool:
     msg = message.lower()
+    # Exclude writing/document tasks — these must go to the writing pipeline, not code gen
+    _writing_exclusions = [
+        "write a letter", "write an email", "write a report", "write an essay",
+        "write an application", "write a cover", "write a resignation",
+        "write a complaint", "write an apology", "write a message", "write an article",
+        "write a notice", "write a proposal", "write a memo", "write a bio",
+        "write an introduction", "write a conclusion", "write an apology",
+        "draft a", "draft an", "compose a", "compose an",
+        "write me a letter", "write me an email", "write me an application",
+        "help me write", "help me draft",
+        "application for", "formal letter", "cover letter", "resignation letter",
+        "complaint letter", "business email", "professional email",
+    ]
+    if any(w in msg for w in _writing_exclusions):
+        return False
     return any(t in msg for t in [
-        "build me", "create a", "make a", "develop a", "write a",
+        "build me", "create a", "make a", "develop a",
+        "write a script", "write a program", "write a function", "write a class",
+        "write a bot", "write a tool", "write a module", "write a server",
+        "write a crawler", "write a scraper", "write a parser", "write a game",
+        "write a cli", "write a api", "write a backend", "write a frontend",
         "build an app", "create an app", "build a website", "create a website",
         "write code for", "create a project", "build a project",
         "code for", "program for", "script for", "create the code",
