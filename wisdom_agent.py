@@ -18,6 +18,7 @@ Capabilities:
 
 Install:
     pip install fastapi uvicorn pyautogui pillow pyngrok psutil pyperclip adb-shell
+    pip install pycaw comtypes  # optional: for reliable Windows volume control
 
 Run:
     python wisdom_agent.py
@@ -1338,6 +1339,215 @@ def laptop_action(action: str, params: dict) -> ActionResult:
             return ActionResult(success=True, output=out, data={"total_gb": round(d.total/1e9,1), "free_gb": round(d.free/1e9,1)})
         ok, out = run_cmd("df -h ." if PLATFORM != "Windows" else "wmic logicaldisk get size,freespace,caption")
         return ActionResult(success=ok, output=out)
+
+
+    # ── Install App — Microsoft Store (winget) or download from browser ───
+    elif action == "install_app":
+        app_name    = params.get("app", "").strip()
+        method      = params.get("method", "auto").lower()   # auto | store | winget | browser
+        store_id    = params.get("store_id", "").strip()     # e.g. "9NBLGGH4NNS1" for Spotify
+        download_url= params.get("url", "").strip()          # direct .exe / .msi / .msix URL
+        silent      = params.get("silent", True)
+
+        if not app_name:
+            return ActionResult(success=False, error="'app' name required")
+
+        if PLATFORM != "Windows":
+            # macOS — try brew
+            if PLATFORM == "Darwin":
+                ok, out = run_cmd(f"brew install --cask {app_name.lower().replace(' ','-')}", timeout=120)
+                if not ok:
+                    ok, out = run_cmd(f"brew install {app_name.lower().replace(' ','-')}", timeout=120)
+                return ActionResult(success=ok, output=out)
+            # Linux — try apt then snap
+            ok, out = run_cmd(f"sudo apt-get install -y {app_name.lower()}", timeout=120)
+            if not ok:
+                ok, out = run_cmd(f"sudo snap install {app_name.lower()}", timeout=120)
+            return ActionResult(success=ok, output=out)
+
+        # ── Windows install strategies ──────────────────────────────
+
+        # 1. winget (fastest, safest — works for most popular apps)
+        if method in ("auto", "winget"):
+            # build search term: exact name or store_id
+            search_term = store_id if store_id else app_name
+            ok, out = run_cmd(
+                f'winget install --id "{search_term}" --silent --accept-package-agreements --accept-source-agreements',
+                timeout=180,
+            )
+            if not ok:
+                # try by name search if exact ID fails
+                ok, out = run_cmd(
+                    f'winget install --name "{app_name}" --silent --accept-package-agreements --accept-source-agreements',
+                    timeout=180,
+                )
+            if ok:
+                return ActionResult(success=True, output=f"✅ Installed {app_name} via winget")
+            if method == "winget":
+                return ActionResult(success=False, error=f"winget install failed: {out}")
+
+        # 2. Microsoft Store — open the store page for the app
+        if method in ("auto", "store") or store_id:
+            if store_id:
+                # Direct product page
+                subprocess.Popen(f"start ms-windows-store://pdp/?ProductId={store_id}", shell=True)
+                time.sleep(2.5)
+                # Use vision to click "Get" / "Install" button on the store page
+                if PYAUTOGUI_OK:
+                    vision_result = vision_act_loop(
+                        goal=f"Click the 'Get', 'Install', or 'Open' button on the Microsoft Store page for {app_name}",
+                        max_steps=6,
+                    )
+                    if vision_result.get("success"):
+                        return ActionResult(success=True, output=f"✅ Installing {app_name} from Microsoft Store")
+                return ActionResult(success=True, output=f"Microsoft Store opened for {app_name} (store ID: {store_id}) — click Get/Install to proceed")
+            else:
+                # Search in Microsoft Store
+                q = app_name.replace(" ", "%20")
+                subprocess.Popen(f"start ms-windows-store://search/?query={q}", shell=True)
+                time.sleep(2.5)
+                if PYAUTOGUI_OK:
+                    vision_result = vision_act_loop(
+                        goal=f"Find {app_name} in the search results and click on it, then click Get or Install",
+                        max_steps=8,
+                    )
+                    if vision_result.get("success"):
+                        return ActionResult(success=True, output=f"✅ Installing {app_name} from Microsoft Store")
+                return ActionResult(success=True, output=f"Microsoft Store search opened for '{app_name}' — click Get/Install to proceed")
+
+        # 3. Browser download — download installer and run silently
+        if method == "browser" or download_url:
+            if not download_url:
+                return ActionResult(success=False, error="'url' param required for browser install method")
+            import urllib.request as _ur
+            ext = download_url.split("?")[0].rsplit(".", 1)[-1].lower()
+            tmp_installer = os.path.join(tempfile.gettempdir(), f"wisdom_install_{app_name.replace(' ','_')}.{ext}")
+            try:
+                _ur.urlretrieve(download_url, tmp_installer)
+            except Exception as e:
+                return ActionResult(success=False, error=f"Download failed: {e}")
+
+            if ext in ("exe", "msi"):
+                flags = "/S /silent /quiet /norestart" if silent else ""
+                if ext == "msi":
+                    cmd = f'msiexec /i "{tmp_installer}" /qn /norestart'
+                else:
+                    cmd = f'"{tmp_installer}" {flags}'
+                ok, out = run_cmd(cmd, timeout=180)
+                return ActionResult(success=ok, output=f"✅ Installed {app_name}" if ok else out)
+            elif ext in ("msix", "msixbundle", "appx", "appxbundle"):
+                ok, out = run_cmd(
+                    f'powershell -c "Add-AppxPackage -Path \"{tmp_installer}\""',
+                    timeout=120,
+                )
+                return ActionResult(success=ok, output=f"✅ Installed {app_name}" if ok else out)
+            else:
+                # Unknown type — just launch it
+                subprocess.Popen(tmp_installer, shell=True)
+                return ActionResult(success=True, output=f"Launched installer for {app_name}")
+
+        return ActionResult(success=False, error=f"Could not install {app_name}. Try specifying method='winget', 'store', or 'browser'")
+
+    # ── Browser Task — open a website and do tasks on it via vision ──────
+    elif action == "browser_task":
+        url       = params.get("url", "").strip()
+        goal      = params.get("goal", "").strip()
+        browser   = params.get("browser", "").lower().strip()
+        max_steps = int(params.get("max_steps", 10))
+        wait_secs = float(params.get("wait", 2.5))
+
+        if not url:
+            return ActionResult(success=False, error="'url' required (the website to open)")
+        if not goal:
+            return ActionResult(success=False, error="'goal' required (what to do on the website)")
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed — install it to use browser tasks")
+
+        # Open the URL
+        _BROWSER_CMDS = {
+            "edge":    {"win": 'start msedge "{url}"',         "mac": 'open -a "Microsoft Edge" "{url}"', "lin": 'microsoft-edge "{url}"'},
+            "chrome":  {"win": 'start chrome "{url}"',         "mac": 'open -a "Google Chrome" "{url}"',  "lin": 'google-chrome "{url}"'},
+            "brave":   {"win": 'start brave "{url}"',          "mac": 'open -a "Brave Browser" "{url}"',  "lin": 'brave-browser "{url}"'},
+            "firefox": {"win": 'start firefox "{url}"',        "mac": 'open -a Firefox "{url}"',          "lin": 'firefox "{url}"'},
+        }
+        opened = False
+        if browser:
+            cmd_map = _BROWSER_CMDS.get(browser)
+            if cmd_map:
+                plat_key = "win" if PLATFORM == "Windows" else ("mac" if PLATFORM == "Darwin" else "lin")
+                try:
+                    subprocess.Popen(cmd_map[plat_key].format(url=url), shell=True)
+                    opened = True
+                except Exception:
+                    pass
+        if not opened:
+            import webbrowser
+            webbrowser.open(url)
+
+        time.sleep(wait_secs)  # Wait for page to load
+
+        # Use vision loop to accomplish the goal
+        vision_result = vision_act_loop(
+            goal=f"On the website {url}: {goal}",
+            max_steps=max_steps,
+        )
+
+        steps_summary = " → ".join(
+            s.get("action", "?") + (f"({s.get('executed','')})" if s.get("executed") else "")
+            for s in vision_result.get("steps", [])
+        )
+        if vision_result.get("success"):
+            return ActionResult(
+                success=True,
+                output=f"✅ Done on {url}: {goal}\nSteps: {steps_summary}",
+                screenshot=vision_result.get("screenshot"),
+            )
+        return ActionResult(
+            success=False,
+            error=f"Could not complete goal on {url} in {max_steps} steps.\nSteps tried: {steps_summary}",
+            screenshot=vision_result.get("screenshot"),
+        )
+
+    # ── App Task — do tasks inside any open/running app via vision ────────
+    elif action == "app_task":
+        app_name  = params.get("app", "").strip()
+        goal      = params.get("goal", "").strip()
+        max_steps = int(params.get("max_steps", 8))
+        launch    = params.get("launch", True)   # open the app first if not running?
+
+        if not goal:
+            return ActionResult(success=False, error="'goal' required (what to do in the app)")
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed — required for app tasks")
+
+        # Optionally open / focus the app first
+        if app_name and launch:
+            open_result = laptop_action("open_app", {"app": app_name})
+            time.sleep(1.5)
+            if not open_result.success:
+                # Try to focus existing window
+                find_window(app_name)
+                time.sleep(0.5)
+
+        full_goal = f"In {app_name}: {goal}" if app_name else goal
+        vision_result = vision_act_loop(goal=full_goal, max_steps=max_steps)
+
+        steps_summary = " → ".join(
+            s.get("action", "?") + (f"({s.get('executed','')})" if s.get("executed") else "")
+            for s in vision_result.get("steps", [])
+        )
+        if vision_result.get("success"):
+            return ActionResult(
+                success=True,
+                output=f"✅ Done in {app_name or 'app'}: {goal}\nSteps: {steps_summary}",
+                screenshot=vision_result.get("screenshot"),
+            )
+        return ActionResult(
+            success=False,
+            error=f"Could not complete in {app_name or 'app'}: {goal}\nSteps tried: {steps_summary}",
+            screenshot=vision_result.get("screenshot"),
+        )
+
 
     # ── Unknown ───────────────────────────────────────────────
     else:
