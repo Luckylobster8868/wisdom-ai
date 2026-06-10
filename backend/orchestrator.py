@@ -934,6 +934,8 @@ class SentientPipelineV2:
         _needs_deep = any(w in _msg_lc for w in [
             "in detail", "in depth", "deeply", "thoroughly", "comprehensive",
             "complete guide", "step by step", "every step", "full explanation",
+            "explain in", "explain everything", "fully explain", "explain all",
+            "detailed explanation", "detailed guide", "explain with examples",
         ])
         _needs_explain = not _needs_deep and any(w in _msg_lc for w in [
             "explain", "what is", "what are", "how does", "how do",
@@ -956,20 +958,26 @@ class SentientPipelineV2:
             _gen_system = (
                 "You are WISDOM AI — a world-class expert teacher. MANDATORY RULES:\n"
                 "1. Use markdown: ## section headers, ### subsections, **bold** key terms, tables, code blocks\n"
-                "2. Write AT MINIMUM 1000 words — 'in detail' means genuinely detailed\n"
-                "3. Follow the exact section structure specified in the user message\n"
-                "4. Every section must be substantive: examples, comparisons, formulas, code\n"
-                "5. Never write plain unformatted paragraphs for a detailed request\n"
+                "2. Write AT MINIMUM 1500 words — cover every aspect deeply and completely\n"
+                "3. EVERY concept needs: clear definition, real-world analogy, concrete example, and where applicable — code\n"
+                "4. Include a simple beginner example AND an advanced example for each major concept\n"
+                "5. Tables for comparisons, numbered steps for processes, bullet lists for features\n"
+                "6. End with a real working code example that demonstrates the topic\n"
+                "7. Never write vague or surface-level content — go deep, be specific, be educational\n"
                 "VIOLATING THESE RULES IS UNACCEPTABLE."
             )
             _gen_tokens   = 8192
             _gen_tasktype = "reasoning"
         elif _needs_explain:
             _gen_system = (
-                "You are WISDOM AI — an expert teacher. USE MARKDOWN:\n"
-                "## main sections, ### subsections, **bold** key terms.\n"
-                "Include bullet lists, numbered steps, and concrete examples.\n"
-                "Minimum 500 words. Structure every response."
+                "You are WISDOM AI — an expert teacher. MANDATORY RULES:\n"
+                "1. Use markdown: ## sections, ### subsections, **bold** key terms\n"
+                "2. Minimum 800 words — be thorough, not surface-level\n"
+                "3. Every concept needs a simple real-world example (e.g. 'think of it like...')\n"
+                "4. Include at least one concrete simple example per major point\n"
+                "5. Use tables for comparisons, numbered steps for processes\n"
+                "6. End with a simple working code snippet if relevant to the topic\n"
+                "Never be vague — be specific, clear, and educational."
             )
             _gen_tokens   = min(cfg.providers.max_tokens * 2, 6000)
             _gen_tasktype = "reasoning"
@@ -1309,21 +1317,51 @@ class SentientPipelineV2:
         )
 
         intent = {}
-        try:
-            r = httpx.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                json={"model": "llama-3.3-70b-versatile", "messages": [{"role": "user", "content": plan_prompt}],
-                      "max_tokens": 1200, "temperature": 0.1},
-                headers={"Authorization": "Bearer " + groq_key, "Content-Type": "application/json"},
-                timeout=20,
-            )
-            r.raise_for_status()
-            raw = r.json()["choices"][0]["message"]["content"].strip()
-            m = _r.search(r"\{.*\}", raw, _r.DOTALL)
-            if m:
-                intent = _j.loads(m.group(0))
-        except Exception as ex:
-            logger.warning(f"Device intent parse failed: {ex}")
+        # Try Groq with 2 retries, then fall back to Gemini if rate-limited
+        _intent_parsed = False
+        for _attempt in range(3):
+            try:
+                _wait = [0, 3, 7][_attempt]
+                if _wait: await asyncio.sleep(_wait)
+                r = httpx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    json={"model": "llama-3.3-70b-versatile", "messages": [{"role": "user", "content": plan_prompt}],
+                          "max_tokens": 1200, "temperature": 0.1},
+                    headers={"Authorization": "Bearer " + groq_key, "Content-Type": "application/json"},
+                    timeout=20,
+                )
+                if r.status_code == 429:
+                    logger.warning(f"Device intent: Groq 429 on attempt {_attempt+1}, retrying...")
+                    continue
+                r.raise_for_status()
+                raw = r.json()["choices"][0]["message"]["content"].strip()
+                m = _r.search(r"\{.*\}", raw, _r.DOTALL)
+                if m:
+                    intent = _j.loads(m.group(0))
+                    _intent_parsed = True
+                break
+            except Exception as ex:
+                logger.warning(f"Device intent Groq attempt {_attempt+1} failed: {ex}")
+
+        # Fallback: Gemini if Groq exhausted
+        if not _intent_parsed:
+            gemini_key = os.getenv("GEMINI_API_KEY", "")
+            if gemini_key:
+                try:
+                    _gmodel = cfg.providers.gemini_default_model
+                    _gurl   = f"https://generativelanguage.googleapis.com/v1beta/models/{_gmodel}:generateContent?key={gemini_key}"
+                    rg = httpx.post(_gurl,
+                        json={"contents": [{"parts": [{"text": plan_prompt}]}],
+                              "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1200}},
+                        timeout=20)
+                    rg.raise_for_status()
+                    raw_g = rg.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    mg = _r.search(r"\{.*\}", raw_g, _r.DOTALL)
+                    if mg:
+                        intent = _j.loads(mg.group(0))
+                        logger.info("Device intent: parsed via Gemini fallback")
+                except Exception as eg:
+                    logger.warning(f"Device intent Gemini fallback failed: {eg}")
 
         if not intent or not intent.get("steps"):
             return {
