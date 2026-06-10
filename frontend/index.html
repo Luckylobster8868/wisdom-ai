@@ -133,9 +133,11 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .aibub h4{font-size:13px;font-weight:600;color:var(--text2);margin:12px 0 4px}
 .aibub ul,.aibub ol{padding-left:20px;margin:5px 0 10px}.aibub li{margin-bottom:4px}
 .aibub strong{color:var(--text);font-weight:600}.aibub em{color:var(--text2)}
-.aibub table{width:100%;border-collapse:collapse;margin:10px 0;font-size:13px}
-.aibub td,.aibub th{padding:7px 10px;border:1px solid var(--border2);text-align:left}
-.aibub th{background:var(--surface2);color:var(--text2);font-weight:500;font-size:12px}
+.aibub table{width:100%;border-collapse:collapse;margin:10px 0;font-size:13px;border:1px solid var(--border2);border-radius:8px;overflow:hidden}
+.aibub td,.aibub th{padding:8px 12px;border:1px solid var(--border2);text-align:left}
+.aibub thead tr{background:var(--surface2)}
+.aibub th{color:var(--text2);font-weight:600;font-size:12px;letter-spacing:.3px}
+.aibub tbody tr:nth-child(even){background:rgba(255,255,255,.02)}
 .aibub code{background:var(--surface2);border:1px solid var(--border2);padding:1px 5px;border-radius:4px;font-family:var(--mono);font-size:12px;color:#e0e7ff}
 .aibub pre code{background:none;border:none;padding:0;color:inherit}
 .aibub blockquote{border-left:2px solid var(--border2);padding-left:12px;color:var(--text3);margin:8px 0}
@@ -935,12 +937,20 @@ function md(text){
   text=text.replace(/^### (.+)$/gm,"<h3>$1</h3>");
   text=text.replace(/^## (.+)$/gm,"<h2>$1</h2>");
   text=text.replace(/^# (.+)$/gm,"<h2>$1</h2>");
-  // tables
-  text=text.replace(/^\|(.+)\|$/gm,(_,row)=>{
-    if(row.includes("---"))return"";
-    return"<tr>"+row.split("|").map(c=>`<td>${c.trim()}</td>`).join("")+"</tr>";
+  // tables — proper header row detection
+  text=text.replace(/((?:^\|.+\|[ \t]*\n?)+)/gm, block => {
+    const lines = block.trim().split('\n').filter(l => l.trim().startsWith('|'));
+    if(!lines.length) return block;
+    let html = '<table>', firstData = true;
+    for(const line of lines){
+      const cells = line.split('|').slice(1,-1).map(c=>c.trim());
+      if(cells.every(c=>/^[-: ]+$/.test(c))) continue;
+      if(firstData){ html+='<thead><tr>'+cells.map(c=>`<th>${c}</th>`).join('')+'</tr></thead><tbody>'; firstData=false; }
+      else { html+='<tr>'+cells.map(c=>`<td>${c}</td>`).join('')+'</tr>'; }
+    }
+    if(!firstData) html+='</tbody>';
+    return html+'</table>';
   });
-  text=text.replace(/(<tr>[\s\S]*?<\/tr>\n?)+/g,m=>`<table>${m}</table>`);
   // lists
   text=text.replace(/^[•\-\*] (.+)$/gm,"<li>$1</li>");
   text=text.replace(/^\d+\. (.+)$/gm,"<li>$1</li>");
@@ -1219,12 +1229,16 @@ function addAI(data){
     bub.appendChild(g);
   }
 
-  // ZIP button if code in response
-  if(bub.querySelector(".cblock")){
-    const zb=document.createElement("a");zb.className="zipbtn";zb.href="#";
-    zb.innerHTML=`<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download as ZIP`;
-    zb.onclick=e=>{e.preventDefault();genZip(data._userMsg||"");};
-    bub.appendChild(zb);
+  // ZIP button only if user explicitly requested a download/zip
+  {
+    const userMsg=(data._userMsg||"").toLowerCase();
+    const wantsZip=userMsg.includes("zip")||userMsg.includes("download")||userMsg.includes("save as")||userMsg.includes("export");
+    if(wantsZip && bub.querySelector(".cblock")){
+      const zb=document.createElement("a");zb.className="zipbtn";zb.href="#";
+      zb.innerHTML=`<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download as ZIP`;
+      zb.onclick=e=>{e.preventDefault();genZip(data._userMsg||"");};
+      bub.appendChild(zb);
+    }
   }
 
   cont.appendChild(bub);
