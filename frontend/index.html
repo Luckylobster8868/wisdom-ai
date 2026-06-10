@@ -2031,51 +2031,40 @@ pause
 }
 
 function agentMakeProtocolSetup(agentPath){
-  // This bat: 1) creates the silent launcher VBS, 2) writes the .reg for wisdom-agent:// URI
-  const dir = agentPath.includes('\\') ? agentPath.substring(0, agentPath.lastIndexOf('\\')) : '%~dp0';
-  const vbsPath = dir + '\\wisdom_agent_silent.vbs';
-  return `@echo off
-:: Wisdom Agent — One-Time Auto-Launch Setup
-:: Run this ONCE as Administrator.
-:: After this, clicking the Orb or saying "Hey Wisdom" auto-starts the agent silently.
-
-set AGENT_PATH=${agentPath}
-set VBS_PATH=${vbsPath}
-
-echo Creating silent launcher...
-(
-  echo Set WshShell = CreateObject^("WScript.Shell"^)
-  echo WshShell.Run "cmd /c cd /d \"${dir}\" ^& python ^"${agentPath}^"", 0, False
-) > "%VBS_PATH%"
-
-echo Registering wisdom-agent:// protocol...
-(
-  echo Windows Registry Editor Version 5.00
-  echo.
-  echo [HKEY_CLASSES_ROOT\wisdom-agent]
-  echo @="URL:Wisdom Agent Protocol"
-  echo "URL Protocol"=""
-  echo.
-  echo [HKEY_CLASSES_ROOT\wisdom-agent\shell]
-  echo.
-  echo [HKEY_CLASSES_ROOT\wisdom-agent\shell\open]
-  echo.
-  echo [HKEY_CLASSES_ROOT\wisdom-agent\shell\open\command]
-  echo @="\"wscript.exe\" \"${vbsPath}\""
-) > "%TEMP%\wisdom_agent_protocol.reg"
-
-reg import "%TEMP%\wisdom_agent_protocol.reg"
-
-echo.
-echo  Setup complete!
-echo  The Wisdom Agent will now auto-start silently whenever you:
-echo    - Click the Orb in Wisdom
-echo    - Say "Hey Wisdom"
-echo.
-echo  Starting agent now for this session...
-wscript.exe "%VBS_PATH%"
-timeout /t 3 >nul
-`;
+  var bs='\\', dir=agentPath.lastIndexOf(bs)>=0?agentPath.substring(0,agentPath.lastIndexOf(bs)):'%~dp0';
+  var vbsPath=dir+bs+'wisdom_agent_silent.vbs';
+  var L=[];
+  L.push('@echo off');
+  L.push(':: Wisdom Agent Setup - Run as Administrator ONCE');
+  L.push(':: After this, Orb + Hey Wisdom auto-start the agent silently.');
+  L.push('');
+  L.push('echo Creating silent VBS launcher...');
+  L.push('(');
+  L.push('  echo Set WshShell = CreateObject("WScript.Shell")');
+  L.push('  echo WshShell.Run "cmd /c cd /d \"'+dir+'\" ^& python \"'+agentPath+'\"", 0, False');
+  L.push(') > "'+vbsPath+'"');
+  L.push('');
+  L.push('echo Registering wisdom-agent:// URL protocol in Windows Registry...');
+  L.push('set "REG=%TEMP%\\wisdom_proto.reg"');
+  L.push('(');
+  L.push('  echo Windows Registry Editor Version 5.00');
+  L.push('  echo.');
+  L.push('  echo [HKEY_CLASSES_ROOT\\wisdom-agent]');
+  L.push('  echo @="URL:Wisdom Agent Protocol"');
+  L.push('  echo "URL Protocol"=""');
+  L.push('  echo.');
+  L.push('  echo [HKEY_CLASSES_ROOT\\wisdom-agent\\shell\\open\\command]');
+  L.push('  echo @="\\"wscript.exe\\" \\"'+vbsPath+'\\""');
+  L.push(') > "%REG%"');
+  L.push('reg import "%REG%"');
+  L.push('if %errorlevel% neq 0 (echo ERROR: Run as Admin ^& pause ^& exit /b 1)');
+  L.push('');
+  L.push('echo.');
+  L.push('echo  Done! Orb click and Hey Wisdom will now auto-start the agent silently.');
+  L.push('echo  Starting agent for this session...');
+  L.push('wscript.exe "'+vbsPath+'"');
+  L.push('timeout /t 3 >nul');
+  return L.join('\n');
 }
 
 function agentDownload(filename, text){
