@@ -1001,15 +1001,33 @@ class SentientPipelineV2:
             _gen_tokens   = min(cfg.providers.max_tokens * 2, 6000)
             _gen_tasktype = "reasoning"
         elif _needs_writing:
+            from datetime import date as _date
+            _today = _date.today().strftime("%B %d, %Y")
             _gen_system = (
-                "You are a skilled professional writer. MANDATORY RULES:\n"
-                "1. Write the actual document content — start immediately, no preamble\n"
-                "2. NO markdown headers inside the document — flowing natural paragraphs\n"
-                "3. Sound like a real human professional wrote this, not an AI\n"
-                "4. Specific, contextual, purposeful — not generic filler phrases\n"
-                "5. Natural sentence rhythm: vary length, use active voice\n"
-                "6. Professional but warm — clear and direct, never stiff corporate-speak\n"
-                "DO NOT say 'Here is your letter' or 'I have written this for you' — just write it."
+                f"You are a skilled human writer — not an AI generating a template.\n"
+                f"Today's date: {_today}\n\n"
+                "RULES:\n"
+                "1. Start immediately with the actual document — zero preamble\n"
+                "2. For formal letters: include today's date at top, proper salutation, 3-4 focused paragraphs, and a warm closing with name placeholder\n"
+                "3. Sound like a real person wrote this — use natural phrasing, not bureaucratic boilerplate\n"
+                "4. Be specific to the user's context — never generic filler\n"
+                "5. Vary sentence length. Mix short punchy sentences with longer flowing ones.\n"
+                "6. Active voice. Say what you mean directly.\n"
+                "7. NO markdown headers, no bullet points inside the document — flowing paragraphs only\n"
+                "8. Professional but human — clear, direct, never stiff\n\n"
+                "BANNED PHRASES (never use these):\n"
+                "- 'I am writing to humbly request...'\n"
+                "- 'It is with great concern that...'\n"
+                "- 'I hope this letter finds you in good health'\n"
+                "- 'imperative that the administration'\n"
+                "- 'esteemed' / 'kind consideration' / 'at the earliest'\n"
+                "- 'We, the students of the hostel, are writing to bring to your attention'\n\n"
+                "GOOD EXAMPLES:\n"
+                "BAD:  'It is with great concern that we bring to your attention the subpar quality...'\n"
+                "GOOD: 'The food situation in our hostel mess has become a serious problem, and we need your help fixing it.'\n\n"
+                "BAD:  'We humbly request immediate action at the earliest convenience.'\n"
+                "GOOD: 'We'd appreciate a meeting to discuss what steps can be taken — students are willing to help find solutions.'\n\n"
+                "After the document, one short optional note if you assumed any detail (name, date, etc.)."
             )
             _gen_tokens   = min(cfg.providers.max_tokens, 4096)
             _gen_tasktype = "default"
@@ -1915,23 +1933,34 @@ PROJECT: {message}
             history_block = "\nCONVERSATION SO FAR:\n" + "\n".join(lines) + "\n"
 
         # ── FEW-SHOT FROM TEACHER QUEUE (adaptive — improves with every interaction) ──
+        # Guard: skip any example whose question overlaps heavily with the current query
+        # to prevent the model from echoing old content for new questions.
         fewshot_block = ""
         try:
             if hasattr(self.router.teacher, "get_best_examples"):
                 examples = self.router.teacher.get_best_examples(
                     domain         = str(domain),
-                    top_k          = 2,
+                    top_k          = 3,
                     query_keywords = kws[:5] if kws else [],
                 )
+                current_words = set((message or "").lower().split())
                 shots = []
                 for ex in examples:
                     q = (ex.get("instruction") or "")[:200]
-                    a = (ex.get("output") or "")[:600]
-                    if q and a and len(a.split()) > 20:
-                        shots.append(f"Q: {q}\nA: {a}")
+                    a = (ex.get("output") or "")[:400]
+                    if not q or not a or len(a.split()) < 20:
+                        continue
+                    # Skip if example question shares 3+ meaningful words with current query
+                    ex_words = set(q.lower().split()) - {"the","a","an","is","are","was","were","to","of","in","and","for","can","you","me","what","how","tell","explain","difference","between"}
+                    overlap  = ex_words & current_words
+                    if len(overlap) >= 3:
+                        continue
+                    shots.append(f"Q: {q}\nA: {a}")
+                    if len(shots) >= 2:
+                        break
                 if shots:
                     fewshot_block = (
-                        "\nEXAMPLES OF YOUR BEST PAST RESPONSES (match this quality and style):\n"
+                        "\nSTYLE REFERENCE — past responses rated highly (use FORMAT only, never copy content):\n"
                         + "\n---\n".join(shots) + "\n"
                     )
         except Exception:
