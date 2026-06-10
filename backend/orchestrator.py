@@ -436,6 +436,7 @@ Return ONLY this JSON, nothing before or after:
         max_tokens:  int   = 0,
         domain:      str   = "general",
         timeout:     float = 25.0,
+        system:      str   = "",    # ← System message enforces structure/format
     ) -> str:
         """
         Entry point — called by orchestrator.
@@ -477,6 +478,7 @@ Return ONLY this JSON, nothing before or after:
                 temperature = temperature,
                 max_tokens  = max_tok,
                 domain      = domain,
+                system      = system,   # ← Pass system message through
             )
 
         logger.info("Own model stage 1 complete", extra={"words": len(raw_response.split())})
@@ -539,6 +541,7 @@ Return ONLY this JSON, nothing before or after:
             temperature = temperature,
             max_tokens  = max_tok,
             domain      = domain,
+            system      = system,   # ← Pass system message through here too
         )
 
     def _save_training_pair(
@@ -907,6 +910,76 @@ class SentientPipelineV2:
                     images        = images,
                 )
 
+        # ── Generation quality settings — each mode needs different enforcement ──
+        _msg_lc = request.message.lower()
+        _needs_deep = any(w in _msg_lc for w in [
+            "in detail", "in depth", "deeply", "thoroughly", "comprehensive",
+            "complete guide", "step by step", "every step", "full explanation",
+        ])
+        _needs_explain = not _needs_deep and any(w in _msg_lc for w in [
+            "explain", "what is", "what are", "how does", "how do",
+            "teach me", "tell me about", "describe", "overview of",
+        ])
+        _needs_writing = not _needs_deep and not _needs_explain and any(w in _msg_lc for w in [
+            "write a letter", "write an email", "write a report", "write an essay",
+            "write an application", "write a cover", "write a resignation",
+            "write a complaint", "draft a", "draft an", "compose a", "compose an",
+            "write me a", "cover letter", "resignation letter", "formal letter",
+            "business email", "write about", "write an article",
+        ])
+        _needs_document = any(w in _msg_lc for w in [
+            "make a pdf", "create a pdf", "save as pdf", "generate pdf",
+            "make a word", "create a word", "word document", "make a document",
+            "make a presentation", "create a presentation",
+        ])
+
+        if _needs_deep:
+            _gen_system = (
+                "You are WISDOM AI — a world-class expert teacher. MANDATORY RULES:\n"
+                "1. Use markdown: ## section headers, ### subsections, **bold** key terms, tables, code blocks\n"
+                "2. Write AT MINIMUM 1000 words — 'in detail' means genuinely detailed\n"
+                "3. Follow the exact section structure specified in the user message\n"
+                "4. Every section must be substantive: examples, comparisons, formulas, code\n"
+                "5. Never write plain unformatted paragraphs for a detailed request\n"
+                "VIOLATING THESE RULES IS UNACCEPTABLE."
+            )
+            _gen_tokens   = 8192
+            _gen_tasktype = "reasoning"
+        elif _needs_explain:
+            _gen_system = (
+                "You are WISDOM AI — an expert teacher. USE MARKDOWN:\n"
+                "## main sections, ### subsections, **bold** key terms.\n"
+                "Include bullet lists, numbered steps, and concrete examples.\n"
+                "Minimum 500 words. Structure every response."
+            )
+            _gen_tokens   = min(cfg.providers.max_tokens * 2, 6000)
+            _gen_tasktype = "reasoning"
+        elif _needs_writing:
+            _gen_system = (
+                "You are a skilled professional writer. MANDATORY RULES:\n"
+                "1. Write the actual document content — start immediately, no preamble\n"
+                "2. NO markdown headers inside the document — flowing natural paragraphs\n"
+                "3. Sound like a real human professional wrote this, not an AI\n"
+                "4. Specific, contextual, purposeful — not generic filler phrases\n"
+                "5. Natural sentence rhythm: vary length, use active voice\n"
+                "6. Professional but warm — clear and direct, never stiff corporate-speak\n"
+                "DO NOT say 'Here is your letter' or 'I have written this for you' — just write it."
+            )
+            _gen_tokens   = min(cfg.providers.max_tokens, 4096)
+            _gen_tasktype = "default"
+        elif _needs_document:
+            _gen_system = (
+                "You are a professional document writer. Write the complete, formatted document.\n"
+                "Include proper title, date, sections, and closing as appropriate.\n"
+                "Write it fully — no placeholders. End with one line offering to save as PDF or Word."
+            )
+            _gen_tokens   = min(cfg.providers.max_tokens, 4096)
+            _gen_tasktype = "default"
+        else:
+            _gen_system   = ""
+            _gen_tokens   = cfg.providers.max_tokens
+            _gen_tasktype = "vision" if is_mm else "default"
+
         # ── Generation loop ─────────────────────────────────────────────────
         final_response = ""
         revision_count = 0
@@ -928,12 +1001,13 @@ class SentientPipelineV2:
                 final_response = await asyncio.wait_for(
                     loop.run_in_executor(
                         None,
-                        lambda gp=gen_prompt: self.parallel.run_parallel(
+                        lambda gp=gen_prompt, gs=_gen_system, gt=_gen_tokens, gtt=_gen_tasktype: self.parallel.run_parallel(
                             prompt      = gp,
-                            task_type   = "vision" if is_mm else "default",
+                            task_type   = gtt,
                             temperature = cog.generation_temperature,
-                            max_tokens  = cfg.providers.max_tokens,
+                            max_tokens  = gt,
                             domain      = str(domain),
+                            system      = gs,
                         )
                     ),
                     timeout=55.0,
@@ -1132,7 +1206,7 @@ class SentientPipelineV2:
             "  get_clipboard(), set_clipboard(text)\n"
             "  open_url(url)  ← for opening a SPECIFIC known URL only\n"
             "  search_web(query, engine)  ← engine: google | youtube | github (opens results page)\n"
-            "  play_media(query, service)  ← *** USE THIS for music/video/YouTube tasks — opens search AND clicks first result automatically. service: youtube | spotify\n"
+            "  play_media(query, service, browser)  ← *** USE THIS for music/video/YouTube tasks — opens search AND clicks first result automatically. service: youtube | spotify. browser: edge | chrome | brave | firefox (pass this if user specifies a browser)\n"
             "  vision_act(goal, max_steps)  ← *** USE THIS when you need to click/interact with screen elements you can SEE but can't target blindly\n"
             "  system_info(), list_processes(), focus_window(title), notify(title, message)\n"
             "  pip_install(package), git(subcmd, args, cwd), wait(seconds)\n"
@@ -1474,10 +1548,31 @@ PROJECT: {message}
             "in detail","in depth","deeply","thoroughly","comprehensive","technical",
             "advanced","step by step","every step","full explanation","complete guide",
         ])
+        is_writing  = (
+            not is_code and not is_explain and not is_deep and
+            any(w in msg_lower for w in [
+                "write a letter","write an email","write a report","write an essay",
+                "write an application","write a cover letter","write a resignation",
+                "write a complaint","write an apology","write a message","write an article",
+                "write a bio","write a proposal","write a memo","write a notice",
+                "draft a","draft an","compose a","compose an",
+                "write me a","write me an","help me write","help me draft",
+                "application for job","application for leave","application for admission",
+                "cover letter for","resignation letter","complaint letter",
+                "formal letter","business email","professional email",
+                "write to ","write about","write an introduction","write a conclusion",
+            ])
+        )
+        is_document = any(w in msg_lower for w in [
+            "make a pdf","create a pdf","save as pdf","generate pdf","export pdf",
+            "make a word","create a word doc","word document","make a .docx",
+            "make a document","create a document","make a report file",
+            "make a presentation","create a presentation","make a ppt","make slides",
+        ])
         is_code     = any(w in msg_lower for w in [
             "write code","write a","create a","build a","make a","script",
             "function that","class that","implement","program that",
-        ]) and not is_explain
+        ]) and not is_explain and not is_writing
         is_simple   = (
             word_count <= 15 and not is_explain and not is_deep and not is_code and not is_joke
         )
@@ -1561,6 +1656,43 @@ PROJECT: {message}
                 "MODE: CASUAL\n"
                 "2-3 sentences. Conversational. No headers, no bullets, no structure.\n"
                 "Like a smart friend texting, not a document."
+            )
+        elif is_document:
+            mode_instruction = (
+                "MODE: DOCUMENT CREATION\n"
+                "The user wants a real, complete, saveable document.\n"
+                "\n"
+                "RULES:\n"
+                "- Write the FULL document content from first word to last\n"
+                "- Use appropriate document structure: title, date, sections, signatures as needed\n"
+                "- Professional, well-formatted, ready to save or print\n"
+                "- No meta-commentary — don't say 'Here is your document', just write it\n"
+                "- At the END (on a new line after ---), write ONE sentence:\n"
+                "  'Say \"save as PDF\" or \"save as Word\" to save this to your device.'\n"
+            )
+        elif is_writing:
+            mode_instruction = (
+                "MODE: PROFESSIONAL WRITING\n"
+                "Write the ACTUAL document — the complete letter/email/essay/report itself.\n"
+                "\n"
+                "CRITICAL RULES:\n"
+                "1. Write it NOW — start immediately with the actual content\n"
+                "2. NO meta-commentary: never say 'Here is your letter' or 'I've written this for you'\n"
+                "3. Sound like a skilled human wrote it — not an AI generating text\n"
+                "4. Appropriate format: proper salutation + body + closing for letters; title + sections for reports\n"
+                "5. Specific and contextual — use details from the user's request, not generic filler\n"
+                "6. Natural sentence rhythm — vary length, active voice, purposeful word choice\n"
+                "7. ZERO markdown headers inside the document body — flowing paragraphs only\n"
+                "8. Professional = clear, warm, and direct — not stiff corporate-speak\n"
+                "\n"
+                "AFTER the document, a single optional line: one brief note if a key detail was assumed.\n"
+                "\n"
+                "EXAMPLES OF TONE:\n"
+                "BAD:  'I am writing to humbly request your esteemed consideration...'\n"
+                "GOOD: 'I'm writing to apply for the Software Engineer role at your company.'\n"
+                "\n"
+                "BAD:  'It is with utmost regret that I hereby tender my resignation...'\n"
+                "GOOD: 'This letter is to formally notify you of my resignation, effective [date].'"
             )
         elif is_deep:
             mode_instruction = (
@@ -1653,22 +1785,24 @@ PROJECT: {message}
                 lines.append(f"{role}: {msg.content[:400]}")
             history_block = "\nCONVERSATION SO FAR:\n" + "\n".join(lines) + "\n"
 
-        # ── FEW-SHOT FROM TEACHER QUEUE ────────────────────────────────────
+        # ── FEW-SHOT FROM TEACHER QUEUE (adaptive — improves with every interaction) ──
         fewshot_block = ""
         try:
             if hasattr(self.router.teacher, "get_best_examples"):
                 examples = self.router.teacher.get_best_examples(
-                    domain=str(domain), top_k=2
+                    domain         = str(domain),
+                    top_k          = 2,
+                    query_keywords = kws[:5] if kws else [],
                 )
                 shots = []
                 for ex in examples:
-                    q = (ex.get("instruction") or "")[:150]
-                    a = (ex.get("output") or "")[:500]
+                    q = (ex.get("instruction") or "")[:200]
+                    a = (ex.get("output") or "")[:600]
                     if q and a and len(a.split()) > 20:
                         shots.append(f"Q: {q}\nA: {a}")
                 if shots:
                     fewshot_block = (
-                        "\nEXAMPLES OF GOOD RESPONSES (match this quality):\n"
+                        "\nEXAMPLES OF YOUR BEST PAST RESPONSES (match this quality and style):\n"
                         + "\n---\n".join(shots) + "\n"
                     )
         except Exception:
