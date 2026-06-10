@@ -32,13 +32,14 @@ _VISUAL_TRIGGERS = [
     "circuit", "cell", "molecule", "atom", "dna", "brain",
     "geography", "map", "country", "city", "landmark",
     "animal", "plant", "species", "ecosystem",
-    "art", "painting", "architecture", "monument", "museum",
+    "art", "painting", "monument", "museum",
     "recipe", "food", "dish", "cuisine",
     "sport", "exercise", "technique", "pose",
     "theory", "concept", "model", "framework",
     "black hole", "solar system", "planet", "galaxy",
     "mountain", "ocean", "river", "forest",
     "invention", "technology", "device", "mechanism",
+    "in detail", "in depth", "detail",
 ]
 
 # Topics where images add zero value — never show
@@ -94,16 +95,15 @@ def _clean_query(query: str) -> Optional[str]:
     """
     q = query.lower().strip()
     for phrase in [
-        "explain", "what is", "what are", "how does", "how do",
+        "can you explain", "explain", "what is", "what are", "how does", "how do",
         "teach me about", "tell me about", "describe", "show me",
-        "give me an overview of", "overview of", "can you explain",
+        "give me an overview of", "overview of", "can you",
         "please explain", "help me understand", "in detail", "in depth",
         "i said", "i mean", "by that", "more about",
     ]:
         q = q.replace(phrase, "").strip()
     q = re.sub(r'[?.!,;:]+$', '', q).strip()
 
-    # Guard: if cleaned query is < 3 characters or just stop words, reject it
     meaningful_words = [
         w for w in q.split()
         if len(w) > 2 and w not in {
@@ -117,10 +117,59 @@ def _clean_query(query: str) -> Optional[str]:
     return q or None
 
 
+def _search_wikimedia(query: str, max_images: int = 3) -> list[dict]:
+    """
+    Free Wikimedia/Wikipedia image search — no API key required, no rate limits.
+    Great for educational topics.
+    """
+    try:
+        resp = httpx.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": query,
+                "gsrlimit": 5,
+                "prop": "pageimages|info",
+                "piprop": "thumbnail|original",
+                "pithumbsize": 400,
+                "inprop": "url",
+                "format": "json",
+                "origin": "*",
+            },
+            timeout=6,
+            headers={"User-Agent": "WisdomAI/1.0 (educational assistant)"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        pages = data.get("query", {}).get("pages", {})
+        images = []
+        for page in pages.values():
+            thumb = page.get("thumbnail", {})
+            original = page.get("original", {})
+            url = original.get("source") or thumb.get("source", "")
+            if not url:
+                continue
+            images.append({
+                "url":       url,
+                "thumbnail": thumb.get("source", url),
+                "title":     page.get("title", query),
+                "source":    page.get("fullurl", "https://en.wikipedia.org"),
+            })
+            if len(images) >= max_images:
+                break
+        if images:
+            logger.info(f"Image search (Wikimedia): {len(images)} results for '{query}'")
+        return images
+    except Exception as e:
+        logger.debug(f"Wikimedia image search failed: {e}")
+        return []
+
+
 def _search_ddg_images(query: str, max_images: int = 3) -> list[dict]:
     """
-    Free DuckDuckGo image search — no API key required.
-    Used as fallback when SERPER_API_KEY is not set.
+    DuckDuckGo image search fallback — may be rate-limited.
+    Falls back to Wikimedia if unavailable.
     """
     try:
         from duckduckgo_search import DDGS
@@ -144,14 +193,14 @@ def _search_ddg_images(query: str, max_images: int = 3) -> list[dict]:
                 break
         return images
     except Exception as e:
-        logger.debug(f"DDG image search failed: {e}")
-        return []
+        logger.debug(f"DDG image search failed: {e} — trying Wikimedia fallback")
+        return _search_wikimedia(query, max_images)
 
 
 def get_topic_images(query: str, response_text: str = "", max_images: int = 3) -> list[dict]:
     """
     Search for relevant images. Returns [] if topic doesn't need visuals.
-    Tries Serper first (SERPER_API_KEY env var), falls back to DuckDuckGo (free, no key).
+    Priority: Serper (paid, best) → DuckDuckGo (free) → Wikimedia (free, educational).
     Never crashes the response pipeline.
     """
     if not should_search_images(query, response_text):
@@ -159,52 +208,50 @@ def get_topic_images(query: str, response_text: str = "", max_images: int = 3) -
 
     search_query = _clean_query(query)
     if not search_query or len(search_query.strip()) < 3:
-        return []   # Query too vague after stripping question words
+        return []
 
     serper_key = os.getenv("SERPER_API_KEY", "")
-    if not serper_key:
-        # Free fallback — DuckDuckGo images, no key needed
-        return _search_ddg_images(search_query, max_images)
+    if serper_key:
+        try:
+            resp = httpx.post(
+                "https://google.serper.dev/images",
+                json={"q": search_query, "num": max_images + 2, "gl": "us", "hl": "en"},
+                headers={
+                    "X-API-KEY": serper_key,
+                    "Content-Type": "application/json",
+                },
+                timeout=6,
+            )
+            resp.raise_for_status()
+            data = resp.json()
 
-    try:
-        resp = httpx.post(
-            "https://google.serper.dev/images",
-            json={"q": search_query, "num": max_images + 2, "gl": "us", "hl": "en"},
-            headers={
-                "X-API-KEY": serper_key,
-                "Content-Type": "application/json",
-            },
-            timeout=6,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+            images = []
+            for item in data.get("images", []):
+                img_url   = item.get("imageUrl", "")
+                title     = item.get("title", "")
+                source    = item.get("source", "")
+                thumb_url = item.get("thumbnailUrl", img_url)
+                if not img_url or not title:
+                    continue
+                if any(bad in img_url for bad in ["placeholder", "blank", "noimage"]):
+                    continue
+                images.append({
+                    "url":       img_url,
+                    "thumbnail": thumb_url,
+                    "title":     title,
+                    "source":    source,
+                })
+                if len(images) >= max_images:
+                    break
 
-        images = []
-        for item in data.get("images", []):
-            img_url   = item.get("imageUrl", "")
-            title     = item.get("title", "")
-            source    = item.get("source", "")
-            thumb_url = item.get("thumbnailUrl", img_url)
-            if not img_url or not title:
-                continue
-            if any(bad in img_url for bad in ["placeholder", "blank", "noimage"]):
-                continue
-            images.append({
-                "url":       img_url,
-                "thumbnail": thumb_url,
-                "title":     title,
-                "source":    source,
-            })
-            if len(images) >= max_images:
-                break
+            if images:
+                logger.info(f"Image search (Serper): {len(images)} results for '{search_query}'")
+                return images
+        except Exception as e:
+            logger.debug(f"Serper image search failed: {e}")
 
-        if not images:
-            # Serper returned nothing — try DDG as secondary fallback
-            return _search_ddg_images(search_query, max_images)
-
-        logger.info(f"Image search (Serper): {len(images)} results for '{search_query}'")
-        return images
-
-    except Exception as e:
-        logger.debug(f"Serper image search failed: {e} — trying DDG fallback")
-        return _search_ddg_images(search_query, max_images)
+    # Free fallback chain: DDG → Wikimedia
+    images = _search_ddg_images(search_query, max_images)
+    if not images:
+        images = _search_wikimedia(search_query, max_images)
+    return images
