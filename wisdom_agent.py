@@ -933,6 +933,412 @@ def laptop_action(action: str, params: dict) -> ActionResult:
         except Exception as e:
             return ActionResult(success=False, error=str(e))
 
+    # ══════════════════════════════════════════════════════════════
+    # SYSTEM CONTROL ACTIONS
+    # ══════════════════════════════════════════════════════════════
+
+    # ── Set System Volume ─────────────────────────────
+    elif action == "set_volume":
+        level = max(0, min(100, int(params.get("level", 50))))
+        if PLATFORM == "Windows":
+            try:
+                from ctypes import cast, POINTER
+                from comtypes import CLSCTX_ALL
+                from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+                devices = AudioUtilities.GetSpeakers()
+                interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+                cast(interface, POINTER(IAudioEndpointVolume)).SetMasterVolumeLevelScalar(level / 100.0, None)
+                return ActionResult(success=True, output=f"Volume set to {level}%")
+            except ImportError:
+                pass
+            except Exception:
+                pass
+            ok, out = run_cmd(f'nircmd setsysvolume {int(level / 100 * 65535)}', timeout=5)
+            if ok:
+                return ActionResult(success=True, output=f"Volume set to {level}%")
+            ps = (
+                "Add-Type -TypeDefinition @'\n"
+                "using System; using System.Runtime.InteropServices;\n"
+                "[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+                "public interface IAudioEndpointVolume {\n"
+                "  int a(); int b(); int c(); int d();\n"
+                "  int SetMasterVolumeLevelScalar(float f, Guid g);\n"
+                "  int e(); int GetMasterVolumeLevelScalar(out float f);\n"
+                "  int f2(); int g2(); int h2(); int i2();\n"
+                "  int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, Guid g);\n"
+                "}\n"
+                "[Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+                "public interface IMMDeviceEnumerator { int x(); int GetDefaultAudioEndpoint(int d, int r, out IntPtr p); }\n"
+                "[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\"), ClassInterface(ClassInterfaceType.None)]\n"
+                "class MMEnumCom {}\n"
+                "'@\n"
+                "$en=[Activator]::CreateInstance([MMEnumCom]) -as [IMMDeviceEnumerator]\n"
+                "[IntPtr]$p=[IntPtr]::Zero; $en.GetDefaultAudioEndpoint(0,1,[ref]$p)|Out-Null\n"
+                "$v=[Runtime.InteropServices.Marshal]::GetObjectForIUnknown($p) -as [IAudioEndpointVolume]\n"
+                f"$v.SetMasterVolumeLevelScalar({level/100:.3f},[Guid]::Empty)|Out-Null\n"
+            )
+            with tempfile.NamedTemporaryFile('w', suffix='.ps1', delete=False, encoding='utf-8') as f:
+                f.write(ps); ps_path = f.name
+            try:
+                ok, out = run_cmd(f'powershell -ExecutionPolicy Bypass -File "{ps_path}"', timeout=12)
+            finally:
+                try: os.unlink(ps_path)
+                except: pass
+            return ActionResult(success=ok, output=f"Volume set to {level}%" if ok else out,
+                                error="" if ok else f"Audio control failed: {out}")
+        elif PLATFORM == "Darwin":
+            ok, out = run_cmd(f"osascript -e 'set volume output volume {level}'")
+            return ActionResult(success=ok, output=f"Volume set to {level}%" if ok else out)
+        else:
+            ok, out = run_cmd(f"pactl set-sink-volume @DEFAULT_SINK@ {level}%")
+            if not ok: ok, out = run_cmd(f"amixer -D pulse sset Master {level}%")
+            return ActionResult(success=ok, output=f"Volume set to {level}%" if ok else out)
+
+    # ── Mute / Unmute / Toggle Mute ───────────────────
+    elif action in ("mute_volume", "unmute_volume", "toggle_mute"):
+        mute = True if action == "mute_volume" else (False if action == "unmute_volume" else None)
+        if PLATFORM == "Windows":
+            if mute is None:
+                ok, out = run_cmd('powershell -c "$wsh=New-Object -ComObject WScript.Shell; $wsh.SendKeys([char]173)"', timeout=5)
+            else:
+                ok, out = run_cmd(f'nircmd mutesysvolume {"1" if mute else "0"}', timeout=5)
+                if not ok:
+                    ok, out = run_cmd('powershell -c "$wsh=New-Object -ComObject WScript.Shell; $wsh.SendKeys([char]173)"', timeout=5)
+        elif PLATFORM == "Darwin":
+            if mute is None: cmd = "osascript -e 'if output muted of (get volume settings) then set volume without output muted else set volume with output muted end if'"
+            elif mute: cmd = "osascript -e 'set volume with output muted'"
+            else: cmd = "osascript -e 'set volume without output muted'"
+            ok, out = run_cmd(cmd)
+        else:
+            ok, out = run_cmd("pactl set-sink-mute @DEFAULT_SINK@ toggle")
+        label = "Muted" if mute else ("Unmuted" if mute is False else "Mute toggled")
+        return ActionResult(success=True, output=label)
+
+    # ── Set Screen Brightness ─────────────────────────
+    elif action == "set_brightness":
+        level = max(0, min(100, int(params.get("level", 70))))
+        if PLATFORM == "Windows":
+            ok, out = run_cmd(
+                f'powershell -c "(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{level})"',
+                timeout=10)
+            return ActionResult(success=ok, output=f"Brightness set to {level}%" if ok else out)
+        elif PLATFORM == "Darwin":
+            ok, out = run_cmd(f"brightness {level/100:.2f}")
+            return ActionResult(success=ok, output=f"Brightness set to {level}%" if ok else out)
+        else:
+            ok, out = run_cmd(f"brightnessctl set {level}%")
+            if not ok: ok, out = run_cmd(f"xrandr --output $(xrandr | grep ' connected' | head -1 | cut -d' ' -f1) --brightness {level/100:.2f}")
+            return ActionResult(success=ok, output=f"Brightness set to {level}%" if ok else out)
+
+    # ── Set Wallpaper ─────────────────────────────────
+    elif action == "set_wallpaper":
+        path = params.get("path", "").strip()
+        url  = params.get("url", "").strip()
+        if url and not path:
+            import urllib.request as _ur
+            ext = url.split("?")[0].rsplit(".", 1)[-1] if "." in url else "jpg"
+            path = os.path.join(tempfile.gettempdir(), f"wisdom_wallpaper.{ext}")
+            try: _ur.urlretrieve(url, path)
+            except Exception as e: return ActionResult(success=False, error=f"Download failed: {e}")
+        if not path or not os.path.exists(path):
+            return ActionResult(success=False, error=f"File not found: {path}")
+        abs_path = os.path.abspath(path)
+        if PLATFORM == "Windows":
+            import ctypes
+            ok = ctypes.windll.user32.SystemParametersInfoW(20, 0, abs_path, 3)
+            return ActionResult(success=bool(ok), output=f"Wallpaper set" if ok else "Failed to set wallpaper")
+        elif PLATFORM == "Darwin":
+            ok, out = run_cmd(f'osascript -e \'tell application "Finder" to set desktop picture to POSIX file "{abs_path}"\'')
+            return ActionResult(success=ok, output="Wallpaper set" if ok else out)
+        else:
+            ok, out = run_cmd(f"gsettings set org.gnome.desktop.background picture-uri file://{abs_path}")
+            if not ok: ok, out = run_cmd(f"feh --bg-scale {abs_path}")
+            return ActionResult(success=ok, output="Wallpaper set" if ok else out)
+
+    # ── Lock Screen ───────────────────────────────────
+    elif action == "lock_screen":
+        if PLATFORM == "Windows": ok, out = run_cmd("rundll32.exe user32.dll,LockWorkStation", timeout=5)
+        elif PLATFORM == "Darwin": ok, out = run_cmd('osascript -e \'tell application "System Events" to keystroke "q" using {control down, command down}\'')
+        else:
+            ok, out = run_cmd("loginctl lock-session")
+            if not ok: ok, out = run_cmd("xdg-screensaver lock")
+        return ActionResult(success=True, output="Screen locked")
+
+    # ── Sleep PC ──────────────────────────────────────
+    elif action == "sleep_pc":
+        if PLATFORM == "Windows": run_cmd("rundll32.exe powrprof.dll,SetSuspendState 0,1,0", timeout=5)
+        elif PLATFORM == "Darwin": run_cmd("pmset sleepnow")
+        else: run_cmd("systemctl suspend")
+        return ActionResult(success=True, output="Putting PC to sleep...")
+
+    # ── Shutdown ──────────────────────────────────────
+    elif action == "shutdown":
+        delay = int(params.get("delay", 0))
+        if PLATFORM == "Windows": ok, out = run_cmd(f"shutdown /s /t {delay}", timeout=5)
+        elif PLATFORM == "Darwin": ok, out = run_cmd("sudo shutdown -h now")
+        else: ok, out = run_cmd("shutdown -h now")
+        return ActionResult(success=True, output=f"Shutting down{'in ' + str(delay) + 's' if delay else ''}...")
+
+    # ── Restart ───────────────────────────────────────
+    elif action == "restart":
+        delay = int(params.get("delay", 0))
+        if PLATFORM == "Windows": ok, out = run_cmd(f"shutdown /r /t {delay}", timeout=5)
+        elif PLATFORM == "Darwin": ok, out = run_cmd("sudo shutdown -r now")
+        else: ok, out = run_cmd("shutdown -r now")
+        return ActionResult(success=True, output="Restarting...")
+
+    # ── Toggle Wi-Fi ──────────────────────────────────
+    elif action == "toggle_wifi":
+        state = params.get("state", "toggle").lower()
+        if PLATFORM == "Windows":
+            if state == "off": ok, out = run_cmd('netsh interface set interface "Wi-Fi" disabled', timeout=8)
+            elif state == "on": ok, out = run_cmd('netsh interface set interface "Wi-Fi" enabled', timeout=8)
+            else:
+                _, status = run_cmd('netsh interface show interface "Wi-Fi"')
+                if "Disabled" in status: ok, out = run_cmd('netsh interface set interface "Wi-Fi" enabled', timeout=8); state = "on"
+                else: ok, out = run_cmd('netsh interface set interface "Wi-Fi" disabled', timeout=8); state = "off"
+        elif PLATFORM == "Darwin":
+            if state == "off": ok, out = run_cmd("networksetup -setairportpower en0 off")
+            elif state == "on": ok, out = run_cmd("networksetup -setairportpower en0 on")
+            else:
+                _, pw = run_cmd("networksetup -getairportpower en0")
+                if "Off" in pw: ok, out = run_cmd("networksetup -setairportpower en0 on"); state = "on"
+                else: ok, out = run_cmd("networksetup -setairportpower en0 off"); state = "off"
+        else:
+            if state == "off": ok, out = run_cmd("nmcli radio wifi off")
+            elif state == "on": ok, out = run_cmd("nmcli radio wifi on")
+            else:
+                _, ws = run_cmd("nmcli radio wifi")
+                if "enabled" in ws: ok, out = run_cmd("nmcli radio wifi off"); state = "off"
+                else: ok, out = run_cmd("nmcli radio wifi on"); state = "on"
+        return ActionResult(success=ok, output=f"Wi-Fi turned {state}" if ok else out)
+
+    # ── Toggle Bluetooth ──────────────────────────────
+    elif action == "toggle_bluetooth":
+        state = params.get("state", "toggle").lower()
+        if PLATFORM == "Windows":
+            ps_on  = 'Get-PnpDevice -Class Bluetooth | Enable-PnpDevice -Confirm:$false'
+            ps_off = 'Get-PnpDevice -Class Bluetooth | Disable-PnpDevice -Confirm:$false'
+            cmd = ps_on if state == "on" else (ps_off if state == "off" else ps_on)
+            ok, out = run_cmd(f'powershell -c "{cmd}"', timeout=10)
+        elif PLATFORM == "Darwin":
+            if state == "off": ok, out = run_cmd("blueutil --power 0")
+            elif state == "on": ok, out = run_cmd("blueutil --power 1")
+            else: ok, out = run_cmd("blueutil --power toggle")
+        else:
+            if state == "off": ok, out = run_cmd("rfkill block bluetooth")
+            elif state == "on": ok, out = run_cmd("rfkill unblock bluetooth")
+            else:
+                _, bt = run_cmd("rfkill list bluetooth")
+                if "yes" in bt.lower(): ok, out = run_cmd("rfkill unblock bluetooth"); state = "on"
+                else: ok, out = run_cmd("rfkill block bluetooth"); state = "off"
+        return ActionResult(success=ok, output=f"Bluetooth turned {state}" if ok else out)
+
+    # ── Get Network Info ──────────────────────────────
+    elif action == "get_network_info":
+        info = {}
+        if PLATFORM == "Windows":
+            _, out = run_cmd("ipconfig"); _, wifi_name = run_cmd("netsh wlan show interfaces")
+            info["ipconfig"] = out[:1500]; info["wifi"] = wifi_name[:400]
+        else:
+            _, out = run_cmd("ifconfig 2>/dev/null || ip addr show"); info["network"] = out[:1500]
+        try:
+            import urllib.request as _ur
+            info["public_ip"] = _ur.urlopen("https://api.ipify.org", timeout=4).read().decode().strip()
+        except Exception:
+            info["public_ip"] = "unavailable"
+        return ActionResult(success=True, output=json.dumps(info, indent=2), data=info)
+
+    # ── Send WhatsApp Message ──────────────────────────
+    elif action == "send_whatsapp":
+        phone   = str(params.get("phone", "")).strip().replace("+","").replace(" ","").replace("-","")
+        message = params.get("message", "").strip()
+        if not phone: return ActionResult(success=False, error="'phone' required (e.g. '919876543210')")
+        import urllib.parse, webbrowser
+        webbrowser.open(f"https://wa.me/{phone}?text={urllib.parse.quote(message)}")
+        return ActionResult(success=True, output=f"Opened WhatsApp for {phone}: {message[:80]}")
+
+    # ── Compose Email ─────────────────────────────────
+    elif action == "send_email":
+        to = params.get("to",""); subject = params.get("subject",""); body = params.get("body","")
+        app = params.get("app","default").lower()
+        import urllib.parse, webbrowser
+        if app == "gmail":
+            url = f"https://mail.google.com/mail/?view=cm&to={urllib.parse.quote(to)}&su={urllib.parse.quote(subject)}&body={urllib.parse.quote(body)}"
+        elif app == "outlook":
+            url = f"https://outlook.live.com/mail/0/deeplink/compose?to={urllib.parse.quote(to)}&subject={urllib.parse.quote(subject)}&body={urllib.parse.quote(body)}"
+        else:
+            url = f"mailto:{to}?subject={urllib.parse.quote(subject)}&body={urllib.parse.quote(body)}"
+        webbrowser.open(url)
+        return ActionResult(success=True, output=f"Email compose opened → {to}: {subject}")
+
+    # ── Empty Trash / Recycle Bin ─────────────────────
+    elif action == "empty_trash":
+        if PLATFORM == "Windows": ok, out = run_cmd('powershell -c "Clear-RecycleBin -Force -ErrorAction SilentlyContinue"', timeout=15)
+        elif PLATFORM == "Darwin": ok, out = run_cmd("osascript -e 'tell application \"Finder\" to empty trash'")
+        else:
+            trash = os.path.expanduser("~/.local/share/Trash")
+            ok, out = run_cmd(f'rm -rf "{trash}/files/"* "{trash}/info/"*')
+        return ActionResult(success=True, output="Recycle bin / Trash emptied")
+
+    # ── Clear Temp Files ──────────────────────────────
+    elif action == "clear_temp":
+        if PLATFORM == "Windows":
+            run_cmd(f'powershell -c "Remove-Item \'$env:TEMP\\*\' -Recurse -Force -ErrorAction SilentlyContinue"', timeout=20)
+            run_cmd(f'powershell -c "Remove-Item \'$env:LOCALAPPDATA\\Temp\\*\' -Recurse -Force -ErrorAction SilentlyContinue"', timeout=20)
+        else:
+            run_cmd("rm -rf /tmp/*")
+        return ActionResult(success=True, output="Temp files cleared")
+
+    # ── Move File / Folder ────────────────────────────
+    elif action == "move_file":
+        src = params.get("source", params.get("src", ""))
+        dest = params.get("dest", params.get("destination", ""))
+        if not src or not dest: return ActionResult(success=False, error="'source' and 'dest' required")
+        try:
+            shutil.move(src, dest)
+            return ActionResult(success=True, output=f"Moved: {src} → {dest}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Copy File / Folder ────────────────────────────
+    elif action == "copy_file":
+        src = params.get("source", params.get("src", ""))
+        dest = params.get("dest", params.get("destination", ""))
+        if not src or not dest: return ActionResult(success=False, error="'source' and 'dest' required")
+        try:
+            if os.path.isdir(src): shutil.copytree(src, dest)
+            else:
+                os.makedirs(os.path.dirname(os.path.abspath(dest)) or ".", exist_ok=True)
+                shutil.copy2(src, dest)
+            return ActionResult(success=True, output=f"Copied: {src} → {dest}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Rename File / Folder ──────────────────────────
+    elif action == "rename_file":
+        path = params.get("path", ""); new_name = params.get("new_name", "")
+        if not path or not new_name: return ActionResult(success=False, error="'path' and 'new_name' required")
+        try:
+            new_path = os.path.join(os.path.dirname(os.path.abspath(path)), new_name)
+            os.rename(path, new_path)
+            return ActionResult(success=True, output=f"Renamed → {new_path}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Create Folder ─────────────────────────────────
+    elif action == "create_folder":
+        path = params.get("path", "")
+        if not path: return ActionResult(success=False, error="'path' required")
+        try:
+            os.makedirs(path, exist_ok=True)
+            return ActionResult(success=True, output=f"Folder created: {path}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Create ZIP Archive ────────────────────────────
+    elif action == "create_zip":
+        import zipfile as _zf
+        source = params.get("source", ""); output = params.get("output", "")
+        if not source: return ActionResult(success=False, error="'source' required")
+        if not output: output = source.rstrip("/\\") + ".zip"
+        try:
+            source = os.path.abspath(source); output = os.path.abspath(output)
+            with _zf.ZipFile(output, 'w', _zf.ZIP_DEFLATED) as zf:
+                if os.path.isdir(source):
+                    for root, dirs, files in os.walk(source):
+                        for file in files:
+                            fp = os.path.join(root, file)
+                            zf.write(fp, os.path.relpath(fp, os.path.dirname(source)))
+                else:
+                    zf.write(source, os.path.basename(source))
+            size_kb = os.path.getsize(output) / 1024
+            return ActionResult(success=True, output=f"Created: {output} ({size_kb:.0f} KB)",
+                                data={"path": output, "size_kb": round(size_kb)})
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Open Settings Page ────────────────────────────
+    elif action == "open_settings":
+        page = params.get("page", "").lower().strip()
+        if PLATFORM == "Windows":
+            pages = {
+                "display":"ms-settings:display", "sound":"ms-settings:sound",
+                "volume":"ms-settings:sound", "bluetooth":"ms-settings:bluetooth",
+                "wifi":"ms-settings:network-wifi", "network":"ms-settings:network",
+                "accounts":"ms-settings:accounts", "privacy":"ms-settings:privacy",
+                "update":"ms-settings:windowsupdate", "apps":"ms-settings:appsfeatures",
+                "storage":"ms-settings:storagesense", "power":"ms-settings:powersleep",
+                "personalize":"ms-settings:personalization",
+                "wallpaper":"ms-settings:personalization-background",
+                "taskbar":"ms-settings:taskbar", "notifications":"ms-settings:notifications",
+                "date":"ms-settings:dateandtime", "language":"ms-settings:regionlanguage",
+                "keyboard":"ms-settings:typing", "mouse":"ms-settings:mousetouchpad",
+            }
+            uri = pages.get(page, "ms-settings:")
+            subprocess.Popen(f"start {uri}", shell=True)
+        elif PLATFORM == "Darwin":
+            run_cmd('open "x-apple.systempreferences:"')
+        else:
+            run_cmd("gnome-control-center")
+        return ActionResult(success=True, output=f"Opened settings: {page or 'main'}")
+
+    # ── Take a Quick Note ─────────────────────────────
+    elif action == "take_note":
+        content = params.get("content", "")
+        file_path = params.get("file", os.path.expanduser("~/Desktop/wisdom_notes.txt"))
+        if not content: return ActionResult(success=False, error="'content' required")
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(file_path)) or ".", exist_ok=True)
+            from datetime import datetime
+            with open(file_path, "a", encoding="utf-8") as f:
+                f.write(f"\n[{datetime.now().strftime('%Y-%m-%d %H:%M')}]\n{content}\n")
+            return ActionResult(success=True, output=f"Note saved to {file_path}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Set Timezone ──────────────────────────────────
+    elif action == "set_timezone":
+        zone = params.get("zone", "")
+        if not zone: return ActionResult(success=False, error="'zone' required, e.g. 'Asia/Kolkata'")
+        if PLATFORM == "Windows":
+            tz_map = {
+                "asia/kolkata":"India Standard Time", "america/new_york":"Eastern Standard Time",
+                "america/los_angeles":"Pacific Standard Time", "europe/london":"GMT Standard Time",
+                "america/chicago":"Central Standard Time", "asia/tokyo":"Tokyo Standard Time",
+                "asia/dubai":"Arabian Standard Time", "europe/paris":"W. Europe Standard Time",
+            }
+            win_tz = tz_map.get(zone.lower(), zone)
+            ok, out = run_cmd(f'tzutil /s "{win_tz}"', timeout=8)
+        else:
+            ok, out = run_cmd(f"timedatectl set-timezone {zone}", timeout=8)
+        return ActionResult(success=ok, output=f"Timezone set to {zone}" if ok else out)
+
+    # ── Get Battery Status ────────────────────────────
+    elif action == "get_battery":
+        if PSUTIL_OK:
+            bat = psutil.sensors_battery()
+            if bat:
+                status = "Charging" if bat.power_plugged else "On battery"
+                return ActionResult(success=True, output=f"Battery: {bat.percent:.0f}% — {status}",
+                                    data={"percent": bat.percent, "plugged": bat.power_plugged})
+        if PLATFORM == "Windows":
+            ok, out = run_cmd('powershell -c "(Get-WmiObject Win32_Battery).EstimatedChargeRemaining"')
+            return ActionResult(success=ok, output=f"Battery: {out.strip()}%")
+        return ActionResult(success=False, error="psutil not installed — pip install psutil")
+
+    # ── Get Disk Space ────────────────────────────────
+    elif action == "get_disk_space":
+        path = params.get("path", "/" if PLATFORM != "Windows" else "C:\\")
+        if PSUTIL_OK:
+            d = psutil.disk_usage(path)
+            out = (f"Total: {d.total/1e9:.1f} GB  |  "
+                   f"Used: {d.used/1e9:.1f} GB ({d.percent:.0f}%)  |  "
+                   f"Free: {d.free/1e9:.1f} GB")
+            return ActionResult(success=True, output=out, data={"total_gb": round(d.total/1e9,1), "free_gb": round(d.free/1e9,1)})
+        ok, out = run_cmd("df -h ." if PLATFORM != "Windows" else "wmic logicaldisk get size,freespace,caption")
+        return ActionResult(success=ok, output=out)
+
     # ── Unknown ───────────────────────────────────────────────
     else:
         return ActionResult(success=False, error=f"Unknown action: {action}")
