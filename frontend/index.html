@@ -2052,12 +2052,11 @@ function agentMakeProtocolSetup(agentPath){
   L.push('python -m pip install pycaw comtypes pyngrok pyautogui pillow psutil pyperclip --quiet');
   L.push('echo.');
   L.push('');
-  L.push(':: Step 2: Create silent VBS launcher');
+  L.push(':: Step 2: Write VBS launcher using Python (avoids BAT redirection escaping issues)');
   L.push('echo Creating silent launcher...');
-  L.push('(');
-  L.push('  echo Set WshShell = CreateObject("WScript.Shell")');
-  L.push('  echo WshShell.Run "cmd /c cd /d \\"' + dir + '\\" ^& python \\"' + agentPath + '\\"", 0, False');
-  L.push(') > "' + vbsPath + '"');
+  L.push('python -c "open(r\'' + vbsPath + '\', \'w\').write(\'Set WshShell = CreateObject(\\"WScript.Shell\\")\' + chr(13)+chr(10) + \'WshShell.Run \\"cmd /c cd /d \\\\\\"' + dir + '\\\\\\" ^& python \\\\\\"' + agentPath + '\\\\\\"\\", 0, False\')"');
+  L.push('if %errorlevel% neq 0 (echo ERROR: Could not create VBS file & pause & exit /b 1)');
+  L.push('echo Created: ' + vbsPath);
   L.push('');
   L.push(':: Step 3: Register wisdom-agent:// URL protocol');
   L.push('echo Registering URL protocol...');
@@ -2065,6 +2064,7 @@ function agentMakeProtocolSetup(agentPath){
   L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent" /v "URL Protocol" /d "" /f >nul');
   L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent\\shell\\open\\command" /ve /d "wscript.exe \\"' + vbsPath + '\\"" /f >nul');
   L.push('if %errorlevel% neq 0 (echo ERROR: Registry failed & pause & exit /b 1)');
+  L.push('echo Done.');
   L.push('');
   L.push(':: Step 4: Task Scheduler - auto-start on every login, no UAC prompt');
   L.push('echo Setting up auto-start on login...');
@@ -2073,7 +2073,7 @@ function agentMakeProtocolSetup(agentPath){
   L.push('if %errorlevel% neq 0 (');
   L.push('    echo WARNING: Task Scheduler failed - agent will not auto-start on reboot.');
   L.push(') else (');
-  L.push('    echo Done: agent will auto-start on every login - no manual steps ever again.');
+  L.push('    echo Done: agent will auto-start on every login.');
   L.push(')');
   L.push('');
   L.push(':: Step 5: Start agent right now');
@@ -2082,8 +2082,8 @@ function agentMakeProtocolSetup(agentPath){
   L.push('timeout /t 3 >nul');
   L.push('echo.');
   L.push('echo ===================================================');
-  L.push('echo  Setup complete! The agent now starts automatically');
-  L.push('echo  on every Windows login. No need to run this again.');
+  L.push('echo  Setup complete! Agent starts automatically on');
+  L.push('echo  every Windows login. No need to run this again.');
   L.push('echo ===================================================');
   L.push('pause');
   return L.join('\n');
