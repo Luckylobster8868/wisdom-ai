@@ -1239,7 +1239,7 @@ class SentientPipelineV2:
     async def _execute_device_action(self, message: str) -> dict:
         """Parse natural language Jarvis command -> plan multi-step actions -> execute -> monitor -> report."""
         import json as _j, re as _r
-        from backend.routers.admin import get_registered_agent_url
+        from backend.routers.admin import get_registered_agent_url, clear_agent_url
         agent_url    = get_registered_agent_url()
         agent_secret = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
         groq_key     = os.getenv("GROQ_API_KEY", "")
@@ -1247,12 +1247,12 @@ class SentientPipelineV2:
         if not agent_url:
             return {
                 "response": (
-                    "**Device agent not connected.**\n\n"
-                    "To enable Jarvis mode:\n"
-                    "1. Run `wisdom_agent.py` on your laptop\n"
-                    "2. Copy the printed URL\n"
-                    "3. Add `DEVICE_AGENT_URL=<url>` to Render environment variables\n"
-                    "4. Add `WISDOM_AGENT_SECRET=<your-secret>` too"
+                    "⚠️ **Wisdom Agent is offline.**\n\n"
+                    "To fix:\n"
+                    "1. Open the **Agent** panel (top-right button)\n"
+                    "2. Click **Setup Auto-Launch (Run Once)** — run that .bat as Administrator\n"
+                    "3. After setup, the agent starts automatically every time you open Wisdom AI.\n\n"
+                    "Or run `wisdom_agent.py` manually — it will register itself instantly."
                 ),
                 "screenshot": None
             }
@@ -1454,7 +1454,9 @@ class SentientPipelineV2:
                     try:
                         result = resp.json()
                     except Exception:
-                        result = {"success": False, "error": f"Agent returned invalid response (HTTP {resp.status_code}) — is wisdom_agent.py running?"}
+                        if resp.status_code == 404:
+                            clear_agent_url()  # wipe stale ngrok URL — next request shows proper offline msg
+                        result = {"success": False, "error": f"Agent offline (HTTP {resp.status_code}) — start wisdom_agent.py on your PC"}
                     if result.get("success"):
                         output = str(result.get("output", "done"))[:300]
                         results.append(f"✓ **{action}** — {output}")
