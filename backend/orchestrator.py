@@ -1560,7 +1560,7 @@ class SentientPipelineV2:
                 try:
                     ro = httpx.post(
                         "https://openrouter.ai/api/v1/chat/completions",
-                        json={"model": "meta-llama/llama-3.3-70b-instruct:free",
+                        json={"model": "openrouter/free",
                               "messages": [{"role": "user", "content": plan_prompt}],
                               "max_tokens": 1200, "temperature": 0.1},
                         headers={"Authorization": "Bearer " + openrouter_key,
