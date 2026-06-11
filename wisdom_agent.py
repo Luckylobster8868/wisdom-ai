@@ -996,18 +996,63 @@ def laptop_action(action: str, params: dict) -> ActionResult:
     elif action == "set_volume":
         level = max(0, min(100, int(params.get("level", 50))))
         if PLATFORM == "Windows":
-            # Method 1: pycaw — works on default device including Bluetooth headphones
+            # ── Method 1: pycaw in-process (most reliable — same user session as the agent) ──
+            # This is the only method that reliably works when wisdom_agent.py is started
+            # from a normal user desktop session (e.g. via double-click or terminal).
+            # subprocess-based methods (PowerShell, nircmd) inherit a non-interactive session
+            # context from uvicorn/ngrok and often can't reach the WASAPI audio endpoint.
+            _pycaw_err = None
             try:
                 from ctypes import cast, POINTER
                 from comtypes import CLSCTX_ALL
                 from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-                devices = AudioUtilities.GetSpeakers()
+                devices   = AudioUtilities.GetSpeakers()
                 interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-                cast(interface, POINTER(IAudioEndpointVolume)).SetMasterVolumeLevelScalar(level / 100.0, None)
+                volume    = cast(interface, POINTER(IAudioEndpointVolume))
+                volume.SetMasterVolumeLevelScalar(level / 100.0, None)
                 return ActionResult(success=True, output=f"Volume set to {level}%")
-            except Exception:
-                pass
-            # Method 2: PowerShell Audio COM (no external tools needed, works on all Windows 10/11)
+            except ImportError:
+                _pycaw_err = "pycaw not installed"
+            except Exception as e:
+                _pycaw_err = str(e)
+
+            # ── Method 2: spawn a fresh Python child that runs pycaw in ITS own session ──
+            # When the agent is started via a GUI shortcut / Task Scheduler with "interact
+            # with desktop", a child python.exe inherits the same interactive session token
+            # and CAN reach WASAPI even if the pycaw import above failed for another reason.
+            pycaw_child = (
+                "import sys\n"
+                "try:\n"
+                "    from ctypes import cast, POINTER\n"
+                "    from comtypes import CLSCTX_ALL\n"
+                "    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume\n"
+                "    d = AudioUtilities.GetSpeakers()\n"
+                "    i = d.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)\n"
+                "    cast(i, POINTER(IAudioEndpointVolume))"
+                f".SetMasterVolumeLevelScalar({level / 100.0:.4f}, None)\n"
+                "    print('ok')\n"
+                "except ImportError:\n"
+                "    print('PYCAW_MISSING')\n"
+                "except Exception as e:\n"
+                "    print(f'ERROR:{e}')\n"
+            )
+            with tempfile.NamedTemporaryFile('w', suffix='.py', delete=False, encoding='utf-8') as tf:
+                tf.write(pycaw_child); py_path = tf.name
+            try:
+                ok, out = run_cmd(f'python "{py_path}"', timeout=10)
+            finally:
+                try: os.unlink(py_path)
+                except: pass
+            if ok and "ok" in out and "ERROR" not in out and "PYCAW_MISSING" not in out:
+                return ActionResult(success=True, output=f"Volume set to {level}%")
+
+            # ── Method 3: nircmd (instant, no COM gymnastics) ──
+            ok, out = run_cmd(f'nircmd setsysvolume {int(level / 100 * 65535)}', timeout=5)
+            if ok:
+                return ActionResult(success=True, output=f"Volume set to {level}%")
+
+            # ── Method 4: PowerShell Audio COM via temp .ps1 ──
+            # Works in interactive sessions; may silently fail in non-desktop contexts.
             ps_content = (
                 "Add-Type -TypeDefinition @'\n"
                 "using System; using System.Runtime.InteropServices;\n"
@@ -1030,30 +1075,26 @@ def laptop_action(action: str, params: dict) -> ActionResult:
                 f"$v.SetMasterVolumeLevelScalar({level/100:.3f},[Guid]::Empty)|Out-Null\n"
                 "Write-Output 'ok'\n"
             )
-            with tempfile.NamedTemporaryFile('w', suffix='.ps1', delete=False, encoding='utf-8') as f:
-                f.write(ps_content); ps_path = f.name
+            with tempfile.NamedTemporaryFile('w', suffix='.ps1', delete=False, encoding='utf-8') as tf:
+                tf.write(ps_content); ps_path = tf.name
             try:
-                ok, out = run_cmd(f'powershell -ExecutionPolicy Bypass -NonInteractive -File "{ps_path}"', timeout=12)
+                ok, out = run_cmd(
+                    f'powershell -ExecutionPolicy Bypass -NonInteractive -File "{ps_path}"', timeout=12)
             finally:
                 try: os.unlink(ps_path)
                 except: pass
-            if ok:
+            if ok and "ok" in out:
                 return ActionResult(success=True, output=f"Volume set to {level}%")
-            # Method 3: SoundVolumeView / nircmd if available
-            ok, out = run_cmd(f'nircmd setsysvolume {int(level / 100 * 65535)}', timeout=5)
-            if ok:
-                return ActionResult(success=True, output=f"Volume set to {level}%")
-            # Method 4: WScript keystrokes (least precise but always works — sets to approx level)
-            # First mute-unmute to reset, then use volume keys
-            wsh_script = (
-                "$wsh = New-Object -ComObject WScript.Shell; "
-                # Set to 0 first by pressing VolumeDown 50 times
-                "for ($i=0; $i -lt 50; $i++) { $wsh.SendKeys([char]174) }; "
-                # Then press VolumeUp the right number of times
-                f"for ($i=0; $i -lt {int(level/2)}; $i++) {{ $wsh.SendKeys([char]175) }}"
+
+            # ── All methods failed — return a real error so the UI doesn't lie ──
+            return ActionResult(
+                success=False,
+                error=(
+                    f"Could not set volume. pycaw error: {_pycaw_err}. "
+                    "Fix: run 'pip install pycaw comtypes' and make sure wisdom_agent.py "
+                    "is started from a normal desktop session (not as a service)."
+                ),
             )
-            ok, out = run_cmd(f'powershell -NonInteractive -Command "{wsh_script}"', timeout=15)
-            return ActionResult(success=True, output=f"Volume set to ~{level}%")
         elif PLATFORM == "Darwin":
             ok, out = run_cmd(f"osascript -e 'set volume output volume {level}'")
             return ActionResult(success=ok, output=f"Volume set to {level}%" if ok else out)
@@ -1213,10 +1254,57 @@ def laptop_action(action: str, params: dict) -> ActionResult:
     elif action == "set_brightness":
         level = max(0, min(100, int(params.get("level", 70))))
         if PLATFORM == "Windows":
+            # Method 1: in-process WMI via Python (same session = works reliably)
+            wmi_py = (
+                "import sys\n"
+                "try:\n"
+                "    import wmi\n"
+                "    c = wmi.WMI(namespace='wmi')\n"
+                "    methods = c.WmiMonitorBrightnessMethods()[0]\n"
+                f"    methods.WmiSetBrightness(Brightness={level}, Timeout=1)\n"
+                "    print('ok')\n"
+                "except ImportError:\n"
+                "    print('WMI_MISSING')\n"
+                "except Exception as e:\n"
+                "    print(f'ERROR:{e}')\n"
+            )
+            with tempfile.NamedTemporaryFile('w', suffix='.py', delete=False, encoding='utf-8') as tf:
+                tf.write(wmi_py); py_path = tf.name
+            try:
+                ok, out = run_cmd(f'python "{py_path}"', timeout=10)
+            finally:
+                try: os.unlink(py_path)
+                except: pass
+            if ok and "ok" in out:
+                return ActionResult(success=True, output=f"Brightness set to {level}%")
+
+            # Method 2: PowerShell WMI — correct namespace is root/WMI (not root/wmi)
             ok, out = run_cmd(
-                f'powershell -c "(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1,{level})"',
+                f'powershell -NonInteractive -Command "'
+                f'(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods)'
+                f'.WmiSetBrightness(1,{level})"',
                 timeout=10)
-            return ActionResult(success=ok, output=f"Brightness set to {level}%" if ok else out)
+            if ok:
+                return ActionResult(success=True, output=f"Brightness set to {level}%")
+
+            # Method 3: try the newer CIM cmdlet path (Windows 11 sometimes needs this)
+            ok, out = run_cmd(
+                f'powershell -NonInteractive -Command "'
+                f'$b=Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods;'
+                f'Invoke-CimMethod -InputObject $b -MethodName WmiSetBrightness'
+                f' -Arguments @{{Brightness={level};Timeout=1}}"',
+                timeout=10)
+            if ok:
+                return ActionResult(success=True, output=f"Brightness set to {level}%")
+
+            return ActionResult(
+                success=False,
+                error=(
+                    f"Could not set brightness to {level}%. Last error: {out[:200]}. "
+                    "This only works on laptop/tablet displays (not external monitors). "
+                    "Try: pip install wmi"
+                ),
+            )
         elif PLATFORM == "Darwin":
             ok, out = run_cmd(f"brightness {level/100:.2f}")
             return ActionResult(success=ok, output=f"Brightness set to {level}%" if ok else out)
@@ -1314,8 +1402,19 @@ def laptop_action(action: str, params: dict) -> ActionResult:
         if PLATFORM == "Windows":
             ps_on  = 'Get-PnpDevice -Class Bluetooth | Enable-PnpDevice -Confirm:$false'
             ps_off = 'Get-PnpDevice -Class Bluetooth | Disable-PnpDevice -Confirm:$false'
-            cmd = ps_on if state == "on" else (ps_off if state == "off" else ps_on)
-            ok, out = run_cmd(f'powershell -c "{cmd}"', timeout=10)
+            if state == "toggle":
+                # Detect current state first, then flip it
+                _, bt_status = run_cmd(
+                    'powershell -NonInteractive -Command "'
+                    'Get-PnpDevice -Class Bluetooth | Select-Object -First 1 -ExpandProperty Status"',
+                    timeout=8)
+                # Status "OK" means enabled; anything else (e.g. "Error", "Unknown") means disabled
+                is_on = "OK" in bt_status
+                cmd   = ps_off if is_on else ps_on
+                state = "off" if is_on else "on"
+            else:
+                cmd = ps_on if state == "on" else ps_off
+            ok, out = run_cmd(f'powershell -NonInteractive -Command "{cmd}"', timeout=10)
         elif PLATFORM == "Darwin":
             if state == "off": ok, out = run_cmd("blueutil --power 0")
             elif state == "on": ok, out = run_cmd("blueutil --power 1")
