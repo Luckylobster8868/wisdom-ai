@@ -1403,6 +1403,27 @@ class SentientPipelineV2:
                 except Exception as eg:
                     logger.warning(f"Device intent Gemini fallback failed: {eg}")
 
+        # Fallback: Cerebras if Groq + Gemini both exhausted
+        if not _intent_parsed:
+            cerebras_key = os.getenv("CEREBRAS_API_KEY", "")
+            if cerebras_key:
+                try:
+                    rc = httpx.post(
+                        "https://api.cerebras.ai/v1/chat/completions",
+                        json={"model": "llama-3.3-70b", "messages": [{"role": "user", "content": plan_prompt}],
+                              "max_tokens": 1200, "temperature": 0.1},
+                        headers={"Authorization": "Bearer " + cerebras_key, "Content-Type": "application/json"},
+                        timeout=20,
+                    )
+                    rc.raise_for_status()
+                    raw_c = rc.json()["choices"][0]["message"]["content"].strip()
+                    mc = _r.search(r"\{.*\}", raw_c, _r.DOTALL)
+                    if mc:
+                        intent = _j.loads(mc.group(0))
+                        logger.info("Device intent: parsed via Cerebras fallback")
+                except Exception as ec:
+                    logger.warning(f"Device intent Cerebras fallback failed: {ec}")
+
         if not intent or not intent.get("steps"):
             return {
                 "response": "Couldn\'t plan that task. Try being more specific, e.g.: \'Open Chrome on my laptop\', \'Write a Python file that prints Hello World and run it\'",
@@ -1430,7 +1451,10 @@ class SentientPipelineV2:
                         headers=headers,
                         timeout=45,
                     )
-                    result = resp.json()
+                    try:
+                        result = resp.json()
+                    except Exception:
+                        result = {"success": False, "error": f"Agent returned invalid response (HTTP {resp.status_code}) — is wisdom_agent.py running?"}
                     if result.get("success"):
                         output = str(result.get("output", "done"))[:300]
                         results.append(f"✓ **{action}** — {output}")
