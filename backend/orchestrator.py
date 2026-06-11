@@ -426,12 +426,38 @@ def _rule_based_intent(message: str) -> dict:
         }
 
     # ── VOLUME ──
-    vol_match = re.search(r"(?:set|change|adjust|lower|raise|increase|reduce|put|turn)\s+(?:the\s+)?(?:volume|sound)\s+(?:to\s+)?(\d+)", msg)
+    # Check for app-specific volume first: "lower youtube volume", "brave volume to 30"
+    app_vol_match = re.search(
+        r"(?:lower|raise|set|increase|decrease|reduce|change|adjust)\s+(?:the\s+)?"
+        r"(youtube|brave|chrome|edge|firefox|spotify|discord|vlc)\s+(?:volume|sound)"
+        r"(?:\s+(?:to|upto|up to)\s*(\d+))?",
+        msg
+    )
+    if not app_vol_match:
+        # Also match "volume on brave to 30", "sound on youtube"
+        app_vol_match = re.search(
+            r"(?:volume|sound)\s+(?:on|in|of|for)\s+(youtube|brave|chrome|edge|firefox|spotify|discord|vlc)"
+            r"(?:\s+(?:to|upto|up to)\s*(\d+))?",
+            msg
+        )
+    if app_vol_match:
+        app   = app_vol_match.group(1)
+        level = int(app_vol_match.group(2)) if app_vol_match.group(2) else 30
+        return {
+            "device": "laptop",
+            "description": f"Set {app} volume to {level}%",
+            "steps": [
+                {"action": "set_app_volume", "params": {"app": app, "level": level}, "device": "laptop", "retries": 1, "delay": 0}
+            ]
+        }
+
+    # System volume: "lower system volume", "decrease sound to 20", "set volume to 50"
+    vol_match = re.search(r"(?:set|change|adjust|lower|raise|increase|reduce|decrease|put|turn)\s+(?:the\s+)?(?:system\s+)?(?:volume|sound)\s+(?:to\s+|upto\s+|up to\s+)?(\d+)", msg)
     if vol_match:
         level = int(vol_match.group(1))
         return {
             "device": "laptop",
-            "description": f"Set volume to {level}",
+            "description": f"Set system volume to {level}",
             "steps": [
                 {"action": "set_volume", "params": {"level": level}, "device": "laptop", "retries": 1, "delay": 0}
             ]
@@ -1362,7 +1388,8 @@ class SentientPipelineV2:
             "LAPTOP — APP & WINDOW:\n"
             "  open_app(app), close_app(app), focus_window(title)\n\n"
             "LAPTOP — SYSTEM CONTROL:\n"
-            "  set_volume(level: 0-100)  ← ALWAYS use this for any sound/volume request\n"
+            "  set_volume(level: 0-100)  ← system-wide volume (speakers/headphones)\n"
+            "  set_app_volume(app, level: 0-100)  ← volume for ONE app only (brave, chrome, youtube, spotify, discord, vlc)\n"
             "  mute_volume(), unmute_volume(), toggle_mute()\n"
             "  set_brightness(level: 0-100)  ← for screen brightness\n"
             "  set_wallpaper(path OR url)  ← change desktop wallpaper\n"
@@ -1423,8 +1450,13 @@ class SentientPipelineV2:
             "screenshot(), get_screen_text(), run_shell(command), wake_screen(), "
             "get_battery(), push_file(local,remote), pull_file(remote,local)\n\n"
             "━━━ CRITICAL RULES ━━━\n"
-            "1. VOLUME / SOUND: ALWAYS use set_volume(level). NEVER tell the user to go to settings manually.\n"
-            "   Example: 'lower sound to 25' → [{\"action\":\"set_volume\",\"params\":{\"level\":25}}]\n\n"
+            "1. VOLUME / SOUND — two different actions:\n"
+            "   • 'lower/raise/set system volume/sound' → set_volume(level)\n"
+            "   • 'lower/raise volume on youtube/brave/chrome/spotify' → set_app_volume(app, level)\n"
+            "   • 'decrease the sound of the system to 20' → set_volume(level:20)\n"
+            "   • 'lower youtube volume to 30' → set_app_volume(app:'youtube', level:30)\n"
+            "   • 'lower volume on brave to 50' → set_app_volume(app:'brave', level:50)\n"
+            "   NEVER tell the user to go to settings manually.\n\n"
             "2. MEDIA TASKS (YouTube, Spotify, songs, videos):\n"
             "   ALWAYS use play_media(query, service). NEVER open_app → type_text → press_key.\n"
             "   Example: 'play Majboor song on Edge' → [{\"action\":\"play_media\",\"params\":{\"query\":\"Majboor song\",\"service\":\"youtube\",\"browser\":\"edge\"}}]\n\n"
