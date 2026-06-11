@@ -1951,7 +1951,7 @@ const AGENT_PATH_KEY = 'wisdom_agent_path';
 let _agentOnline = false;
 
 function agentGetPath(){
-  return localStorage.getItem(AGENT_PATH_KEY) || 'C:\\WISDOM_AI\\wisdom_ai\\wisdom_agent.py';
+  return localStorage.getItem(AGENT_PATH_KEY) || '';
 }
 function agentSavePath(){
   const v = document.getElementById('agentPathInput').value.trim();
@@ -2035,42 +2035,59 @@ pause
 }
 
 function agentMakeProtocolSetup(agentPath){
-  var bs='\\', dir=agentPath.lastIndexOf(bs)>=0?agentPath.substring(0,agentPath.lastIndexOf(bs)):'%~dp0';
-  var vbsPath=dir+bs+'wisdom_agent_silent.vbs';
-  var L=[];
+  if(!agentPath){ showToast('Enter and Save the agent path first'); return ''; }
+  var bs='\\';
+  var dir = agentPath.lastIndexOf(bs) >= 0 ? agentPath.substring(0, agentPath.lastIndexOf(bs)) : '%~dp0';
+  var vbsPath = dir + bs + 'wisdom_agent_silent.vbs';
+  var L = [];
   L.push('@echo off');
-  L.push(':: Wisdom Agent Setup - Run as Administrator ONCE');
-  L.push(':: After this, Orb + Hey Wisdom auto-start the agent silently.');
+  L.push('net session >nul 2>&1');
+  L.push('if %errorLevel% NEQ 0 (');
+  L.push('    echo ERROR: Right-click this file and choose "Run as administrator"');
+  L.push('    pause & exit /b 1');
+  L.push(')');
   L.push('');
-  L.push('echo Creating silent VBS launcher...');
+  L.push(':: Step 1: pip install required packages');
+  L.push('echo Installing Python packages...');
+  L.push('python -m pip install pycaw comtypes pyngrok pyautogui pillow psutil pyperclip --quiet');
+  L.push('echo.');
+  L.push('');
+  L.push(':: Step 2: Create silent VBS launcher');
+  L.push('echo Creating silent launcher...');
   L.push('(');
   L.push('  echo Set WshShell = CreateObject("WScript.Shell")');
-  L.push('  echo WshShell.Run "cmd /c cd /d \"'+dir+'\" ^& python \"'+agentPath+'\"", 0, False');
-  L.push(') > "'+vbsPath+'"');
+  L.push('  echo WshShell.Run "cmd /c cd /d \\"' + dir + '\\" ^& python \\"' + agentPath + '\\"", 0, False');
+  L.push(') > "' + vbsPath + '"');
   L.push('');
-  L.push('echo Registering wisdom-agent:// URL protocol in Windows Registry...');
-  L.push('set "REG=%TEMP%\\wisdom_proto.reg"');
-  L.push('(');
-  L.push('  echo Windows Registry Editor Version 5.00');
-  L.push('  echo.');
-  L.push('  echo [HKEY_CLASSES_ROOT\\wisdom-agent]');
-  L.push('  echo @="URL:Wisdom Agent Protocol"');
-  L.push('  echo "URL Protocol"=""');
-  L.push('  echo.');
-  L.push('  echo [HKEY_CLASSES_ROOT\\wisdom-agent\\shell\\open\\command]');
-  L.push('  echo @="\\"wscript.exe\\" \\"'+vbsPath+'\\""');
-  L.push(') > "%REG%"');
-  L.push('reg import "%REG%"');
-  L.push('if %errorlevel% neq 0 (echo ERROR: Run as Admin ^& pause ^& exit /b 1)');
+  L.push(':: Step 3: Register wisdom-agent:// URL protocol');
+  L.push('echo Registering URL protocol...');
+  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent" /ve /d "URL:Wisdom Agent Protocol" /f >nul');
+  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent" /v "URL Protocol" /d "" /f >nul');
+  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent\\shell\\open\\command" /ve /d "wscript.exe \\"' + vbsPath + '\\"" /f >nul');
+  L.push('if %errorlevel% neq 0 (echo ERROR: Registry failed & pause & exit /b 1)');
   L.push('');
-  L.push('echo.');
-  L.push('echo  Done! Orb click and Hey Wisdom will now auto-start the agent silently.');
-  L.push('echo  Starting agent for this session...');
-  L.push('wscript.exe "'+vbsPath+'"');
+  L.push(':: Step 4: Task Scheduler - auto-start on every login, no UAC prompt');
+  L.push('echo Setting up auto-start on login...');
+  L.push('schtasks /delete /tn "WisdomAgentAutoStart" /f >nul 2>&1');
+  L.push('schtasks /create /tn "WisdomAgentAutoStart" /tr "wscript.exe \\"' + vbsPath + '\\"" /sc ONLOGON /ru "%USERNAME%" /f >nul 2>&1');
+  L.push('if %errorlevel% neq 0 (');
+  L.push('    echo WARNING: Task Scheduler failed - agent will not auto-start on reboot.');
+  L.push(') else (');
+  L.push('    echo Done: agent will auto-start on every login - no manual steps ever again.');
+  L.push(')');
+  L.push('');
+  L.push(':: Step 5: Start agent right now');
+  L.push('echo Starting agent for this session...');
+  L.push('wscript.exe "' + vbsPath + '"');
   L.push('timeout /t 3 >nul');
+  L.push('echo.');
+  L.push('echo ===================================================');
+  L.push('echo  Setup complete! The agent now starts automatically');
+  L.push('echo  on every Windows login. No need to run this again.');
+  L.push('echo ===================================================');
+  L.push('pause');
   return L.join('\n');
 }
-
 function agentDownload(filename, text){
   const blob = new Blob([text], {type:'text/plain'});
   const a = document.createElement('a');
@@ -2087,10 +2104,14 @@ function agentDownloadLauncher(){
 
 function agentDownloadAutostart(){
   const path = agentGetPath();
-  agentDownload('wisdom_agent_setup_autoleunch.bat', agentMakeProtocolSetup(path));
-  // Mark setup as done so autoLaunchAgent() activates
+  if(!path){ showToast('Enter and Save the agent path first'); return; }
+  if(!path){ showToast('Enter and Save the agent path first'); return; }
+  const bat = agentMakeProtocolSetup(path);
+  if(!bat) return;
+  agentDownload('wisdom_agent_setup_autostart.bat', bat);
+  // Mark setup done so autoLaunchAgent() activates (user confirmed by downloading)
   localStorage.setItem('wisdom_agent_protocol_setup', '1');
-  showToast('Run setup .bat as Admin ONCE — then Orb/Hey Wisdom auto-starts the agent');
+  showToast('Run setup .bat as Admin ONCE — agent auto-starts on every login after that');
 }
 
 // ══════════════════════════════════════════════
@@ -2569,7 +2590,7 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
 
   <div style="font-size:10px;color:var(--text3);margin-top:10px;margin-bottom:4px;letter-spacing:.3px">AGENT SCRIPT LOCATION</div>
   <div class="agent-path-row">
-    <input class="agent-path-input" id="agentPathInput" placeholder="e.g. C:\WISDOM_AI\wisdom_ai\wisdom_agent.py" />
+    <input class="agent-path-input" id="agentPathInput" placeholder="e.g. C:\Users\YourName\wisdom_agent.py" />
     <button class="agent-path-save" onclick="agentSavePath()">Save</button>
   </div>
   <div style="font-size:10px;color:var(--text3);margin-top:6px">Set path once — both .bat files use it automatically.</div>
