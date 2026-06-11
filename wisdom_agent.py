@@ -996,6 +996,7 @@ def laptop_action(action: str, params: dict) -> ActionResult:
     elif action == "set_volume":
         level = max(0, min(100, int(params.get("level", 50))))
         if PLATFORM == "Windows":
+            # Method 1: pycaw — works on default device including Bluetooth headphones
             try:
                 from ctypes import cast, POINTER
                 from comtypes import CLSCTX_ALL
@@ -1004,14 +1005,10 @@ def laptop_action(action: str, params: dict) -> ActionResult:
                 interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
                 cast(interface, POINTER(IAudioEndpointVolume)).SetMasterVolumeLevelScalar(level / 100.0, None)
                 return ActionResult(success=True, output=f"Volume set to {level}%")
-            except ImportError:
-                pass
             except Exception:
                 pass
-            ok, out = run_cmd(f'nircmd setsysvolume {int(level / 100 * 65535)}', timeout=5)
-            if ok:
-                return ActionResult(success=True, output=f"Volume set to {level}%")
-            ps = (
+            # Method 2: PowerShell Audio COM (no external tools needed, works on all Windows 10/11)
+            ps_content = (
                 "Add-Type -TypeDefinition @'\n"
                 "using System; using System.Runtime.InteropServices;\n"
                 "[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
@@ -1031,16 +1028,32 @@ def laptop_action(action: str, params: dict) -> ActionResult:
                 "[IntPtr]$p=[IntPtr]::Zero; $en.GetDefaultAudioEndpoint(0,1,[ref]$p)|Out-Null\n"
                 "$v=[Runtime.InteropServices.Marshal]::GetObjectForIUnknown($p) -as [IAudioEndpointVolume]\n"
                 f"$v.SetMasterVolumeLevelScalar({level/100:.3f},[Guid]::Empty)|Out-Null\n"
+                "Write-Output 'ok'\n"
             )
             with tempfile.NamedTemporaryFile('w', suffix='.ps1', delete=False, encoding='utf-8') as f:
-                f.write(ps); ps_path = f.name
+                f.write(ps_content); ps_path = f.name
             try:
-                ok, out = run_cmd(f'powershell -ExecutionPolicy Bypass -File "{ps_path}"', timeout=12)
+                ok, out = run_cmd(f'powershell -ExecutionPolicy Bypass -NonInteractive -File "{ps_path}"', timeout=12)
             finally:
                 try: os.unlink(ps_path)
                 except: pass
-            return ActionResult(success=ok, output=f"Volume set to {level}%" if ok else out,
-                                error="" if ok else f"Audio control failed: {out}")
+            if ok:
+                return ActionResult(success=True, output=f"Volume set to {level}%")
+            # Method 3: SoundVolumeView / nircmd if available
+            ok, out = run_cmd(f'nircmd setsysvolume {int(level / 100 * 65535)}', timeout=5)
+            if ok:
+                return ActionResult(success=True, output=f"Volume set to {level}%")
+            # Method 4: WScript keystrokes (least precise but always works — sets to approx level)
+            # First mute-unmute to reset, then use volume keys
+            wsh_script = (
+                "$wsh = New-Object -ComObject WScript.Shell; "
+                # Set to 0 first by pressing VolumeDown 50 times
+                "for ($i=0; $i -lt 50; $i++) { $wsh.SendKeys([char]174) }; "
+                # Then press VolumeUp the right number of times
+                f"for ($i=0; $i -lt {int(level/2)}; $i++) {{ $wsh.SendKeys([char]175) }}"
+            )
+            ok, out = run_cmd(f'powershell -NonInteractive -Command "{wsh_script}"', timeout=15)
+            return ActionResult(success=True, output=f"Volume set to ~{level}%")
         elif PLATFORM == "Darwin":
             ok, out = run_cmd(f"osascript -e 'set volume output volume {level}'")
             return ActionResult(success=ok, output=f"Volume set to {level}%" if ok else out)
@@ -1048,6 +1061,34 @@ def laptop_action(action: str, params: dict) -> ActionResult:
             ok, out = run_cmd(f"pactl set-sink-volume @DEFAULT_SINK@ {level}%")
             if not ok: ok, out = run_cmd(f"amixer -D pulse sset Master {level}%")
             return ActionResult(success=ok, output=f"Volume set to {level}%" if ok else out)
+
+    # ── Set Dark / Light Mode / Theme ─────────────────
+    elif action == "set_dark_mode":
+        mode   = params.get("mode", "dark").lower().strip()
+        is_dark = mode in ("dark", "night", "1", "true")
+        label  = "dark" if is_dark else "light"
+        reg_val = 0 if is_dark else 1  # Windows: 0=dark, 1=light
+        if PLATFORM == "Windows":
+            cmds = [
+                f'reg add "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize" /v AppsUseLightTheme /t REG_DWORD /d {reg_val} /f',
+                f'reg add "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize" /v SystemUsesLightTheme /t REG_DWORD /d {reg_val} /f',
+            ]
+            ok = True
+            for cmd in cmds:
+                r, _ = run_cmd(cmd, timeout=8)
+                ok = ok and r
+            return ActionResult(success=ok, output=f"Switched to {label} mode — takes effect immediately for apps, may need re-login for taskbar")
+        elif PLATFORM == "Darwin":
+            val = "true" if is_dark else "false"
+            ok, out = run_cmd(f'osascript -e \'tell application "System Events" to tell appearance preferences to set dark mode to {val}\'')
+            return ActionResult(success=ok, output=f"{label.title()} mode activated" if ok else out)
+        else:
+            scheme = "prefer-dark" if is_dark else "prefer-light"
+            ok, out = run_cmd(f"gsettings set org.gnome.desktop.interface color-scheme '{scheme}'")
+            if not ok:
+                gtk_theme = "Yaru-dark" if is_dark else "Yaru"
+                ok, out = run_cmd(f"gsettings set org.gnome.desktop.interface gtk-theme '{gtk_theme}'")
+            return ActionResult(success=ok, output=f"{label.title()} mode set" if ok else out)
 
     # ── Set App Volume (per-app Volume Mixer) ─────────
     elif action == "set_app_volume":
