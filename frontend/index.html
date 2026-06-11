@@ -240,7 +240,7 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .mbadge.err{border-color:#3a1a1a;color:var(--red)}
 
 /* ACTION BAR */
-.macts{display:flex;align-items:center;gap:2px;margin-top:3px;opacity:0;transition:opacity .12s}
+.macts{display:flex;align-items:center;gap:2px;margin-top:3px;opacity:0.55;transition:opacity .12s}
 .mrow:hover .macts{opacity:1}
 .abtn{background:transparent;border:none;color:var(--text3);font-size:11px;font-family:var(--mono);padding:3px 7px;border-radius:5px;cursor:pointer;transition:all .12s}
 .abtn:hover{color:var(--text2);background:var(--surface2)}
@@ -1454,7 +1454,7 @@ async function sendMessage(){
         }
       })();
       if(data.response&&!data.blocked){
-        history.push({role:"assistant",content:data.response});
+        history.push({role:"assistant",content:data.response,images:data.images||[]});
         if(history.length>40)history=history.slice(-40);
         saveHist();
       }
@@ -1536,7 +1536,7 @@ function loadHist(){
     history=h;
     h.slice(-20).forEach(m=>{
       if(m.role==="user")addUser(m.content);
-      else if(m.role==="assistant")addAI({response:m.content,verified:true,verification_score:0,revision_count:1,latency_ms:0,memory_hits:0,layer_timings:{},_fromHistory:true});
+      else if(m.role==="assistant")addAI({response:m.content,images:m.images||[],verified:true,verification_score:0,revision_count:1,latency_ms:0,memory_hits:0,layer_timings:{},_fromHistory:true});
     });
     showToast("History restored");
   }catch{}
@@ -1903,7 +1903,7 @@ function loadChat(id){
   document.getElementById("msgs").innerHTML = "";
   history.forEach(m=>{
     if(m.role==="user") addUser(m.content);
-    else if(m.role==="assistant") addAI({response:m.content,verified:true,verification_score:0,latency_ms:0,provider_used:"",images:[],_fromHistory:true});
+    else if(m.role==="assistant") addAI({response:m.content,verified:true,verification_score:0,latency_ms:0,provider_used:"",images:m.images||[],_fromHistory:true});
   });
   showToast("Chat loaded");
 }
@@ -1977,10 +1977,14 @@ async function autoLaunchAgent(){
   if(!setupDone) return;
   const online = await agentIsOnline();
   if(online) return;
-  // Fire custom URI — Windows silently runs wisdom_agent.py
-  window.location.href = 'wisdom-agent://launch';
-  // Re-check after 7s
-  setTimeout(agentIsOnline, 7000);
+  // Fire protocol URI via hidden iframe — does NOT reload or navigate the page
+  const _f = document.createElement('iframe');
+  _f.style.cssText = 'display:none;width:0;height:0;border:0';
+  _f.src = 'wisdom-agent://launch';
+  document.body.appendChild(_f);
+  setTimeout(()=>{ try{document.body.removeChild(_f);}catch{} }, 3000);
+  // Re-check online after 8s
+  setTimeout(agentIsOnline, 8000);
 }
 
 // Poll every 15s to keep button colour accurate
@@ -2032,34 +2036,39 @@ pause
 
 function agentMakeProtocolSetup(agentPath){
   var bs='\\', dir=agentPath.lastIndexOf(bs)>=0?agentPath.substring(0,agentPath.lastIndexOf(bs)):'%~dp0';
-  var batPath=dir+bs+'wisdom_agent_launch.bat';
+  var vbsPath=dir+bs+'wisdom_agent_silent.vbs';
   var L=[];
   L.push('@echo off');
-  L.push(':: Wisdom Agent Auto-Launch Setup - Run as Administrator ONCE');
-  L.push(':: No VBScript used - plain .bat launcher, no Windows blocks.');
+  L.push(':: Wisdom Agent Setup - Run as Administrator ONCE');
+  L.push(':: After this, Orb + Hey Wisdom auto-start the agent silently.');
   L.push('');
-  L.push('net session >nul 2>&1 || (echo ERROR: Right-click ^& Run as administrator ^& pause ^& exit /b 1)');
-  L.push('');
-  L.push('echo [1/3] Creating silent bat launcher...');
+  L.push('echo Creating silent VBS launcher...');
   L.push('(');
-  L.push('echo @echo off');
-  L.push('echo cd /d "'+dir+'"');
-  L.push('echo start "WisdomAgent" /min python "'+agentPath+'"');
-  L.push(') > "'+batPath+'"');
+  L.push('  echo Set WshShell = CreateObject("WScript.Shell")');
+  L.push('  echo WshShell.Run "cmd /c cd /d \"'+dir+'\" ^& python \"'+agentPath+'\"", 0, False');
+  L.push(') > "'+vbsPath+'"');
   L.push('');
-  L.push('echo [2/3] Registering wisdom-agent:// URL protocol...');
-  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent" /ve /d "URL:Wisdom Agent Protocol" /f >nul');
-  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent" /v "URL Protocol" /d "" /f >nul');
-  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent\\shell\\open\\command" /ve /d "cmd /c start \\"WisdomAgent\\" /min python \\"'+agentPath+'\\"" /f >nul');
-  L.push('if %errorlevel% neq 0 (echo ERROR: Registry write failed. Run as Admin. ^& pause ^& exit /b 1)');
-  L.push('');
-  L.push('echo [3/3] Starting agent for this session...');
-  L.push('start "WisdomAgent" /min python "'+agentPath+'"');
+  L.push('echo Registering wisdom-agent:// URL protocol in Windows Registry...');
+  L.push('set "REG=%TEMP%\\wisdom_proto.reg"');
+  L.push('(');
+  L.push('  echo Windows Registry Editor Version 5.00');
+  L.push('  echo.');
+  L.push('  echo [HKEY_CLASSES_ROOT\\wisdom-agent]');
+  L.push('  echo @="URL:Wisdom Agent Protocol"');
+  L.push('  echo "URL Protocol"=""');
+  L.push('  echo.');
+  L.push('  echo [HKEY_CLASSES_ROOT\\wisdom-agent\\shell\\open\\command]');
+  L.push('  echo @="\\"wscript.exe\\" \\"'+vbsPath+'\\""');
+  L.push(') > "%REG%"');
+  L.push('reg import "%REG%"');
+  L.push('if %errorlevel% neq 0 (echo ERROR: Run as Admin ^& pause ^& exit /b 1)');
   L.push('');
   L.push('echo.');
   L.push('echo  Done! Orb click and Hey Wisdom will now auto-start the agent silently.');
+  L.push('echo  Starting agent for this session...');
+  L.push('wscript.exe "'+vbsPath+'"');
   L.push('timeout /t 3 >nul');
-  return L.join('\r\n');
+  return L.join('\n');
 }
 
 function agentDownload(filename, text){
