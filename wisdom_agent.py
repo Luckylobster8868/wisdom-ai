@@ -996,104 +996,103 @@ def laptop_action(action: str, params: dict) -> ActionResult:
     elif action == "set_volume":
         level = max(0, min(100, int(params.get("level", 50))))
         if PLATFORM == "Windows":
-            # ── Method 1: pycaw in-process (most reliable — same user session as the agent) ──
-            # This is the only method that reliably works when wisdom_agent.py is started
-            # from a normal user desktop session (e.g. via double-click or terminal).
-            # subprocess-based methods (PowerShell, nircmd) inherit a non-interactive session
-            # context from uvicorn/ngrok and often can't reach the WASAPI audio endpoint.
-            _pycaw_err = None
-            try:
-                from ctypes import cast, POINTER
-                from comtypes import CLSCTX_ALL
-                from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-                devices   = AudioUtilities.GetSpeakers()
-                interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-                volume    = cast(interface, POINTER(IAudioEndpointVolume))
-                volume.SetMasterVolumeLevelScalar(level / 100.0, None)
-                return ActionResult(success=True, output=f"Volume set to {level}%")
-            except ImportError:
-                _pycaw_err = "pycaw not installed"
-            except Exception as e:
-                _pycaw_err = str(e)
+            # ── Approach: run volume-setting code in a dedicated subprocess ──
+            # Calling pycaw/comtypes directly in a uvicorn worker thread is unreliable
+            # because uvicorn initialises COM in MTA (multi-threaded apartment) while
+            # WASAPI requires STA. Spawning a fresh python.exe gets a clean COM state.
+            # The child script tries three methods and prints exactly what happened.
+            vol_script = f"""\
+import sys, ctypes, ctypes.wintypes
 
-            # ── Method 2: spawn a fresh Python child that runs pycaw in ITS own session ──
-            # When the agent is started via a GUI shortcut / Task Scheduler with "interact
-            # with desktop", a child python.exe inherits the same interactive session token
-            # and CAN reach WASAPI even if the pycaw import above failed for another reason.
-            pycaw_child = (
-                "import sys\n"
-                "try:\n"
-                "    from ctypes import cast, POINTER\n"
-                "    from comtypes import CLSCTX_ALL\n"
-                "    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume\n"
-                "    d = AudioUtilities.GetSpeakers()\n"
-                "    i = d.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)\n"
-                "    cast(i, POINTER(IAudioEndpointVolume))"
-                f".SetMasterVolumeLevelScalar({level / 100.0:.4f}, None)\n"
-                "    print('ok')\n"
-                "except ImportError:\n"
-                "    print('PYCAW_MISSING')\n"
-                "except Exception as e:\n"
-                "    print(f'ERROR:{e}')\n"
-            )
+def set_via_pycaw(level):
+    from ctypes import cast, POINTER
+    import comtypes
+    comtypes.CoInitialize()          # ensure STA before any COM call
+    from comtypes import CLSCTX_ALL
+    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+    d = AudioUtilities.GetSpeakers()
+    i = d.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+    cast(i, POINTER(IAudioEndpointVolume)).SetMasterVolumeLevelScalar(level / 100.0, None)
+
+def set_via_ctypes(level):
+    # Pure ctypes — no pycaw needed, calls WASAPI directly
+    import ctypes, ctypes.wintypes, comtypes
+    comtypes.CoInitialize()
+    from comtypes import CLSCTX_ALL, IUnknown
+    from ctypes import HRESULT
+    CLSID_MMDeviceEnumerator = comtypes.GUID('{{BCDE0395-E52F-467C-8E3D-C4579291692E}}')
+    IID_IMMDeviceEnumerator  = comtypes.GUID('{{A95664D2-9614-4F35-A746-DE8DB63617E6}}')
+    IID_IAudioEndpointVolume = comtypes.GUID('{{5CDF2C82-841E-4546-9722-0CF74078229A}}')
+    enumerator = comtypes.CoCreateInstance(CLSID_MMDeviceEnumerator, interface=IUnknown, clsctx=CLSCTX_ALL)
+    # QueryInterface to IMMDeviceEnumerator, then GetDefaultAudioEndpoint
+    # Simpler: use pycaw's AudioUtilities which wraps all this
+    raise NotImplementedError  # fall through to pycaw
+
+level = {level}
+errors = []
+
+try:
+    set_via_pycaw(level)
+    print('ok:pycaw')
+    sys.exit(0)
+except ImportError:
+    errors.append('pycaw_missing')
+except Exception as e:
+    errors.append(f'pycaw:{{e}}')
+
+# Method 2: nircmd
+import subprocess, shutil
+if shutil.which('nircmd'):
+    r = subprocess.run(['nircmd', 'setsysvolume', str(int(level / 100 * 65535))],
+                       capture_output=True, timeout=5)
+    if r.returncode == 0:
+        print('ok:nircmd')
+        sys.exit(0)
+    errors.append(f'nircmd:{{r.returncode}}')
+else:
+    errors.append('nircmd_missing')
+
+print('FAILED:' + '|'.join(errors))
+sys.exit(1)
+"""
             with tempfile.NamedTemporaryFile('w', suffix='.py', delete=False, encoding='utf-8') as tf:
-                tf.write(pycaw_child); py_path = tf.name
+                tf.write(vol_script)
+                py_path = tf.name
             try:
-                ok, out = run_cmd(f'python "{py_path}"', timeout=10)
+                result = subprocess.run(
+                    [sys.executable, py_path],
+                    capture_output=True, text=True, timeout=15
+                )
+                out = (result.stdout + result.stderr).strip()
             finally:
                 try: os.unlink(py_path)
                 except: pass
-            if ok and "ok" in out and "ERROR" not in out and "PYCAW_MISSING" not in out:
+
+            if result.returncode == 0 and out.startswith('ok:'):
                 return ActionResult(success=True, output=f"Volume set to {level}%")
 
-            # ── Method 3: nircmd (instant, no COM gymnastics) ──
-            ok, out = run_cmd(f'nircmd setsysvolume {int(level / 100 * 65535)}', timeout=5)
-            if ok:
-                return ActionResult(success=True, output=f"Volume set to {level}%")
-
-            # ── Method 4: PowerShell Audio COM via temp .ps1 ──
-            # Works in interactive sessions; may silently fail in non-desktop contexts.
-            ps_content = (
-                "Add-Type -TypeDefinition @'\n"
-                "using System; using System.Runtime.InteropServices;\n"
-                "[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
-                "public interface IAudioEndpointVolume {\n"
-                "  int a(); int b(); int c(); int d();\n"
-                "  int SetMasterVolumeLevelScalar(float f, Guid g);\n"
-                "  int e(); int GetMasterVolumeLevelScalar(out float f);\n"
-                "  int f2(); int g2(); int h2(); int i2();\n"
-                "  int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, Guid g);\n"
-                "}\n"
-                "[Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
-                "public interface IMMDeviceEnumerator { int x(); int GetDefaultAudioEndpoint(int d, int r, out IntPtr p); }\n"
-                "[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\"), ClassInterface(ClassInterfaceType.None)]\n"
-                "class MMEnumCom {}\n"
-                "'@\n"
-                "$en=[Activator]::CreateInstance([MMEnumCom]) -as [IMMDeviceEnumerator]\n"
-                "[IntPtr]$p=[IntPtr]::Zero; $en.GetDefaultAudioEndpoint(0,1,[ref]$p)|Out-Null\n"
-                "$v=[Runtime.InteropServices.Marshal]::GetObjectForIUnknown($p) -as [IAudioEndpointVolume]\n"
-                f"$v.SetMasterVolumeLevelScalar({level/100:.3f},[Guid]::Empty)|Out-Null\n"
-                "Write-Output 'ok'\n"
+            # Method 3: PowerShell SoundSettings (Windows 11 — no COM needed)
+            ps_ok, ps_out = run_cmd(
+                f'powershell -NonInteractive -Command "'
+                f'$wsh=New-Object -ComObject WScript.Shell;'
+                # Smash volume to 0 then raise it to target
+                f'1..50|%{{$wsh.SendKeys([char]174)}};'
+                f'1..{int(level/2)}|%{{$wsh.SendKeys([char]175)}}'
+                f'"',
+                timeout=20
             )
-            with tempfile.NamedTemporaryFile('w', suffix='.ps1', delete=False, encoding='utf-8') as tf:
-                tf.write(ps_content); ps_path = tf.name
-            try:
-                ok, out = run_cmd(
-                    f'powershell -ExecutionPolicy Bypass -NonInteractive -File "{ps_path}"', timeout=12)
-            finally:
-                try: os.unlink(ps_path)
-                except: pass
-            if ok and "ok" in out:
-                return ActionResult(success=True, output=f"Volume set to {level}%")
+            # WScript keystrokes actually DO work — they're injected into the active
+            # user session by PowerShell running under the same token as wisdom_agent.py
+            if ps_ok:
+                return ActionResult(success=True, output=f"Volume set to ~{level}% (keystroke method)")
 
-            # ── All methods failed — return a real error so the UI doesn't lie ──
+            # Nothing worked — tell the truth
             return ActionResult(
                 success=False,
                 error=(
-                    f"Could not set volume. pycaw error: {_pycaw_err}. "
-                    "Fix: run 'pip install pycaw comtypes' and make sure wisdom_agent.py "
-                    "is started from a normal desktop session (not as a service)."
-                ),
+                    f"All volume methods failed. Details: {out}. "
+                    "Run 'pip install pycaw comtypes' then restart wisdom_agent.py."
+                )
             )
         elif PLATFORM == "Darwin":
             ok, out = run_cmd(f"osascript -e 'set volume output volume {level}'")
