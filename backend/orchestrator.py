@@ -286,7 +286,9 @@ def _needs_device_action(message: str) -> bool:
         "unmute", "louder", "quieter", "turn up the volume", "turn down the volume",
         "reduce volume", "reduce the sound", "raise volume", "raise the sound",
         "set the sound", "adjust volume", "adjust sound", "sound to ",
-        "volume to ",
+        "volume to ", "decrease volume", "decrease the volume", "decrease sound",
+        "decrease the sound", "volume of system", "volume of the system",
+        "system volume", "the volume", "increase volume", "increase the volume",
         # GUI control
         "click on", "click the", "press ", "type ", "scroll down", "scroll up",
         "drag ", "right click", "double click",
@@ -310,6 +312,15 @@ def _needs_device_action(message: str) -> bool:
         "in notepad", "in word", "in excel", "in chrome", "in edge",
         "in vs code", "in vscode", "in photoshop", "in the app",
         "do this in ", "perform this in ", "in the browser",
+        # Complex autonomous tasks
+        "deploy ", "deploy the ", "deploy my ", "deploy this ",
+        "debug and fix", "debug this", "fix the errors", "fix errors",
+        "fix bugs", "keep trying", "try until", "run until",
+        "audit ", "audit the ", "audit my ", "review and fix",
+        "humanize ", "humanize the ", "make it human", "remove ai",
+        "check for ai", "fix ai text", "make professional",
+        "run until it works", "keep fixing", "auto fix",
+        "fix and deploy", "debug and deploy", "check and deploy",
     ]
     return any(t in msg for t in triggers)
 
@@ -452,7 +463,11 @@ def _rule_based_intent(message: str) -> dict:
         }
 
     # System volume: "lower system volume", "decrease sound to 20", "set volume to 50"
+    # Also handles "decrease the volume of system upto 20 or 30" (verb … volume … number)
     vol_match = re.search(r"(?:set|change|adjust|lower|raise|increase|reduce|decrease|put|turn)\s+(?:the\s+)?(?:system\s+)?(?:volume|sound)\s+(?:to\s+|upto\s+|up to\s+)?(\d+)", msg)
+    if not vol_match:
+        # Alternate order: "volume of [the] system [upto/to] N"
+        vol_match = re.search(r"(?:volume|sound)\s+(?:of\s+)?(?:the\s+)?(?:system|pc|computer|laptop)?\s*(?:to\s+|upto\s+|up to\s+)?(\d+)", msg)
     if vol_match:
         level = int(vol_match.group(1))
         return {
@@ -1445,6 +1460,35 @@ class SentientPipelineV2:
             "    method=browser download installer from url param and run silently\n\n"
             "LAPTOP — MISC:\n"
             "  notify(title, message), wait(seconds), list_processes()\n\n"
+            "LAPTOP — COMPLEX AUTONOMOUS TASKS:\n"
+            "  deploy_project(zip_path, platform, account_token, project_name, check_quality, max_fix_rounds)\n"
+            "    → Unzips project, detects type (node/python/rust/go), installs deps, runs debug loop\n"
+            "      (LLM fixes errors each round), checks content quality (rewrites AI text),\n"
+            "      then SCRAPES COMPETITORS — finds their best features, implements any that are missing,\n"
+            "      then deploys. Full autonomous uplift pipeline.\n"
+            "    platform: render|vercel|netlify|railway|heroku|auto\n"
+            "    account_token: API key/token for the deploy platform (or set RENDER_API_KEY env var)\n"
+            "    check_quality: true = AI text rewrite + competitor feature analysis (default true)\n"
+            "    max_fix_rounds: how many fix→run cycles before deploying anyway (default 5)\n\n"
+            "  debug_and_fix(file_path, language, max_rounds, auto_save)\n"
+            "    → Runs a file, catches errors, LLM fixes the code, saves, reruns — loops until clean.\n"
+            "    language: python|javascript|typescript|bash\n"
+            "    max_rounds: max fix attempts before stopping (default 6)\n\n"
+            "  review_and_humanize(path, file_types, style, save_in_place)\n"
+            "    → Scans files for AI-generated tone, generic filler, placeholder text, robotic phrasing.\n"
+            "      Rewrites them to be human, detailed, and professional.\n"
+            "      Then AUTOMATICALLY runs competitor analysis: scrapes top competing products,\n"
+            "      extracts their best features, and implements any that are missing from the project.\n"
+            "    path: file path OR folder path\n"
+            "    style: e.g. 'professional, detailed, human' or 'casual, friendly'\n"
+            "    file_types: list of extensions to check, default ['.md','.txt','.html']\n\n"
+            "  audit_project(project_path, auto_fix, severity_threshold)\n"
+            "    → Full code audit across every source file. Finds bugs, security holes, bad practices.\n"
+            "      Produces a line-by-line report. auto_fix=true rewrites fixed versions automatically.\n"
+            "    severity_threshold: low|medium|high|critical\n\n"
+            "  run_until_success(command, max_attempts, cwd, smart_retry)\n"
+            "    → Runs any shell command. On failure LLM suggests a corrected command and retries.\n"
+            "      smart_retry=true enables LLM-guided fix between attempts.\n\n"
             "PHONE: open_app(app), close_app(app), tap(x,y), long_press(x,y,duration), "
             "swipe(x1,y1,x2,y2,duration), type_text(text), press_key(key), "
             "screenshot(), get_screen_text(), run_shell(command), wake_screen(), "
@@ -1473,8 +1517,29 @@ class SentientPipelineV2:
             "8. APP TASKS: use app_task(app, goal) for anything inside a running app.\n"
             "   Example: 'in notepad write Hello World' → [{\"action\":\"app_task\",\"params\":{\"app\":\"notepad\",\"goal\":\"type Hello World\"}}]\n\n"
             "9. WAIT after opening heavy apps (browser, VSCode): add wait(seconds:1.5).\n"
-            "11. Use retries:2 for steps that may fail on first attempt.\n"
-            "12. Use device=phone ONLY if the message explicitly says 'phone' or 'mobile'.\n\n"
+            "10. DEPLOY TASKS: use deploy_project(zip_path, platform).\n"
+            "   Example: 'deploy the zip at C:/myapp.zip to render' →\n"
+            "   [{\"action\":\"deploy_project\",\"params\":{\"zip_path\":\"C:/myapp.zip\",\"platform\":\"render\",\"check_quality\":true}}]\n"
+            "   Example: 'deploy my app and make sure nothing looks AI-generated' →\n"
+            "   [{\"action\":\"deploy_project\",\"params\":{\"zip_path\":\"...\",\"platform\":\"auto\",\"check_quality\":true,\"max_fix_rounds\":5}}]\n\n"
+            "11. DEBUG/FIX TASKS: use debug_and_fix(file_path). Keep retrying until it works.\n"
+            "   Example: 'run my script and fix any errors it has' →\n"
+            "   [{\"action\":\"debug_and_fix\",\"params\":{\"file_path\":\"C:/script.py\",\"max_rounds\":6}}]\n\n"
+            "11b. HUMANIZE/QUALITY: use review_and_humanize(path) for AI-text or quality issues.\n"
+            "   Example: 'my project docs look AI-generated, fix them' →\n"
+            "   [{\"action\":\"review_and_humanize\",\"params\":{\"path\":\"C:/myproject\",\"style\":\"professional, detailed, human\"}}]\n\n"
+            "11c. CODE AUDIT: use audit_project(project_path) for deep bug + security scanning.\n"
+            "   Example: 'audit all my code for bugs and fix them' →\n"
+            "   [{\"action\":\"audit_project\",\"params\":{\"project_path\":\"C:/myapp\",\"auto_fix\":true,\"severity_threshold\":\"medium\"}}]\n\n"
+            "11d. RETRY LOOP: use run_until_success(command) to keep trying a command until it works.\n"
+            "   Example: 'keep running npm install until it succeeds' →\n"
+            "   [{\"action\":\"run_until_success\",\"params\":{\"command\":\"npm install\",\"cwd\":\"C:/myapp\",\"max_attempts\":5}}]\n\n"
+            "11e. MULTI-STEP COMPLEX FLOWS: chain actions. Example: 'audit, humanize and deploy my app':\n"
+            "   [{\"action\":\"audit_project\",\"params\":{\"project_path\":\"C:/app\",\"auto_fix\":true}},\n"
+            "    {\"action\":\"review_and_humanize\",\"params\":{\"path\":\"C:/app\"}},\n"
+            "    {\"action\":\"deploy_project\",\"params\":{\"zip_path\":\"C:/app.zip\",\"platform\":\"render\"}}]\n\n"
+            "12. Use retries:2 for steps that may fail on first attempt.\n"
+            "13. Use device=phone ONLY if the message explicitly says 'phone' or 'mobile'.\n\n"
             "Return ONLY valid JSON — no prose, no explanation:\n"
             "{\n"
             '  "device": "laptop",\n'
@@ -1495,7 +1560,7 @@ class SentientPipelineV2:
                 r = httpx.post(
                     "https://api.groq.com/openai/v1/chat/completions",
                     json={"model": "llama-3.3-70b-versatile", "messages": [{"role": "user", "content": plan_prompt}],
-                          "max_tokens": 1200, "temperature": 0.1},
+                          "max_tokens": 2000, "temperature": 0.1},
                     headers={"Authorization": "Bearer " + groq_key, "Content-Type": "application/json"},
                     timeout=20,
                 )
@@ -1521,7 +1586,7 @@ class SentientPipelineV2:
                     _gurl   = f"https://generativelanguage.googleapis.com/v1beta/models/{_gmodel}:generateContent?key={gemini_key}"
                     rg = httpx.post(_gurl,
                         json={"contents": [{"parts": [{"text": plan_prompt}]}],
-                              "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1200}},
+                              "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2000}},
                         timeout=20)
                     rg.raise_for_status()
                     raw_g = rg.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
@@ -1540,7 +1605,7 @@ class SentientPipelineV2:
                     rc = httpx.post(
                         "https://api.cerebras.ai/v1/chat/completions",
                         json={"model": "llama-3.3-70b", "messages": [{"role": "user", "content": plan_prompt}],
-                              "max_tokens": 1200, "temperature": 0.1},
+                              "max_tokens": 2000, "temperature": 0.1},
                         headers={"Authorization": "Bearer " + cerebras_key, "Content-Type": "application/json"},
                         timeout=20,
                     )
@@ -1562,7 +1627,7 @@ class SentientPipelineV2:
                         "https://openrouter.ai/api/v1/chat/completions",
                         json={"model": "openrouter/free",
                               "messages": [{"role": "user", "content": plan_prompt}],
-                              "max_tokens": 1200, "temperature": 0.1},
+                              "max_tokens": 2000, "temperature": 0.1},
                         headers={"Authorization": "Bearer " + openrouter_key,
                                  "Content-Type": "application/json",
                                  "HTTP-Referer": "https://wisdom-ai.onrender.com",
