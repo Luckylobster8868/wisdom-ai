@@ -1293,7 +1293,7 @@ function addAI(data){
   });
   const shb=ab("Share",()=>{if(navigator.share)navigator.share({title:"Wisdom",text:raw.substring(0,400)}).catch(()=>{});else{navigator.clipboard.writeText(raw);showToast("Copied");}});
   acts.appendChild(cpb);acts.appendChild(spb);acts.appendChild(shb);
-  if(!data._fromHistory) cont.appendChild(acts);
+  cont.appendChild(acts);
   wrap.appendChild(av);wrap.appendChild(cont);row.appendChild(wrap);msgs.appendChild(row);scrollBot();
 }
 
@@ -2020,114 +2020,79 @@ async function agentCheckPopupStatus(){
   }
 }
 
-// ── BAT file generators ───────────────────────
+// ── PowerShell script generators ───────────────────────
 function agentMakeLauncherBat(agentPath){
-  const dir = agentPath.includes('\\') ? agentPath.substring(0, agentPath.lastIndexOf('\\')) : '%~dp0';
-  return `@echo off
-title Wisdom Agent
-cd /d "${dir}"
-echo  Starting Wisdom Agent...
-echo  Keep this window running in the background.
-echo.
+  const dir = agentPath.includes('\\') ? agentPath.substring(0, agentPath.lastIndexOf('\\')) : '$PSScriptRoot';
+  return `# Wisdom Agent Launcher
+$host.UI.RawUI.WindowTitle = "Wisdom Agent"
+Set-Location "${dir}"
+Write-Host "  Starting Wisdom Agent..." -ForegroundColor Cyan
+Write-Host "  Keep this window running in the background."
+Write-Host ""
 python "${agentPath}"
-pause
+Read-Host "Press Enter to exit"
 `;
 }
 
 function agentMakeProtocolSetup(agentPath){
   if(!agentPath){ showToast('Enter and Save the agent path first'); return ''; }
-  var bs='\\';
-  var dir     = agentPath.lastIndexOf(bs) >= 0 ? agentPath.substring(0, agentPath.lastIndexOf(bs)) : '%~dp0';
-  var vbsPath = dir + bs + 'wisdom_agent_silent.vbs';
-  var L = [];
-  L.push('@echo off');
-  L.push('echo ===================================================');
-  L.push('echo  WISDOM Agent Setup');
-  L.push('echo ===================================================');
-  L.push('echo.');
+  const bs = '\\';
+  const dir = agentPath.lastIndexOf(bs) >= 0 ? agentPath.substring(0, agentPath.lastIndexOf(bs)) : '$PSScriptRoot';
+  const ps1Path = dir + bs + 'wisdom_agent_silent.ps1';
+  const L = [];
+  L.push('#Requires -RunAsAdministrator');
+  L.push('$ErrorActionPreference = "Stop"');
   L.push('');
-  L.push(':: Check admin');
-  L.push('net session >nul 2>&1');
-  L.push('if %errorLevel% NEQ 0 (');
-  L.push('    echo ERROR: You must right-click this file and choose');
-  L.push('    echo        "Run as administrator"');
-  L.push('    echo.');
-  L.push('    pause');
-  L.push('    exit /b 1');
-  L.push(')');
-  L.push('echo [OK] Running as administrator.');
-  L.push('echo.');
+  L.push('Write-Host "===================================================" -ForegroundColor Cyan');
+  L.push('Write-Host "  WISDOM Agent Setup" -ForegroundColor Cyan');
+  L.push('Write-Host "===================================================" -ForegroundColor Cyan');
+  L.push('Write-Host ""');
   L.push('');
-  L.push(':: Step 1: pip install');
-  L.push('echo [1/4] Installing Python packages...');
+  L.push('# Step 1: pip install');
+  L.push('Write-Host "[1/4] Installing Python packages..." -ForegroundColor Yellow');
   L.push('python -m pip install pycaw comtypes pyngrok pyautogui pillow psutil pyperclip --quiet');
-  L.push('echo [OK] Packages done.');
-  L.push('echo.');
+  L.push('Write-Host "[OK] Packages done." -ForegroundColor Green');
+  L.push('Write-Host ""');
   L.push('');
-  L.push(':: Step 2: Write VBS via temp Python script');
-  L.push('echo [2/4] Creating silent launcher...');
-  L.push('set "VBS=' + vbsPath + '"');
-  L.push('set "AGENT=' + agentPath + '"');
-  L.push('set "DIR=' + dir + '"');
-  L.push('set "PY=%TEMP%\\wisdom_make_vbs.py"');
-  L.push('(');
-  L.push('  echo vbs_path = r"%VBS%"');
-  L.push('  echo agent_path = r"%AGENT%"');
-  L.push('  echo work_dir = r"%DIR%"');
-  L.push('  echo line1 = \'Set WshShell = CreateObject("WScript.Shell")\'');
-  L.push('  echo line2 = f\'WshShell.Run "cmd /c cd /d \\"{work_dir}\\" ^& python \\"{agent_path}\\"", 0, False\'');
-  L.push('  echo with open(vbs_path, "w") as f:');
-  L.push('  echo     f.write(line1 + "\\r\\n" + line2 + "\\r\\n")');
-  L.push('  echo print("Created:", vbs_path)');
-  L.push(') > "%PY%"');
-  L.push('python "%PY%"');
-  L.push('if %errorlevel% neq 0 (');
-  L.push('    echo ERROR: Could not create VBS launcher.');
-  L.push('    echo Make sure Python is installed and in PATH.');
-  L.push('    pause');
-  L.push('    exit /b 1');
-  L.push(')');
-  L.push('del "%PY%" >nul 2>&1');
-  L.push('echo [OK] Silent launcher created.');
-  L.push('echo.');
+  L.push('# Step 2: Write silent launcher PS1');
+  L.push('Write-Host "[2/4] Creating silent launcher..." -ForegroundColor Yellow');
+  L.push('$silentContent = \'Start-Process python -ArgumentList \\\'"' + agentPath + '"\\\' -WorkingDirectory \\\'' + dir + '\\\' -WindowStyle Hidden\'');
+  L.push('$silentContent | Set-Content -Path \'' + ps1Path + '\' -Encoding UTF8');
+  L.push('Write-Host "[OK] Silent launcher created." -ForegroundColor Green');
+  L.push('Write-Host ""');
   L.push('');
-  L.push(':: Step 3: Register protocol');
-  L.push('echo [3/4] Registering wisdom-agent:// protocol...');
-  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent" /ve /d "URL:Wisdom Agent Protocol" /f >nul');
-  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent" /v "URL Protocol" /d "" /f >nul');
-  L.push('reg add "HKEY_CLASSES_ROOT\\wisdom-agent\\shell\\open\\command" /ve /d "wscript.exe \\"%VBS%\\"" /f >nul');
-  L.push('if %errorlevel% neq 0 (');
-  L.push('    echo ERROR: Registry write failed.');
-  L.push('    pause');
-  L.push('    exit /b 1');
-  L.push(')');
-  L.push('echo [OK] Protocol registered.');
-  L.push('echo.');
+  L.push('# Step 3: Register custom protocol');
+  L.push('Write-Host "[3/4] Registering wisdom-agent:// protocol..." -ForegroundColor Yellow');
+  L.push('$cmd = \'powershell.exe -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + ps1Path + '"\'');
+  L.push('New-Item -Path "HKCR:\\\\wisdom-agent" -Force | Out-Null');
+  L.push('Set-ItemProperty -Path "HKCR:\\\\wisdom-agent" -Name "(Default)" -Value "URL:Wisdom Agent Protocol"');
+  L.push('New-ItemProperty -Path "HKCR:\\\\wisdom-agent" -Name "URL Protocol" -Value "" -Force | Out-Null');
+  L.push('New-Item -Path "HKCR:\\\\wisdom-agent\\\\shell\\\\open\\\\command" -Force | Out-Null');
+  L.push('Set-ItemProperty -Path "HKCR:\\\\wisdom-agent\\\\shell\\\\open\\\\command" -Name "(Default)" -Value $cmd');
+  L.push('Write-Host "[OK] Protocol registered." -ForegroundColor Green');
+  L.push('Write-Host ""');
   L.push('');
-  L.push(':: Step 4: Task Scheduler');
-  L.push('echo [4/4] Setting up auto-start on login...');
-  L.push('schtasks /delete /tn "WisdomAgentAutoStart" /f >nul 2>&1');
-  L.push('schtasks /create /tn "WisdomAgentAutoStart" /tr "wscript.exe \\"%VBS%\\"" /sc ONLOGON /ru "%USERNAME%" /f >nul 2>&1');
-  L.push('if %errorlevel% neq 0 (');
-  L.push('    echo WARNING: Task Scheduler failed - agent will not auto-start on reboot.');
-  L.push('    echo You can still double-click wisdom_agent_launch.bat to start manually.');
-  L.push(') else (');
-  L.push('    echo [OK] Agent will auto-start on every login.');
-  L.push(')');
-  L.push('echo.');
+  L.push('# Step 4: Task Scheduler (run at login, hidden)');
+  L.push('Write-Host "[4/4] Setting up auto-start on login..." -ForegroundColor Yellow');
+  L.push('$action  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument \'-WindowStyle Hidden -ExecutionPolicy Bypass -File "' + ps1Path + '"\'');
+  L.push('$trigger = New-ScheduledTaskTrigger -AtLogOn');
+  L.push('$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 0)');
+  L.push('Register-ScheduledTask -TaskName "WisdomAgentAutoStart" -Action $action -Trigger $trigger -Settings $settings -RunLevel Highest -Force | Out-Null');
+  L.push('Write-Host "[OK] Agent will auto-start on every login." -ForegroundColor Green');
+  L.push('Write-Host ""');
   L.push('');
-  L.push(':: Step 5: Start now');
-  L.push('echo Starting agent for this session...');
-  L.push('wscript.exe "%VBS%"');
-  L.push('timeout /t 3 >nul');
-  L.push('echo.');
-  L.push('echo ===================================================');
-  L.push('echo  Setup complete! The agent is now running.');
-  L.push('echo  It will auto-start on every Windows login.');
-  L.push('echo  You never need to run this setup again.');
-  L.push('echo ===================================================');
-  L.push('echo.');
-  L.push('pause');
+  L.push('# Step 5: Start now');
+  L.push('Write-Host "Starting agent for this session..." -ForegroundColor Yellow');
+  L.push('Start-Process python -ArgumentList \'"' + agentPath + '"\' -WorkingDirectory \'' + dir + '\' -WindowStyle Hidden');
+  L.push('Start-Sleep -Seconds 2');
+  L.push('Write-Host ""');
+  L.push('Write-Host "===================================================" -ForegroundColor Cyan');
+  L.push('Write-Host "  Setup complete! The agent is now running." -ForegroundColor Green');
+  L.push('Write-Host "  It will auto-start on every Windows login." -ForegroundColor Green');
+  L.push('Write-Host "  You never need to run this setup again." -ForegroundColor Green');
+  L.push('Write-Host "===================================================" -ForegroundColor Cyan');
+  L.push('Write-Host ""');
+  L.push('Read-Host "Press Enter to close"');
   return L.join('\n');
 }
 function agentDownload(filename, text){
@@ -2140,8 +2105,8 @@ function agentDownload(filename, text){
 }
 
 function agentDownloadLauncher(){
-  agentDownload('start_wisdom_agent.bat', agentMakeLauncherBat(agentGetPath()));
-  showToast('Downloaded — double-click start_wisdom_agent.bat to launch');
+  agentDownload('start_wisdom_agent.ps1', agentMakeLauncherBat(agentGetPath()));
+  showToast('Downloaded — right-click start_wisdom_agent.ps1 → Run with PowerShell');
 }
 
 function agentDownloadAutostart(){
@@ -2150,10 +2115,10 @@ function agentDownloadAutostart(){
   if(!path){ showToast('Enter and Save the agent path first'); return; }
   const bat = agentMakeProtocolSetup(path);
   if(!bat) return;
-  agentDownload('wisdom_agent_setup_autostart.bat', bat);
+  agentDownload('wisdom_agent_setup_autostart.ps1', bat);
   // Mark setup done so autoLaunchAgent() activates (user confirmed by downloading)
   localStorage.setItem('wisdom_agent_protocol_setup', '1');
-  showToast('Run setup .bat as Admin ONCE — agent auto-starts on every login after that');
+  showToast('Right-click setup .ps1 → Run as Administrator ONCE — agent auto-starts on every login');
 }
 
 // ══════════════════════════════════════════════
@@ -2625,7 +2590,7 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
   <button class="agent-dl-btn" onclick="agentDownloadLauncher()">
     <span class="agent-dl-icon">▶</span>
     <div class="agent-dl-text">
-      <b>Download Simple Launcher (.bat)</b>
+      <b>Download Simple Launcher (.ps1)</b>
       <span>Just double-click any time to start manually</span>
     </div>
   </button>
@@ -2635,7 +2600,7 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
     <input class="agent-path-input" id="agentPathInput" placeholder="e.g. C:\Users\YourName\wisdom_agent.py" />
     <button class="agent-path-save" onclick="agentSavePath()">Save</button>
   </div>
-  <div style="font-size:10px;color:var(--text3);margin-top:6px">Set path once — both .bat files use it automatically.</div>
+  <div style="font-size:10px;color:var(--text3);margin-top:6px">Set path once — both .ps1 files use it automatically.</div>
 </div>
 
 <div class="jarvis-orb" id="jOrb" onclick="jToggle()" title="Wisdom — click or say Hey Wisdom">
