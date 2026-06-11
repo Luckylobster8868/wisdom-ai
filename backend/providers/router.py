@@ -748,36 +748,33 @@ class ResponseCache:
 
 # Provider and model registry — Cerebras first (30k TPM free, zero 429s in practice)
 _PROVIDER_MODELS: list[ModelCandidate] = [
-    # Cerebras — ultra-fast inference, 30,000 tokens/minute free, PRIMARY for 24/7
-    # Correct model slugs: https://inference-docs.cerebras.ai/introduction
-    ModelCandidate("cerebras", "llama-3.3-70b",      ["default","reasoning","agent","coding","planning"], False, 128_000),
-    ModelCandidate("cerebras", "llama-3.1-8b",        ["fast","planning"],                                 False, 128_000),
-    # Groq — fast, 30 RPM free — secondary
-    ModelCandidate("groq", "llama-3.3-70b-versatile", ["default","reasoning","agent","coding"],            False, 32_768),
-    ModelCandidate("groq", "llama-3.1-8b-instant",    ["fast","planning"],                                 False, 8_192),
-    ModelCandidate("groq", "llama3-70b-8192",          ["default","reasoning"],                            False, 8_192),
-    ModelCandidate("groq", "mixtral-8x7b-32768",       ["coding","long_context"],                          False, 32_768),
-    ModelCandidate("groq", "gemma2-9b-it",             ["fast","planning"],                                False, 8_192),
-    # Gemini — free multimodal (gemini-1.5-flash deprecated/404, removed)
-    ModelCandidate("gemini", "gemini-2.0-flash",       ["vision","multimodal","fast","default"],           True,  1_000_000),
-    ModelCandidate("gemini", "gemini-2.0-flash-lite",  ["reasoning","long_context","coding","default"],    True,  1_000_000),
-    ModelCandidate("gemini", "gemini-1.5-flash-8b",    ["default","agent","fast"],                        True,  1_000_000),
-    # OpenRouter free models — wide fallback layer for 24/7 resilience
-    # Only include confirmed-active free models (verified June 2026)
-    ModelCandidate("openrouter", "meta-llama/llama-3.3-70b-instruct:free",            ["default","agent","reasoning"],    False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.1-8b-instruct:free",             ["default","fast","planning"],      False, 32_768),
-    ModelCandidate("openrouter", "qwen/qwen-2.5-72b-instruct:free",                   ["default","fast","planning"],      False, 32_768),
-    ModelCandidate("openrouter", "qwen/qwen3-8b:free",                                ["default","fast","coding"],        False, 32_768),
-    ModelCandidate("openrouter", "qwen/qwen3-14b:free",                               ["default","reasoning","coding"],   False, 32_768),
-    ModelCandidate("openrouter", "deepseek/deepseek-r1:free",                         ["reasoning","coding"],             False, 32_768),
-    ModelCandidate("openrouter", "deepseek/deepseek-chat-v3-0324:free",               ["default","coding","agent"],       False, 32_768),
-    ModelCandidate("openrouter", "deepseek/deepseek-coder-v2-lite-instruct:free",     ["coding"],                         False, 32_768),
-    ModelCandidate("openrouter", "microsoft/phi-4-reasoning:free",                    ["reasoning","coding","default"],   False, 32_768),
-    ModelCandidate("openrouter", "mistralai/mistral-7b-instruct:free",                ["default","fast"],                 False, 32_768),
-    ModelCandidate("openrouter", "mistralai/mistral-small-3.1-24b-instruct:free",     ["default","reasoning"],            False, 32_768),
-    ModelCandidate("openrouter", "nvidia/llama-3.1-nemotron-70b-instruct:free",       ["default","reasoning","agent"],    False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free",     ["vision","default"],               True,  32_768),
-    # Together AI — deep fallback
+    # Cerebras — ultra-fast, 30k TPM free, PRIMARY for 24/7
+    ModelCandidate("cerebras", "llama-3.3-70b",       ["default","reasoning","agent","coding","planning"], False, 128_000),
+    ModelCandidate("cerebras", "llama-3.1-8b",         ["fast","planning"],                                 False, 128_000),
+    # Groq — 30 RPM free — secondary
+    ModelCandidate("groq", "llama-3.3-70b-versatile",  ["default","reasoning","agent","coding"],            False, 32_768),
+    ModelCandidate("groq", "llama-3.1-8b-instant",     ["fast","planning"],                                 False, 8_192),
+    ModelCandidate("groq", "gemma2-9b-it",              ["fast","planning","default"],                       False, 8_192),
+    # Gemini free — 15 RPM
+    ModelCandidate("gemini", "gemini-2.0-flash",        ["vision","multimodal","fast","default"],            True,  1_000_000),
+    ModelCandidate("gemini", "gemini-2.0-flash-lite",   ["reasoning","long_context","coding","default"],     True,  1_000_000),
+    # OpenRouter — use `openrouter/free` FIRST: auto-routes to best available free model,
+    # so it NEVER 404s. Then list specific verified models as named fallbacks.
+    # Verified active free slugs — June 2026 (from openrouter.ai/collections/free-models)
+    ModelCandidate("openrouter", "openrouter/free",                                    ["default","agent","reasoning","coding","planning","fast"], False, 131_072),
+    ModelCandidate("openrouter", "openai/gpt-oss-120b:free",                           ["default","reasoning","agent","coding"],         False, 131_072),
+    ModelCandidate("openrouter", "openai/gpt-oss-20b:free",                            ["default","fast","planning"],                    False, 131_072),
+    ModelCandidate("openrouter", "nvidia/nemotron-3-super-120b-a12b:free",             ["default","reasoning","agent"],                  False, 1_000_000),
+    ModelCandidate("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free",             ["reasoning","coding"],                           False, 1_000_000),
+    ModelCandidate("openrouter", "nvidia/nemotron-3-nano-30b-a3b:free",                ["default","fast"],                               False, 262_144),
+    ModelCandidate("openrouter", "google/gemma-4-31b-it:free",                         ["default","reasoning","vision"],                 True,  262_144),
+    ModelCandidate("openrouter", "google/gemma-4-26b-a4b-it:free",                     ["default","fast","vision"],                      True,  262_144),
+    ModelCandidate("openrouter", "moonshotai/kimi-k2.6:free",                          ["coding","default","agent"],                     False, 262_144),
+    ModelCandidate("openrouter", "z-ai/glm-4.5-air:free",                              ["default","reasoning","fast"],                   False, 131_072),
+    ModelCandidate("openrouter", "poolside/laguna-m.1:free",                           ["coding"],                                       False, 262_144),
+    ModelCandidate("openrouter", "nvidia/nemotron-nano-9b-v2:free",                    ["fast","planning"],                              False, 128_000),
+    ModelCandidate("openrouter", "nvidia/nemotron-nano-12b-v2-vl:free",                ["vision","default"],                             True,  128_000),
+    # Together AI — paid but cheap, deep last-resort fallback
     ModelCandidate("together", "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo", ["reasoning"],  False, 32_768),
     ModelCandidate("together", "Qwen/Qwen2.5-Coder-32B-Instruct",              ["coding"],      False, 32_768),
     ModelCandidate("together", "meta-llama/Llama-3.2-3B-Instruct-Turbo",       ["fast"],        False, 8_192),
