@@ -295,6 +295,31 @@ def _needs_device_action(message: str) -> bool:
         # Phone
         "on my phone", "on my mobile", "open whatsapp", "open youtube on",
         "phone screenshot", "tap ", "swipe ",
+        # Brightness
+        "brightness", "screen brightness", "increase brightness", "decrease brightness",
+        "lower brightness", "raise brightness", "set brightness", "change brightness",
+        "make screen brighter", "make screen dimmer", "dim the screen", "dim screen",
+        # Bluetooth
+        "turn on bluetooth", "turn off bluetooth", "enable bluetooth", "disable bluetooth",
+        "toggle bluetooth", "bluetooth on", "bluetooth off",
+        # Wifi
+        "turn on wifi", "turn off wifi", "enable wifi", "disable wifi",
+        "toggle wifi", "wifi on", "wifi off", "turn on wi-fi", "turn off wi-fi",
+        "wi-fi on", "wi-fi off",
+        # Wallpaper / theme / dark mode
+        "wallpaper", "change wallpaper", "set wallpaper", "change the wallpaper",
+        "dark mode", "light mode", "dark theme", "light theme", "night mode",
+        "switch to dark", "switch to light", "enable dark mode", "disable dark mode",
+        "change theme", "set theme",
+        # Lock / sleep / shutdown / restart
+        "lock screen", "lock the screen", "lock my pc", "lock my computer",
+        "put to sleep", "sleep mode", "hibernate",
+        "shut down", "shut it down", "turn off the pc",
+        "reboot", "restart the pc",
+        # Battery / disk / network info queries
+        "battery status", "battery percentage", "how much battery",
+        "disk space", "storage space", "how much space",
+        "network info", "ip address", "what wifi", "which wifi",
         # Complex tasks
         "on my laptop", "on my pc", "on my computer",
         "go to website", "open the browser", "search on google",
@@ -382,128 +407,246 @@ def _lang_to_ext(lang: str) -> str:
 
 def _rule_based_intent(message: str) -> dict:
     """
-    Rule-based fallback intent parser.
-    Handles the most common commands so the agent never fails due to provider rate-limits.
+    Rule-based fallback intent parser — covers ALL common system control commands
+    so the agent never fails when API providers are rate-limited.
     """
     import re
     msg = message.lower().strip()
 
-    # ── MEDIA: "play X on/in/with Y browser" or "open youtube and play X" ──
-    # Handles: "open youtube on brave and play majboor"
-    #          "play majboor on youtube in edge"
-    #          "play believer song"
-    media_match = re.search(
+    def _s(action, params, desc, retries=1, delay=0):
+        return {"device": "laptop", "description": desc,
+                "steps": [{"action": action, "params": params, "device": "laptop", "retries": retries, "delay": delay}]}
+
+    # ── MEDIA: play X on youtube/spotify ──────────────────────────────────
+    browser_match = re.search(r"\b(brave|chrome|edge|firefox)\b", msg)
+    service_match = re.search(r"\b(youtube|spotify)\b", msg)
+    media_match   = re.search(
         r"play\s+(.+?)(?:\s+(?:on|in|using|via|with)\s+(?:youtube|spotify))?(?:\s+(?:on|in|using|with|via)\s+(brave|chrome|edge|firefox))?(?:\s*$|(?=\s+and\s+|\s+then\s+))",
         msg
     )
-    browser_match = re.search(r"\b(brave|chrome|edge|firefox)\b", msg)
-    service_match = re.search(r"\b(youtube|spotify)\b", msg)
-
-    if media_match or ("play " in msg):
+    if media_match or "play " in msg:
         query = ""
         if media_match:
             query = media_match.group(1).strip()
-            # Strip trailing noise words
-            for noise in ["song", "video", "music", "the song", "on youtube", "on spotify"]:
-                query = query.replace(noise, "").strip()
         else:
-            # crude: everything after "play"
             query = re.sub(r".*\bplay\s+", "", msg).strip()
-            for noise in [" on youtube", " on spotify", " in brave", " in chrome", " in edge",
-                          " on brave", " on chrome", " on edge", " song", " video", " music"]:
-                query = query.replace(noise, "").strip()
-
-        service  = service_match.group(1) if service_match else "youtube"
-        browser  = browser_match.group(1) if browser_match else "chrome"
+        for noise in ["on youtube", "on spotify", "in brave", "in chrome", "in edge",
+                      "on brave", "on chrome", "on edge", " song", " video", " music", "the song"]:
+            query = query.replace(noise, "").strip()
+        service = service_match.group(1) if service_match else "youtube"
+        browser = browser_match.group(1) if browser_match else "chrome"
         if query:
-            return {
-                "device": "laptop",
-                "description": f"Play {query} on {service} via {browser}",
-                "steps": [
-                    {"action": "play_media", "params": {"query": query, "service": service, "browser": browser}, "device": "laptop", "retries": 2, "delay": 0.5}
-                ]
-            }
+            return _s("play_media", {"query": query, "service": service, "browser": browser},
+                      f"Play {query} on {service} via {browser}", retries=2, delay=0.5)
 
-    # ── OPEN APP ──
+    # ── CLOSE APP ─────────────────────────────────────────────────────────
+    close_match = re.search(r"(?:close|quit|exit|kill|stop|terminate)\s+(\w[\w\s]*?)(?:\s*$)", msg)
+    if close_match and not any(x in msg for x in ["file", "tab", "window", "process"]):
+        app = close_match.group(1).strip()
+        return _s("close_app", {"app": app}, f"Close {app}")
+
+    # ── OPEN APP ──────────────────────────────────────────────────────────
     open_match = re.match(r"open\s+(\w[\w\s]*?)(?:\s+on\s+|\s+in\s+|\s*$)", msg)
     if open_match:
         app = open_match.group(1).strip()
-        return {
-            "device": "laptop",
-            "description": f"Open {app}",
-            "steps": [
-                {"action": "open_app", "params": {"app": app}, "device": "laptop", "retries": 1, "delay": 0.5}
-            ]
-        }
+        # Don't treat "open settings" as open_app — handle below
+        if app not in ("settings", "setting"):
+            return _s("open_app", {"app": app}, f"Open {app}", delay=0.5)
 
-    # ── VOLUME ──
-    # Check for app-specific volume first: "lower youtube volume", "brave volume to 30"
+    # ── VOLUME: app-specific ──────────────────────────────────────────────
     app_vol_match = re.search(
         r"(?:lower|raise|set|increase|decrease|reduce|change|adjust)\s+(?:the\s+)?"
         r"(youtube|brave|chrome|edge|firefox|spotify|discord|vlc)\s+(?:volume|sound)"
-        r"(?:\s+(?:to|upto|up to)\s*(\d+))?",
-        msg
+        r"(?:\s+(?:to|upto|up to)\s*(\d+))?", msg
+    ) or re.search(
+        r"(?:volume|sound)\s+(?:on|in|of|for)\s+(youtube|brave|chrome|edge|firefox|spotify|discord|vlc)"
+        r"(?:\s+(?:to|upto|up to)\s*(\d+))?", msg
     )
-    if not app_vol_match:
-        # Also match "volume on brave to 30", "sound on youtube"
-        app_vol_match = re.search(
-            r"(?:volume|sound)\s+(?:on|in|of|for)\s+(youtube|brave|chrome|edge|firefox|spotify|discord|vlc)"
-            r"(?:\s+(?:to|upto|up to)\s*(\d+))?",
-            msg
-        )
     if app_vol_match:
         app   = app_vol_match.group(1)
         level = int(app_vol_match.group(2)) if app_vol_match.group(2) else 30
-        return {
-            "device": "laptop",
-            "description": f"Set {app} volume to {level}%",
-            "steps": [
-                {"action": "set_app_volume", "params": {"app": app, "level": level}, "device": "laptop", "retries": 1, "delay": 0}
-            ]
-        }
+        return _s("set_app_volume", {"app": app, "level": level}, f"Set {app} volume to {level}%")
 
-    # System volume: "lower system volume", "decrease sound to 20", "set volume to 50"
-    # Also handles "decrease the volume of system upto 20 or 30" (verb … volume … number)
-    vol_match = re.search(r"(?:set|change|adjust|lower|raise|increase|reduce|decrease|put|turn)\s+(?:the\s+)?(?:system\s+)?(?:volume|sound)\s+(?:to\s+|upto\s+|up to\s+)?(\d+)", msg)
-    if not vol_match:
-        # Alternate order: "volume of [the] system [upto/to] N"
-        vol_match = re.search(r"(?:volume|sound)\s+(?:of\s+)?(?:the\s+)?(?:system|pc|computer|laptop)?\s*(?:to\s+|upto\s+|up to\s+)?(\d+)", msg)
+    # ── VOLUME: system ────────────────────────────────────────────────────
+    vol_match = re.search(
+        r"(?:set|change|adjust|lower|raise|increase|reduce|decrease|put|turn)\s+(?:the\s+)?(?:system\s+)?(?:volume|sound)\s+(?:to\s+|upto\s+|up to\s+)?(\d+)", msg
+    ) or re.search(
+        r"(?:volume|sound)\s+(?:of\s+)?(?:the\s+)?(?:system|pc|computer|laptop)?\s*(?:to\s+|upto\s+|up to\s+)?(\d+)", msg
+    )
     if vol_match:
         level = int(vol_match.group(1))
-        return {
-            "device": "laptop",
-            "description": f"Set system volume to {level}",
-            "steps": [
-                {"action": "set_volume", "params": {"level": level}, "device": "laptop", "retries": 1, "delay": 0}
-            ]
-        }
-    if "mute" in msg:
-        return {"device": "laptop", "description": "Mute volume",
-                "steps": [{"action": "mute_volume", "params": {}, "device": "laptop", "retries": 1, "delay": 0}]}
+        return _s("set_volume", {"level": level}, f"Set system volume to {level}")
     if "unmute" in msg:
-        return {"device": "laptop", "description": "Unmute volume",
-                "steps": [{"action": "unmute_volume", "params": {}, "device": "laptop", "retries": 1, "delay": 0}]}
+        return _s("unmute_volume", {}, "Unmute volume")
+    if "mute" in msg:
+        return _s("mute_volume", {}, "Mute volume")
+    # Relative volume (no number given)
+    if re.search(r"(?:lower|decrease|reduce|turn down|quieter)\s+(?:the\s+)?(?:volume|sound)", msg):
+        return _s("set_volume", {"level": 20}, "Lower system volume to 20")
+    if re.search(r"(?:raise|increase|turn up|louder)\s+(?:the\s+)?(?:volume|sound)", msg):
+        return _s("set_volume", {"level": 80}, "Raise system volume to 80")
 
-    # ── SCREENSHOT ──
+    # ── BRIGHTNESS ───────────────────────────────────────────────────────
+    bright_match = re.search(
+        r"(?:set|change|adjust|lower|raise|increase|decrease|reduce|put)\s+(?:the\s+)?(?:screen\s+)?brightness\s+(?:to\s+|upto\s+|up to\s+)?(\d+)", msg
+    ) or re.search(
+        r"brightness\s+(?:to\s+|upto\s+)?(\d+)", msg
+    )
+    if bright_match:
+        level = int(bright_match.group(1))
+        return _s("set_brightness", {"level": level}, f"Set brightness to {level}%")
+    if re.search(r"(?:lower|decrease|reduce|dim)\s+(?:the\s+)?(?:screen\s+)?brightness", msg):
+        return _s("set_brightness", {"level": 30}, "Dim screen brightness to 30%")
+    if re.search(r"(?:raise|increase|max|full)\s+(?:the\s+)?(?:screen\s+)?brightness", msg):
+        return _s("set_brightness", {"level": 100}, "Max screen brightness")
+    if re.search(r"make\s+(?:the\s+)?screen\s+(?:brighter|lighter)", msg):
+        return _s("set_brightness", {"level": 90}, "Make screen brighter")
+    if re.search(r"(?:make\s+(?:the\s+)?screen\s+(?:dimmer|darker)|dim\s+(?:the\s+)?screen)", msg):
+        return _s("set_brightness", {"level": 20}, "Dim screen")
+
+    # ── DARK / LIGHT MODE / THEME ─────────────────────────────────────────
+    if re.search(r"dark\s*(?:mode|theme)|switch\s+to\s+dark|enable\s+dark|night\s+mode", msg):
+        return _s("set_dark_mode", {"mode": "dark"}, "Switch to dark mode")
+    if re.search(r"light\s*(?:mode|theme)|switch\s+to\s+light|enable\s+light|day\s+mode|white\s+theme", msg):
+        return _s("set_dark_mode", {"mode": "light"}, "Switch to light mode")
+
+    # ── WALLPAPER ─────────────────────────────────────────────────────────
+    # "download X wallpaper and set it" or "set wallpaper to <url>"
+    wallpaper_url = re.search(r"(?:set\s+wallpaper\s+(?:to\s+)?|wallpaper\s+(?:to\s+)?)(https?://\S+)", msg)
+    if wallpaper_url:
+        return _s("set_wallpaper", {"url": wallpaper_url.group(1)}, "Set wallpaper from URL")
+    if re.search(r"(?:change|set|update)\s+(?:the\s+)?wallpaper", msg):
+        return _s("open_settings", {"page": "wallpaper"}, "Open wallpaper settings")
+
+    # ── BLUETOOTH ─────────────────────────────────────────────────────────
+    if re.search(r"(?:turn|switch|enable)\s+(?:on\s+)?bluetooth|bluetooth\s+on", msg):
+        return _s("toggle_bluetooth", {"state": "on"}, "Turn on Bluetooth")
+    if re.search(r"(?:turn|switch|disable)\s+(?:off\s+)?bluetooth|bluetooth\s+off", msg):
+        return _s("toggle_bluetooth", {"state": "off"}, "Turn off Bluetooth")
+    if re.search(r"toggle\s+bluetooth", msg):
+        return _s("toggle_bluetooth", {"state": "toggle"}, "Toggle Bluetooth")
+
+    # ── WI-FI ─────────────────────────────────────────────────────────────
+    if re.search(r"(?:turn|switch|enable)\s+(?:on\s+)?wi?[- ]?fi|wi?[- ]?fi\s+on", msg):
+        return _s("toggle_wifi", {"state": "on"}, "Turn on Wi-Fi")
+    if re.search(r"(?:turn|switch|disable)\s+(?:off\s+)?wi?[- ]?fi|wi?[- ]?fi\s+off", msg):
+        return _s("toggle_wifi", {"state": "off"}, "Turn off Wi-Fi")
+    if re.search(r"toggle\s+wi?[- ]?fi", msg):
+        return _s("toggle_wifi", {"state": "toggle"}, "Toggle Wi-Fi")
+
+    # ── LOCK / SLEEP / SHUTDOWN / RESTART ────────────────────────────────
+    if re.search(r"lock\s+(?:the\s+)?(?:screen|pc|computer|laptop)|lock\s+it", msg):
+        return _s("lock_screen", {}, "Lock screen")
+    if re.search(r"(?:put\s+(?:the\s+)?(?:pc|computer|laptop)\s+to\s+sleep|sleep\s+(?:mode|pc|the\s+pc|computer)|hibernate)", msg):
+        return _s("sleep_pc", {}, "Sleep PC")
+    if re.search(r"shut\s*down|turn\s+off\s+(?:the\s+)?(?:pc|computer|laptop)", msg):
+        delay_m = re.search(r"(?:in|after)\s+(\d+)\s*(?:min|second|sec)", msg)
+        delay_s = int(delay_m.group(1)) * (60 if "min" in msg else 1) if delay_m else 0
+        return _s("shutdown", {"delay": delay_s}, f"Shutdown PC{' in ' + str(delay_s) + 's' if delay_s else ''}")
+    if re.search(r"\brestart\b|\breboot\b", msg):
+        return _s("restart", {"delay": 0}, "Restart PC")
+
+    # ── OPEN SETTINGS PAGE ───────────────────────────────────────────────
+    settings_pages = {
+        "display": ["display", "screen settings", "resolution"],
+        "sound": ["sound settings", "audio settings"],
+        "bluetooth": ["bluetooth settings"],
+        "network-wifi": ["wifi settings", "wi-fi settings", "network settings"],
+        "personalization": ["personalization", "personalize"],
+        "personalization-background": ["background settings", "wallpaper settings"],
+        "windowsupdate": ["windows update", "update settings", "check for updates"],
+        "privacy": ["privacy settings"],
+        "power": ["power settings", "battery settings", "power sleep"],
+        "appsfeatures": ["apps settings", "installed apps", "app settings"],
+        "storagesense": ["storage settings", "disk settings"],
+        "notifications": ["notification settings"],
+        "dateandtime": ["date settings", "time settings", "date and time"],
+        "accounts": ["account settings", "user settings"],
+        "taskbar": ["taskbar settings"],
+        "regionlanguage": ["language settings", "region settings"],
+    }
+    for page, keywords in settings_pages.items():
+        if any(kw in msg for kw in keywords):
+            return _s("open_settings", {"page": page}, f"Open {page} settings")
+    if re.search(r"open\s+settings|windows\s+settings", msg):
+        return _s("open_settings", {"page": ""}, "Open Windows Settings")
+
+    # ── SCREENSHOT ───────────────────────────────────────────────────────
     if "screenshot" in msg and "phone" not in msg:
-        return {"device": "laptop", "description": "Take screenshot",
-                "steps": [{"action": "screenshot", "params": {}, "device": "laptop", "retries": 1, "delay": 0}]}
+        return _s("screenshot", {}, "Take screenshot")
 
-    # ── OPEN URL ──
+    # ── SYSTEM INFO ──────────────────────────────────────────────────────
+    if re.search(r"system\s+info|cpu\s+usage|ram\s+usage|memory\s+usage|how\s+much\s+ram|check\s+cpu|check\s+memory", msg):
+        return _s("system_info", {}, "Get system info")
+
+    # ── BATTERY ──────────────────────────────────────────────────────────
+    if re.search(r"battery|how\s+much\s+charge|charging\s+status", msg):
+        return _s("get_battery", {}, "Get battery status")
+
+    # ── DISK SPACE ───────────────────────────────────────────────────────
+    if re.search(r"disk\s+space|storage\s+space|how\s+much\s+(?:space|storage)|free\s+space", msg):
+        return _s("get_disk_space", {"path": "C:\\"}, "Get disk space")
+
+    # ── NETWORK INFO ─────────────────────────────────────────────────────
+    if re.search(r"(?:network|ip)\s+info|my\s+ip|what(?:'s|\s+is)\s+my\s+(?:ip|wifi)|which\s+wifi|connected\s+(?:wifi|network)", msg):
+        return _s("get_network_info", {}, "Get network info")
+
+    # ── EMPTY TRASH ──────────────────────────────────────────────────────
+    if re.search(r"empty\s+(?:the\s+)?(?:trash|recycle\s*bin)|clear\s+recycle", msg):
+        return _s("empty_trash", {}, "Empty recycle bin")
+
+    # ── CLEAR TEMP ───────────────────────────────────────────────────────
+    if re.search(r"clear\s+(?:temp|cache|temporary)\s*(?:files?)?|delete\s+temp|clean\s+(?:up\s+)?temp", msg):
+        return _s("clear_temp", {}, "Clear temp files")
+
+    # ── TAKE NOTE ────────────────────────────────────────────────────────
+    note_match = re.search(r"(?:take\s+a?\s+note|save\s+(?:a\s+)?note|note\s+(?:this|that|down)?)[:\s]+(.+)", msg)
+    if note_match:
+        return _s("take_note", {"content": note_match.group(1).strip()}, "Save note")
+
+    # ── NOTIFY ───────────────────────────────────────────────────────────
+    notify_match = re.search(r"(?:notify|send\s+notification|show\s+notification)\s+(?:me\s+)?(?:that\s+|:?\s*)(.+)", msg)
+    if notify_match:
+        return _s("notify", {"title": "WISDOM", "message": notify_match.group(1).strip()}, "Send notification")
+
+    # ── WHATSAPP ─────────────────────────────────────────────────────────
+    wa_match = re.search(r"(?:send|message|whatsapp)\s+(?:to\s+)?(\+?[\d\s\-]{7,})\s+(?:saying\s+|:\s*|that\s+)?(.+)", msg)
+    if wa_match:
+        phone = re.sub(r"[\s\-]", "", wa_match.group(1))
+        if not phone.startswith("91"): phone = "91" + phone
+        return _s("send_whatsapp", {"phone": phone, "message": wa_match.group(2).strip()}, f"Send WhatsApp to {phone}")
+
+    # ── CLIPBOARD ────────────────────────────────────────────────────────
+    if re.search(r"(?:what(?:'s|\s+is)\s+in\s+(?:my\s+)?clipboard|get\s+clipboard|show\s+clipboard)", msg):
+        return _s("get_clipboard", {}, "Get clipboard content")
+    clip_match = re.search(r"(?:copy|set\s+clipboard\s+to|put\s+in\s+clipboard)\s+[\"']?(.+?)[\"']?$", msg)
+    if clip_match:
+        return _s("set_clipboard", {"text": clip_match.group(1).strip()}, "Set clipboard")
+
+    # ── LIST FILES / DIRECTORY ────────────────────────────────────────────
+    listdir_match = re.search(r"(?:list|show|what(?:'s|\s+is)\s+in)\s+(?:files?\s+in\s+|contents?\s+of\s+)?([A-Za-z]:[/\\]\S*|~[/\\]\S*|\.\.?[/\\]\S*)", msg)
+    if listdir_match:
+        return _s("list_dir", {"path": listdir_match.group(1)}, f"List {listdir_match.group(1)}")
+
+    # ── INSTALL APP ──────────────────────────────────────────────────────
+    install_match = re.search(r"(?:install|download\s+and\s+install|get)\s+(.+?)(?:\s+app|\s+software|\s+program)?\s*$", msg)
+    if install_match and any(t in msg for t in ["install", "download and install"]):
+        app = install_match.group(1).strip()
+        return _s("install_app", {"app": app, "method": "auto"}, f"Install {app}", retries=1, delay=0)
+
+    # ── OPEN URL ─────────────────────────────────────────────────────────
     url_match = re.search(r"(https?://\S+|(?:go to|open)\s+([\w.]+\.\w{2,}))", msg)
     if url_match:
         raw = url_match.group(2) or url_match.group(1)
         url = raw if raw.startswith("http") else "https://" + raw
-        return {"device": "laptop", "description": f"Open {url}",
-                "steps": [{"action": "open_url", "params": {"url": url}, "device": "laptop", "retries": 1, "delay": 0.5}]}
+        return _s("open_url", {"url": url}, f"Open {url}", delay=0.5)
 
-    # ── SEARCH ──
+    # ── SEARCH ───────────────────────────────────────────────────────────
     search_match = re.search(r"search\s+(?:for\s+)?(.+?)(?:\s+on\s+(google|youtube|github))?$", msg)
     if search_match:
         query  = search_match.group(1).strip()
         engine = search_match.group(2) or "google"
-        return {"device": "laptop", "description": f"Search {query} on {engine}",
-                "steps": [{"action": "search_web", "params": {"query": query, "engine": engine}, "device": "laptop", "retries": 1, "delay": 0}]}
+        return _s("search_web", {"query": query, "engine": engine}, f"Search {query} on {engine}")
 
     return {}  # no rule matched
 
@@ -1408,6 +1551,7 @@ class SentientPipelineV2:
             "  mute_volume(), unmute_volume(), toggle_mute()\n"
             "  set_brightness(level: 0-100)  ← for screen brightness\n"
             "  set_wallpaper(path OR url)  ← change desktop wallpaper\n"
+            "  set_dark_mode(mode: dark|light)  ← switch Windows/macOS/Linux to dark or light theme\n"
             "  lock_screen()  ← lock the computer\n"
             "  sleep_pc()  ← put computer to sleep\n"
             "  shutdown(delay: 0)  ← shutdown computer\n"
@@ -1508,7 +1652,12 @@ class SentientPipelineV2:
             "   Example: 'send hi to 9876543210' → [{\"action\":\"send_whatsapp\",\"params\":{\"phone\":\"919876543210\",\"message\":\"hi\"}}]\n\n"
             "4. SETTINGS PAGES: use open_settings(page). NEVER manually navigate.\n"
             "   Example: 'open display settings' → [{\"action\":\"open_settings\",\"params\":{\"page\":\"display\"}}]\n\n"
-            "5. WALLPAPER: use set_wallpaper(path OR url). Download URL automatically if needed.\n\n"
+            "5. WALLPAPER: use set_wallpaper(path OR url). Download URL automatically if needed.\n"
+            "   To download a wallpaper: use browser_task to find image URL, then set_wallpaper(url=...).\n"
+            "   Example: 'download nature wallpaper and set it' → [{\"action\":\"browser_task\",\"params\":{\"url\":\"https://unsplash.com/s/photos/nature\",\"goal\":\"right-click the first photo and copy image address\"}},{\"action\":\"set_wallpaper\",\"params\":{\"url\":\"<copied_url>\"}}]\n\n"
+            "5b. DARK/LIGHT MODE: use set_dark_mode(mode). Instant registry change — no settings UI needed.\n"
+            "   Example: 'switch to dark mode' → [{\"action\":\"set_dark_mode\",\"params\":{\"mode\":\"dark\"}}]\n"
+            "   Example: 'change to light theme' → [{\"action\":\"set_dark_mode\",\"params\":{\"mode\":\"light\"}}]\n\n"
             "6. INSTALL APPS: ALWAYS use install_app(app, method=auto). NEVER tell the user to install manually.\n"
             "   Example: 'install VLC' → [{\"action\":\"install_app\",\"params\":{\"app\":\"VLC\",\"method\":\"auto\"}}]\n"
             "   For Microsoft Store apps with known ID: method=store with store_id param.\n\n"
