@@ -239,7 +239,10 @@ def laptop_action(action: str, params: dict) -> ActionResult:
                     os.startfile(cmd)
                 else:
                     # ── Check if already running → focus instead of launching new ──
-                    exe_name = os.path.basename(cmd).lower()
+                    # Strip surrounding quotes (e.g. '"C:\...\brave.exe"' → 'C:\...\brave.exe')
+                    # Use ntpath.basename so backslash paths split correctly even on non-Windows
+                    import ntpath
+                    exe_name = ntpath.basename(cmd.strip('"')).lower()
                     already_running = False
                     try:
                         result = subprocess.run(
@@ -1708,6 +1711,1049 @@ def laptop_action(action: str, params: dict) -> ActionResult:
             screenshot=vision_result.get("screenshot"),
         )
 
+
+    # ══════════════════════════════════════════════════════════════════════
+    # COMPLEX AUTONOMOUS TASKS
+    # ══════════════════════════════════════════════════════════════════════
+
+    # ── Deploy Project ────────────────────────────────────────────────────
+    # Unzips a project, auto-detects type, debug-loops until errors gone, deploys.
+    # Params: zip_path, platform (render|vercel|netlify|railway|heroku|auto),
+    #         account_token, project_name, check_quality (bool), max_fix_rounds
+    elif action == "deploy_project":
+        import zipfile, json as _j, re as _re
+
+        zip_path      = params.get("zip_path", "").strip()
+        deploy_to     = params.get("platform", "auto").lower()
+        token         = params.get("account_token", os.getenv("DEPLOY_TOKEN", "")).strip()
+        project_name  = params.get("project_name", "").strip()
+        check_quality = params.get("check_quality", True)
+        max_rounds    = int(params.get("max_fix_rounds", 5))
+        groq_key      = os.getenv("GROQ_API_KEY", "")
+
+        if not zip_path or not os.path.exists(zip_path):
+            return ActionResult(success=False, error=f"zip_path not found: {zip_path!r}")
+
+        # ── 1. Unzip ──────────────────────────────────────────────────────
+        work_dir = os.path.join(tempfile.gettempdir(), f"wisdom_deploy_{int(time.time())}")
+        os.makedirs(work_dir, exist_ok=True)
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(work_dir)
+        except Exception as e:
+            return ActionResult(success=False, error=f"Failed to unzip: {e}")
+
+        # Unwrap single top-level folder if present
+        entries = os.listdir(work_dir)
+        if len(entries) == 1 and os.path.isdir(os.path.join(work_dir, entries[0])):
+            work_dir = os.path.join(work_dir, entries[0])
+
+        if not project_name:
+            project_name = os.path.basename(work_dir).replace("_", "-").lower()
+
+        # ── 2. Detect project type ────────────────────────────────────────
+        has = lambda f: os.path.exists(os.path.join(work_dir, f))
+        if has("package.json"):
+            lang, run_cmd_str, install_cmd = "node", "npm start", "npm install"
+        elif has("requirements.txt") or has("setup.py") or has("pyproject.toml"):
+            lang, run_cmd_str, install_cmd = "python", "python main.py", "pip install -r requirements.txt"
+        elif has("Cargo.toml"):
+            lang, run_cmd_str, install_cmd = "rust", "cargo run", "cargo build"
+        elif has("go.mod"):
+            lang, run_cmd_str, install_cmd = "go", "go run .", "go mod tidy"
+        else:
+            lang, run_cmd_str, install_cmd = "unknown", "", ""
+
+        log_lines = [f"📦 Project: {project_name} ({lang})", f"📁 Work dir: {work_dir}"]
+
+        # ── 3. Install dependencies ───────────────────────────────────────
+        if install_cmd:
+            ok, out = run_cmd(install_cmd, timeout=120, cwd=work_dir)
+            log_lines.append(f"{'✅' if ok else '⚠️'} Install deps: {out[:200]}")
+
+        def _llm_fix(error_output: str, file_contents: dict) -> dict:
+            """Ask Groq to fix errors. Returns {filename: fixed_content, ...}"""
+            if not groq_key:
+                return {}
+            files_snippet = "\n\n".join(
+                f"### {fn}\n```\n{content[:1500]}\n```"
+                for fn, content in list(file_contents.items())[:8]
+            )
+            prompt = (
+                f"Fix all errors in this {lang} project so it runs and deploys without errors.\n\n"
+                f"ERRORS:\n{error_output[:2000]}\n\n"
+                f"PROJECT FILES:\n{files_snippet}\n\n"
+                "Return ONLY JSON: {\"fixes\": [{\"file\": \"relative/path.ext\", \"content\": \"full fixed content\"}]}\n"
+                "Fix every error. Return complete file contents, not diffs."
+            )
+            try:
+                import httpx as _hx
+                r = _hx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    json={"model": "llama-3.3-70b-versatile",
+                          "messages": [{"role": "user", "content": prompt}],
+                          "max_tokens": 4096, "temperature": 0.1},
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    timeout=40,
+                )
+                r.raise_for_status()
+                raw = r.json()["choices"][0]["message"]["content"].strip()
+                m = _re.search(r"\{.*\}", raw, _re.DOTALL)
+                if m:
+                    data = _j.loads(m.group(0))
+                    return {fix["file"]: fix["content"] for fix in data.get("fixes", [])}
+            except Exception as e:
+                log_lines.append(f"⚠️ LLM fix call failed: {e}")
+            return {}
+
+        def _collect_source_files() -> dict:
+            result = {}
+            skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next"}
+            code_exts = {".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".java",
+                         ".json", ".yaml", ".yml", ".toml", ".txt", ".md", ".env.example",
+                         ".html", ".css", ".sh", ".bat"}
+            for root, dirs, files in os.walk(work_dir):
+                dirs[:] = [d for d in dirs if d not in skip_dirs]
+                for fn in files:
+                    if any(fn.endswith(ext) for ext in code_exts):
+                        full = os.path.join(root, fn)
+                        rel  = os.path.relpath(full, work_dir)
+                        try:
+                            with open(full, encoding="utf-8", errors="ignore") as f:
+                                result[rel] = f.read()
+                        except Exception:
+                            pass
+            return result
+
+        # ── 4. Quality check (AI-generated, generic, unprofessional content) ──
+        if check_quality and groq_key:
+            src = _collect_source_files()
+            # Sample a few text/doc files for quality
+            quality_files = {k: v for k, v in src.items()
+                             if any(k.endswith(e) for e in [".md", ".html", ".txt"])}
+            if quality_files:
+                q_prompt = (
+                    "Review these project files for quality issues: AI-generated filler text, "
+                    "placeholder content, generic lorem ipsum, unprofessional wording, or anything "
+                    "that looks low-effort or template-like.\n\n"
+                    + "\n\n".join(f"### {fn}\n{content[:1000]}" for fn, content in list(quality_files.items())[:4])
+                    + "\n\nReturn JSON: {\"issues\": [{\"file\": \"name\", \"problem\": \"description\", "
+                    "\"fix\": \"improved content\"}]} or {\"issues\": []} if all good."
+                )
+                try:
+                    import httpx as _hx
+                    r = _hx.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        json={"model": "llama-3.3-70b-versatile",
+                              "messages": [{"role": "user", "content": q_prompt}],
+                              "max_tokens": 2048, "temperature": 0.3},
+                        headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                        timeout=30,
+                    )
+                    r.raise_for_status()
+                    raw = r.json()["choices"][0]["message"]["content"].strip()
+                    m = _re.search(r"\{.*\}", raw, _re.DOTALL)
+                    if m:
+                        qdata = _j.loads(m.group(0))
+                        for issue in qdata.get("issues", []):
+                            fp = os.path.join(work_dir, issue["file"])
+                            if os.path.exists(fp) and issue.get("fix"):
+                                with open(fp, "w", encoding="utf-8") as f:
+                                    f.write(issue["fix"])
+                                log_lines.append(f"✨ Quality fix: {issue['file']} — {issue['problem'][:80]}")
+                except Exception as e:
+                    log_lines.append(f"⚠️ Quality check skipped: {e}")
+
+        # ── 4b. Competitor analysis — find best features, implement missing ones ──
+        # Runs whenever check_quality=True (same flag — it's part of quality uplift).
+        # Steps: understand project → find competitors → scrape their features →
+        #        diff against our project → implement the best missing ones.
+        if check_quality and groq_key:
+            try:
+                import httpx as _hx
+
+                src_snap = _collect_source_files()
+
+                # Step A: Ask LLM to understand what this project IS and name competitors
+                understand_prompt = (
+                    "Read these project files and answer:\n"
+                    "1. What does this project do? (1 sentence)\n"
+                    "2. What category is it? (e.g. task manager, e-commerce, blog, chat app, portfolio, etc.)\n"
+                    "3. Name 4-6 real competitor websites or apps in the same space — well-known ones.\n\n"
+                    "PROJECT FILES:\n"
+                    + "\n\n".join(
+                        f"### {fn}\n{content[:800]}"
+                        for fn, content in list(src_snap.items())[:10]
+                    )
+                    + "\n\nReturn ONLY JSON:\n"
+                    '{"purpose": "...", "category": "...", "competitors": ["site1.com", "site2.com", ...]}'
+                )
+                ru = _hx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    json={"model": "llama-3.3-70b-versatile",
+                          "messages": [{"role": "user", "content": understand_prompt}],
+                          "max_tokens": 512, "temperature": 0.2},
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    timeout=20,
+                )
+                ru.raise_for_status()
+                raw_u = ru.json()["choices"][0]["message"]["content"].strip()
+                mu = _re.search(r"\{.*\}", raw_u, _re.DOTALL)
+                project_meta = _j.loads(mu.group(0)) if mu else {}
+
+                purpose     = project_meta.get("purpose", "unknown project")
+                category    = project_meta.get("category", "app")
+                competitors = project_meta.get("competitors", [])[:5]
+
+                log_lines.append(f"\n🔍 Competitor analysis — project: {purpose}")
+                log_lines.append(f"   Category: {category} | Checking: {', '.join(competitors)}")
+
+                # Step B: Scrape each competitor — extract features from their HTML
+                competitor_features: dict[str, list[str]] = {}
+
+                for comp_url in competitors:
+                    if not comp_url.startswith("http"):
+                        comp_url = "https://" + comp_url
+                    try:
+                        resp = _hx.get(
+                            comp_url,
+                            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+                            timeout=8, follow_redirects=True,
+                        )
+                        html = resp.text[:12000]
+
+                        # Strip tags down to readable text
+                        import html as _html_mod
+                        text = _re.sub(r"<script[^>]*>.*?</script>", " ", html, flags=_re.DOTALL | _re.IGNORECASE)
+                        text = _re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=_re.DOTALL | _re.IGNORECASE)
+                        text = _re.sub(r"<[^>]+>", " ", text)
+                        text = _html_mod.unescape(text)
+                        text = _re.sub(r"\s+", " ", text).strip()[:4000]
+
+                        # Ask LLM to extract key features from the page text
+                        feat_prompt = (
+                            f"You're analyzing {comp_url} — a {category} product.\n"
+                            f"Extract ALL notable features, capabilities, and UX elements from this page text.\n"
+                            f"Focus on: core features, unique selling points, UI elements, integrations, and standout design choices.\n\n"
+                            f"PAGE TEXT:\n{text}\n\n"
+                            'Return ONLY JSON: {"features": ["feature 1", "feature 2", ...]}'
+                        )
+                        rf = _hx.post(
+                            "https://api.groq.com/openai/v1/chat/completions",
+                            json={"model": "llama-3.1-8b-instant",
+                                  "messages": [{"role": "user", "content": feat_prompt}],
+                                  "max_tokens": 512, "temperature": 0.1},
+                            headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                            timeout=15,
+                        )
+                        rf.raise_for_status()
+                        raw_f = rf.json()["choices"][0]["message"]["content"].strip()
+                        mf = _re.search(r"\{.*\}", raw_f, _re.DOTALL)
+                        if mf:
+                            feats = _j.loads(mf.group(0)).get("features", [])
+                            competitor_features[comp_url] = feats
+                            log_lines.append(f"   ✅ {comp_url}: {len(feats)} features extracted")
+                    except Exception as ce:
+                        log_lines.append(f"   ⚠️ {comp_url}: scrape failed ({str(ce)[:60]})")
+
+                if not competitor_features:
+                    log_lines.append("   ⚠️ No competitor data retrieved — skipping feature uplift")
+                else:
+                    # Step C: Diff — what features do competitors have that we're missing?
+                    all_competitor_features = []
+                    for url, feats in competitor_features.items():
+                        for f in feats:
+                            all_competitor_features.append(f"{f} (from {url})")
+
+                    our_files_summary = "\n".join(
+                        f"{fn}: {content[:400]}"
+                        for fn, content in list(src_snap.items())[:12]
+                    )
+
+                    diff_prompt = (
+                        f"Our project: {purpose}\n\n"
+                        f"COMPETITOR FEATURES (all combined):\n"
+                        + "\n".join(f"• {f}" for f in all_competitor_features[:60])
+                        + f"\n\nOUR PROJECT FILES (summary):\n{our_files_summary[:3000]}\n\n"
+                        "Which competitor features are genuinely MISSING from our project and worth adding?\n"
+                        "Only include features that:\n"
+                        "  - Are actually useful and relevant to our project type\n"
+                        "  - Don't already exist in some form in our code\n"
+                        "  - Can be implemented in code (not business/marketing things)\n"
+                        "  - Would meaningfully improve the product\n\n"
+                        "Return ONLY JSON:\n"
+                        '{"missing_features": [{"feature": "name", "description": "what it does", '
+                        '"priority": "high|medium|low", "source": "competitor.com"}]}'
+                    )
+                    rd = _hx.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        json={"model": "llama-3.3-70b-versatile",
+                              "messages": [{"role": "user", "content": diff_prompt}],
+                              "max_tokens": 1024, "temperature": 0.2},
+                        headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                        timeout=25,
+                    )
+                    rd.raise_for_status()
+                    raw_d = rd.json()["choices"][0]["message"]["content"].strip()
+                    md = _re.search(r"\{.*\}", raw_d, _re.DOTALL)
+                    missing = []
+                    if md:
+                        missing = _j.loads(md.group(0)).get("missing_features", [])
+
+                    # Only implement high + medium priority features
+                    to_implement = [f for f in missing if f.get("priority") in ("high", "medium")][:6]
+
+                    if not to_implement:
+                        log_lines.append("   ✅ No significant missing features — project is competitive")
+                    else:
+                        log_lines.append(f"\n🚀 Implementing {len(to_implement)} missing competitor features:")
+                        for feat in to_implement:
+                            log_lines.append(f"   + [{feat['priority'].upper()}] {feat['feature']} (from {feat.get('source','')}): {feat['description'][:80]}")
+
+                        # Step D: Ask LLM to implement all missing features into the project files
+                        implement_prompt = (
+                            f"You are a senior developer. Add these missing features to this {lang} project.\n\n"
+                            f"PROJECT PURPOSE: {purpose}\n\n"
+                            f"FEATURES TO ADD:\n"
+                            + "\n".join(
+                                f"{i+1}. {f['feature']}: {f['description']}"
+                                for i, f in enumerate(to_implement)
+                            )
+                            + f"\n\nCURRENT PROJECT FILES:\n"
+                            + "\n\n".join(
+                                f"### {fn}\n```\n{content[:2000]}\n```"
+                                for fn, content in list(src_snap.items())[:10]
+                            )
+                            + "\n\nRules:\n"
+                            "- Implement every listed feature properly — no stubs, no TODOs\n"
+                            "- Integrate naturally into the existing code style and architecture\n"
+                            "- Add new files if needed (e.g. new routes, components, models)\n"
+                            "- Update existing files to wire in the new features\n"
+                            "- Keep all existing functionality working\n\n"
+                            "Return ONLY JSON:\n"
+                            '{"files": [{"path": "relative/path.ext", "content": "complete file content"}]}'
+                        )
+                        ri = _hx.post(
+                            "https://api.groq.com/openai/v1/chat/completions",
+                            json={"model": "llama-3.3-70b-versatile",
+                                  "messages": [{"role": "user", "content": implement_prompt}],
+                                  "max_tokens": 4096, "temperature": 0.2},
+                            headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                            timeout=60,
+                        )
+                        ri.raise_for_status()
+                        raw_i = ri.json()["choices"][0]["message"]["content"].strip()
+                        mi = _re.search(r"\{.*\}", raw_i, _re.DOTALL)
+                        if mi:
+                            impl_data = _j.loads(mi.group(0))
+                            written = 0
+                            for file_entry in impl_data.get("files", []):
+                                rel_path = file_entry.get("path", "").strip()
+                                content  = file_entry.get("content", "").strip()
+                                if not rel_path or not content:
+                                    continue
+                                full_path = os.path.join(work_dir, rel_path)
+                                os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                                try:
+                                    with open(full_path, "w", encoding="utf-8") as fh:
+                                        fh.write(content)
+                                    written += 1
+                                except Exception as we:
+                                    log_lines.append(f"   ⚠️ Could not write {rel_path}: {we}")
+                            log_lines.append(f"   ✅ {written} file(s) updated with new features")
+                            # Reinstall deps in case new features added new packages
+                            if install_cmd:
+                                run_cmd(install_cmd, timeout=90, cwd=work_dir)
+                        else:
+                            log_lines.append("   ⚠️ LLM returned no file changes for feature implementation")
+
+            except Exception as comp_err:
+                log_lines.append(f"⚠️ Competitor analysis failed: {comp_err}")
+
+        # ── 5. Debug loop — run project, catch errors, fix, repeat ───────
+        test_cmd = run_cmd_str
+        errors_fixed = 0
+        for round_n in range(1, max_rounds + 1):
+            if not test_cmd:
+                break
+            ok, out = run_cmd(f"timeout 15 {test_cmd} 2>&1 || true", timeout=20, cwd=work_dir)
+            # Consider success if no traceback / error keywords in output
+            error_keywords = ["error", "exception", "traceback", "syntaxerror", "typeerror",
+                              "nameerror", "importerror", "modulenotfounderror", "cannot find",
+                              "failed to compile", "build failed", "exit code 1"]
+            has_errors = any(kw in out.lower() for kw in error_keywords)
+            if not has_errors:
+                log_lines.append(f"✅ Round {round_n}: No errors — project runs clean")
+                break
+            log_lines.append(f"🔧 Round {round_n}: Errors detected, asking LLM to fix...")
+            src = _collect_source_files()
+            fixes = _llm_fix(out, src)
+            if not fixes:
+                log_lines.append("⚠️ LLM returned no fixes — stopping debug loop")
+                break
+            for rel_path, content in fixes.items():
+                full_path = os.path.join(work_dir, rel_path)
+                os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                try:
+                    with open(full_path, "w", encoding="utf-8") as f:
+                        f.write(content)
+                    errors_fixed += 1
+                except Exception as e:
+                    log_lines.append(f"⚠️ Could not write fix for {rel_path}: {e}")
+            # Reinstall deps after fix in case requirements changed
+            if install_cmd:
+                run_cmd(install_cmd, timeout=60, cwd=work_dir)
+        else:
+            log_lines.append(f"⚠️ Reached max fix rounds ({max_rounds}) — deploying anyway")
+
+        # ── 6. Deploy ─────────────────────────────────────────────────────
+        deploy_result = ""
+        deploy_ok = False
+
+        # Re-zip fixed project for upload
+        fixed_zip = os.path.join(tempfile.gettempdir(), f"{project_name}_fixed.zip")
+        with zipfile.ZipFile(fixed_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+            for root, dirs, files in os.walk(work_dir):
+                dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "__pycache__", ".venv", "venv"}]
+                for fn in files:
+                    fp = os.path.join(root, fn)
+                    zf.write(fp, os.path.relpath(fp, work_dir))
+
+        if deploy_to in ("render", "auto"):
+            # Render Deploy via API
+            render_key = token or os.getenv("RENDER_API_KEY", "")
+            if render_key:
+                try:
+                    import httpx as _hx
+                    # Trigger deploy on existing service if name matches
+                    svcs = _hx.get("https://api.render.com/v1/services?limit=20",
+                                   headers={"Authorization": f"Bearer {render_key}"}, timeout=15)
+                    svcs.raise_for_status()
+                    service_id = None
+                    for svc in svcs.json():
+                        if project_name.lower() in svc.get("service", {}).get("name", "").lower():
+                            service_id = svc["service"]["id"]
+                            break
+                    if service_id:
+                        dr = _hx.post(f"https://api.render.com/v1/services/{service_id}/deploys",
+                                      headers={"Authorization": f"Bearer {render_key}",
+                                               "Content-Type": "application/json"},
+                                      json={}, timeout=15)
+                        deploy_ok = dr.status_code in (200, 201)
+                        deploy_result = f"Render deploy triggered for service {service_id}" if deploy_ok else f"Render deploy API: {dr.status_code}"
+                    else:
+                        deploy_result = f"No Render service found matching '{project_name}' — manual deploy needed"
+                except Exception as e:
+                    deploy_result = f"Render deploy failed: {e}"
+            else:
+                deploy_result = "No RENDER_API_KEY — set env var or pass account_token param"
+
+        elif deploy_to == "vercel":
+            vercel_key = token or os.getenv("VERCEL_TOKEN", "")
+            if vercel_key:
+                # Vercel deploy via CLI
+                ok, out = run_cmd(f"vercel --token {vercel_key} --yes --prod", timeout=120, cwd=work_dir)
+                deploy_ok = ok
+                deploy_result = out[:400]
+            else:
+                deploy_result = "No VERCEL_TOKEN — set env var or pass account_token param"
+
+        elif deploy_to == "netlify":
+            netlify_key = token or os.getenv("NETLIFY_TOKEN", "")
+            if netlify_key:
+                ok, out = run_cmd(f"netlify deploy --auth {netlify_key} --prod --dir .", timeout=120, cwd=work_dir)
+                deploy_ok = ok
+                deploy_result = out[:400]
+            else:
+                deploy_result = "No NETLIFY_TOKEN — set env var or pass account_token param"
+
+        elif deploy_to == "railway":
+            railway_key = token or os.getenv("RAILWAY_TOKEN", "")
+            if railway_key:
+                ok, out = run_cmd(f"railway up --service {project_name}", timeout=120, cwd=work_dir)
+                deploy_ok = ok
+                deploy_result = out[:400]
+            else:
+                deploy_result = "No RAILWAY_TOKEN"
+
+        elif deploy_to == "heroku":
+            ok_login, _ = run_cmd(f"heroku auth:token", timeout=10, cwd=work_dir)
+            ok, out = run_cmd(f"git init && heroku git:remote -a {project_name} && git add . && git commit -m 'deploy' && git push heroku main", timeout=180, cwd=work_dir)
+            deploy_ok = ok
+            deploy_result = out[:400]
+
+        log_lines.append(f"\n🚀 Deploy ({deploy_to}): {deploy_result}")
+        log_lines.append(f"📝 Fixed zip saved: {fixed_zip}")
+        summary = "\n".join(log_lines)
+        return ActionResult(
+            success=deploy_ok or errors_fixed > 0,
+            output=summary,
+            data={"errors_fixed": errors_fixed, "fixed_zip": fixed_zip, "deploy_platform": deploy_to}
+        )
+
+    # ── Debug and Fix ─────────────────────────────────────────────────────
+    # Runs a command/script, catches any error, asks LLM to fix the file, repeats.
+    # Params: file_path (or command), language, max_rounds, auto_save
+    elif action == "debug_and_fix":
+        import re as _re, json as _j
+
+        file_path  = params.get("file_path", "").strip()
+        command    = params.get("command", "").strip()
+        language   = params.get("language", "python").lower()
+        max_rounds = int(params.get("max_rounds", 6))
+        auto_save  = params.get("auto_save", True)
+        groq_key   = os.getenv("GROQ_API_KEY", "")
+
+        if not file_path and not command:
+            return ActionResult(success=False, error="Provide 'file_path' or 'command'")
+
+        # Determine run command
+        if not command:
+            if language in ("python", "py"):
+                command = f'python "{file_path}"'
+            elif language in ("javascript", "node", "js"):
+                command = f'node "{file_path}"'
+            elif language in ("typescript", "ts"):
+                command = f'ts-node "{file_path}"'
+            elif language in ("bash", "sh"):
+                command = f'bash "{file_path}"'
+            else:
+                command = f'python "{file_path}"'
+
+        cwd = os.path.dirname(file_path) if file_path else None
+        log_lines = [f"🔍 Debugging: {command}"]
+
+        for round_n in range(1, max_rounds + 1):
+            ok, out = run_cmd(command, timeout=60, cwd=cwd)
+            if ok and not any(kw in out.lower() for kw in ["error", "exception", "traceback", "failed"]):
+                log_lines.append(f"✅ Round {round_n}: Runs clean!\n{out[:300]}")
+                return ActionResult(success=True, output="\n".join(log_lines))
+
+            log_lines.append(f"🔧 Round {round_n} error:\n{out[:500]}")
+            if not groq_key or not file_path:
+                log_lines.append("⚠️ No GROQ_API_KEY or file_path — cannot auto-fix")
+                break
+
+            # Read current file
+            try:
+                with open(file_path, encoding="utf-8") as f:
+                    current_code = f.read()
+            except Exception as e:
+                log_lines.append(f"⚠️ Cannot read file: {e}")
+                break
+
+            # Ask LLM to fix it
+            fix_prompt = (
+                f"Fix this {language} code so it runs without errors.\n\n"
+                f"ERROR OUTPUT:\n{out[:1500]}\n\n"
+                f"CURRENT CODE:\n```{language}\n{current_code[:3000]}\n```\n\n"
+                "Return ONLY the complete fixed code — no explanations, no markdown fences, just the code."
+            )
+            try:
+                import httpx as _hx
+                r = _hx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    json={"model": "llama-3.3-70b-versatile",
+                          "messages": [{"role": "user", "content": fix_prompt}],
+                          "max_tokens": 4096, "temperature": 0.1},
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    timeout=40,
+                )
+                r.raise_for_status()
+                fixed_code = r.json()["choices"][0]["message"]["content"].strip()
+                # Strip markdown fences if LLM added them anyway
+                if fixed_code.startswith("```"):
+                    lines = fixed_code.split("\n")
+                    fixed_code = "\n".join(lines[1:-1] if lines[-1].strip() == "```" else lines[1:])
+            except Exception as e:
+                log_lines.append(f"⚠️ LLM fix failed: {e}")
+                break
+
+            if auto_save:
+                try:
+                    with open(file_path, "w", encoding="utf-8") as f:
+                        f.write(fixed_code)
+                    log_lines.append(f"💾 Saved fix for round {round_n}")
+                except Exception as e:
+                    log_lines.append(f"⚠️ Save failed: {e}")
+                    break
+        else:
+            log_lines.append(f"⚠️ Max rounds ({max_rounds}) reached — last error may remain")
+
+        return ActionResult(success=False, output="\n".join(log_lines),
+                            error="Could not fix all errors within max_rounds")
+
+    # ── Review and Humanize ───────────────────────────────────────────────
+    # Scans content files in a folder (or a single file) for AI-generated tone,
+    # generic writing, filler text — rewrites them to be professional, human, detailed.
+    # Params: path (file or folder), file_types, style, save_in_place
+    elif action == "review_and_humanize":
+        import re as _re
+
+        path          = params.get("path", "").strip()
+        file_types    = params.get("file_types", [".md", ".txt", ".html", ".py", ".js"])
+        style         = params.get("style", "professional, detailed, human")
+        save_in_place = params.get("save_in_place", True)
+        groq_key      = os.getenv("GROQ_API_KEY", "")
+
+        if not path or not os.path.exists(path):
+            return ActionResult(success=False, error=f"Path not found: {path!r}")
+        if not groq_key:
+            return ActionResult(success=False, error="GROQ_API_KEY required for humanize action")
+
+        # Collect files
+        if os.path.isfile(path):
+            files_to_check = [path]
+        else:
+            files_to_check = []
+            for root, _, files in os.walk(path):
+                for fn in files:
+                    if any(fn.endswith(ext) for ext in file_types):
+                        files_to_check.append(os.path.join(root, fn))
+
+        log_lines = [f"🔍 Reviewing {len(files_to_check)} file(s) for quality..."]
+        rewrote = 0
+        skipped = 0
+
+        for fp in files_to_check:
+            try:
+                with open(fp, encoding="utf-8", errors="ignore") as f:
+                    content = f.read()
+            except Exception:
+                skipped += 1
+                continue
+
+            if len(content.strip()) < 50:  # Skip very small files
+                skipped += 1
+                continue
+
+            ai_detect_prompt = (
+                "Analyze this content. Does it have any of these problems?\n"
+                "- AI-generated filler phrases ('it's worth noting', 'delve into', 'in conclusion', 'furthermore')\n"
+                "- Generic/placeholder text\n"
+                "- Overly formal or robotic tone\n"
+                "- Missing detail or depth\n"
+                "- Inconsistent voice\n\n"
+                f"CONTENT:\n{content[:2000]}\n\n"
+                'Return ONLY JSON: {"needs_rewrite": true/false, "issues": ["issue1", "issue2"]}'
+            )
+            try:
+                import httpx as _hx
+                r = _hx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    json={"model": "llama-3.1-8b-instant",
+                          "messages": [{"role": "user", "content": ai_detect_prompt}],
+                          "max_tokens": 256, "temperature": 0.1},
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    timeout=15,
+                )
+                r.raise_for_status()
+                raw = r.json()["choices"][0]["message"]["content"].strip()
+                m = _re.search(r"\{.*\}", raw, _re.DOTALL)
+                detect_result = {}
+                if m:
+                    detect_result = __import__("json").loads(m.group(0))
+            except Exception:
+                skipped += 1
+                continue
+
+            if not detect_result.get("needs_rewrite"):
+                log_lines.append(f"✅ {os.path.basename(fp)}: looks good")
+                continue
+
+            issues = ", ".join(detect_result.get("issues", ["generic tone"]))
+            log_lines.append(f"✍️ Rewriting {os.path.basename(fp)} — issues: {issues[:100]}")
+
+            rewrite_prompt = (
+                f"Rewrite this content to be {style}.\n"
+                "Rules:\n"
+                "- Sound like a real skilled human wrote this, not an AI\n"
+                "- Remove all filler phrases, placeholder text, generic fluff\n"
+                "- Add specific detail, concrete examples, and genuine insight\n"
+                "- Keep the same structure and purpose, just make it better\n"
+                "- Match the file type (code comments stay as comments, docs stay as docs)\n"
+                f"Issues to fix: {issues}\n\n"
+                f"ORIGINAL:\n{content[:4000]}\n\n"
+                "Return ONLY the rewritten content — no explanation, no preamble."
+            )
+            try:
+                r2 = _hx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    json={"model": "llama-3.3-70b-versatile",
+                          "messages": [{"role": "user", "content": rewrite_prompt}],
+                          "max_tokens": 4096, "temperature": 0.4},
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    timeout=40,
+                )
+                r2.raise_for_status()
+                rewritten = r2.json()["choices"][0]["message"]["content"].strip()
+            except Exception as e:
+                log_lines.append(f"⚠️ Rewrite failed for {os.path.basename(fp)}: {e}")
+                skipped += 1
+                continue
+
+            if save_in_place:
+                try:
+                    with open(fp, "w", encoding="utf-8") as f:
+                        f.write(rewritten)
+                    rewrote += 1
+                except Exception as e:
+                    log_lines.append(f"⚠️ Save failed: {e}")
+            else:
+                out_fp = fp + ".humanized"
+                with open(out_fp, "w", encoding="utf-8") as f:
+                    f.write(rewritten)
+                rewrote += 1
+
+        log_lines.append(f"\n✨ Done — {rewrote} file(s) rewritten, {skipped} skipped")
+
+        # ── Competitor analysis — triggered when we detected AI/quality issues ──
+        # If we had to rewrite anything, the project had quality problems.
+        # Now check competitors and implement any standout features we're missing.
+        if rewrote > 0 and os.path.isdir(path):
+            try:
+                import httpx as _hx, json as _j
+
+                # Collect source files for analysis
+                src_snap = {}
+                skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+                code_exts = {".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".css",
+                             ".go", ".rs", ".java", ".json", ".yaml", ".md", ".txt"}
+                for root, dirs, files in os.walk(path):
+                    dirs[:] = [d for d in dirs if d not in skip_dirs]
+                    for fn in files:
+                        if any(fn.endswith(ext) for ext in code_exts):
+                            fp2 = os.path.join(root, fn)
+                            rel = os.path.relpath(fp2, path)
+                            try:
+                                with open(fp2, encoding="utf-8", errors="ignore") as fh:
+                                    src_snap[rel] = fh.read()
+                            except Exception:
+                                pass
+
+                # Detect lang from files
+                if any(f.endswith(".py") for f in src_snap):
+                    detected_lang = "python"
+                elif any(f.endswith((".js", ".ts", ".jsx", ".tsx")) for f in src_snap):
+                    detected_lang = "javascript/typescript"
+                else:
+                    detected_lang = "web"
+
+                # Step A: Understand the project and identify competitors
+                understand_prompt = (
+                    "Read these project files and answer:\n"
+                    "1. What does this project do? (1 sentence)\n"
+                    "2. What category is it? (e.g. task manager, e-commerce, blog, chat app, portfolio)\n"
+                    "3. Name 4-6 real competitor websites or apps in the same space.\n\n"
+                    "PROJECT FILES:\n"
+                    + "\n\n".join(
+                        f"### {fn}\n{content[:600]}"
+                        for fn, content in list(src_snap.items())[:10]
+                    )
+                    + "\n\nReturn ONLY JSON:\n"
+                    '{"purpose": "...", "category": "...", "competitors": ["site1.com", "site2.com", ...]}'
+                )
+                ru = _hx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    json={"model": "llama-3.3-70b-versatile",
+                          "messages": [{"role": "user", "content": understand_prompt}],
+                          "max_tokens": 512, "temperature": 0.2},
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    timeout=20,
+                )
+                ru.raise_for_status()
+                mu = _re.search(r"\{.*\}", ru.json()["choices"][0]["message"]["content"].strip(), _re.DOTALL)
+                project_meta = _j.loads(mu.group(0)) if mu else {}
+
+                purpose     = project_meta.get("purpose", "unknown project")
+                category    = project_meta.get("category", "app")
+                competitors = project_meta.get("competitors", [])[:5]
+
+                log_lines.append(f"\n🔍 Competitor analysis — {purpose}")
+                log_lines.append(f"   Checking: {', '.join(competitors)}")
+
+                # Step B: Scrape competitors
+                competitor_features: dict = {}
+                for comp_url in competitors:
+                    if not comp_url.startswith("http"):
+                        comp_url = "https://" + comp_url
+                    try:
+                        resp = _hx.get(
+                            comp_url,
+                            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+                            timeout=8, follow_redirects=True,
+                        )
+                        html = resp.text[:12000]
+                        import html as _html_mod
+                        text = _re.sub(r"<script[^>]*>.*?</script>", " ", html, flags=_re.DOTALL | _re.IGNORECASE)
+                        text = _re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=_re.DOTALL | _re.IGNORECASE)
+                        text = _re.sub(r"<[^>]+>", " ", text)
+                        text = _html_mod.unescape(text)
+                        text = _re.sub(r"\s+", " ", text).strip()[:4000]
+
+                        rf = _hx.post(
+                            "https://api.groq.com/openai/v1/chat/completions",
+                            json={"model": "llama-3.1-8b-instant",
+                                  "messages": [{"role": "user", "content":
+                                      f"Extract all notable features and capabilities from this {category} product page.\n\n"
+                                      f"PAGE TEXT:\n{text}\n\n"
+                                      'Return ONLY JSON: {"features": ["feature 1", "feature 2", ...]}'}],
+                                  "max_tokens": 512, "temperature": 0.1},
+                            headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                            timeout=15,
+                        )
+                        rf.raise_for_status()
+                        mf = _re.search(r"\{.*\}", rf.json()["choices"][0]["message"]["content"].strip(), _re.DOTALL)
+                        if mf:
+                            feats = _j.loads(mf.group(0)).get("features", [])
+                            competitor_features[comp_url] = feats
+                            log_lines.append(f"   ✅ {comp_url}: {len(feats)} features found")
+                    except Exception as ce:
+                        log_lines.append(f"   ⚠️ {comp_url}: {str(ce)[:50]}")
+
+                if competitor_features:
+                    # Step C: Find what we're missing
+                    all_feats = [f"{f} (from {url})" for url, feats in competitor_features.items() for f in feats]
+                    diff_prompt = (
+                        f"Our project: {purpose}\n\n"
+                        "COMPETITOR FEATURES:\n" + "\n".join(f"• {f}" for f in all_feats[:60])
+                        + f"\n\nOUR FILES:\n"
+                        + "\n".join(f"{fn}: {content[:300]}" for fn, content in list(src_snap.items())[:12])
+                        + "\n\nWhich features are genuinely missing and worth implementing?\n"
+                        "Only include features that are: relevant, implementable in code, and not already present.\n\n"
+                        'Return ONLY JSON: {"missing_features": [{"feature": "name", "description": "what it does", '
+                        '"priority": "high|medium|low", "source": "site.com"}]}'
+                    )
+                    rd = _hx.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        json={"model": "llama-3.3-70b-versatile",
+                              "messages": [{"role": "user", "content": diff_prompt}],
+                              "max_tokens": 1024, "temperature": 0.2},
+                        headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                        timeout=25,
+                    )
+                    rd.raise_for_status()
+                    md_m = _re.search(r"\{.*\}", rd.json()["choices"][0]["message"]["content"].strip(), _re.DOTALL)
+                    missing = _j.loads(md_m.group(0)).get("missing_features", []) if md_m else []
+                    to_implement = [f for f in missing if f.get("priority") in ("high", "medium")][:6]
+
+                    if to_implement:
+                        log_lines.append(f"\n🚀 Adding {len(to_implement)} competitor features:")
+                        for feat in to_implement:
+                            log_lines.append(f"   + [{feat['priority'].upper()}] {feat['feature']} — {feat['description'][:80]}")
+
+                        impl_prompt = (
+                            f"Add these missing features to this {detected_lang} project.\n\n"
+                            "FEATURES TO ADD:\n"
+                            + "\n".join(f"{i+1}. {f['feature']}: {f['description']}" for i, f in enumerate(to_implement))
+                            + "\n\nCURRENT FILES:\n"
+                            + "\n\n".join(f"### {fn}\n```\n{content[:1500]}\n```" for fn, content in list(src_snap.items())[:10])
+                            + "\n\nReturn ONLY JSON:\n"
+                            '{"files": [{"path": "relative/path.ext", "content": "complete file content"}]}'
+                        )
+                        ri = _hx.post(
+                            "https://api.groq.com/openai/v1/chat/completions",
+                            json={"model": "llama-3.3-70b-versatile",
+                                  "messages": [{"role": "user", "content": impl_prompt}],
+                                  "max_tokens": 4096, "temperature": 0.2},
+                            headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                            timeout=60,
+                        )
+                        ri.raise_for_status()
+                        mi = _re.search(r"\{.*\}", ri.json()["choices"][0]["message"]["content"].strip(), _re.DOTALL)
+                        if mi:
+                            written = 0
+                            for fe in _j.loads(mi.group(0)).get("files", []):
+                                rel_p = fe.get("path", "").strip()
+                                cont  = fe.get("content", "").strip()
+                                if rel_p and cont:
+                                    fp3 = os.path.join(path, rel_p)
+                                    os.makedirs(os.path.dirname(fp3), exist_ok=True)
+                                    try:
+                                        with open(fp3, "w", encoding="utf-8") as fh:
+                                            fh.write(cont)
+                                        written += 1
+                                    except Exception:
+                                        pass
+                            log_lines.append(f"   ✅ {written} file(s) updated with competitor features")
+                    else:
+                        log_lines.append("   ✅ Already competitive — no significant missing features")
+
+            except Exception as comp_err:
+                log_lines.append(f"⚠️ Competitor analysis error: {comp_err}")
+        return ActionResult(success=True, output="\n".join(log_lines),
+                            data={"files_rewritten": rewrote, "files_skipped": skipped})
+
+    # ── Audit Project ─────────────────────────────────────────────────────
+    # Full code audit: scans every source file for bugs, security issues, bad practices.
+    # Produces a report and optionally auto-fixes.
+    # Params: project_path, auto_fix (bool), severity_threshold (low|medium|high)
+    elif action == "audit_project":
+        import re as _re, json as _j
+
+        project_path = params.get("project_path", "").strip()
+        auto_fix     = params.get("auto_fix", False)
+        threshold    = params.get("severity_threshold", "medium").lower()
+        groq_key     = os.getenv("GROQ_API_KEY", "")
+
+        if not project_path or not os.path.exists(project_path):
+            return ActionResult(success=False, error=f"project_path not found: {project_path!r}")
+        if not groq_key:
+            return ActionResult(success=False, error="GROQ_API_KEY required for audit_project")
+
+        severity_rank = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+        threshold_val = severity_rank.get(threshold, 2)
+
+        skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+        code_exts  = {".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".java", ".php", ".rb", ".sh"}
+
+        source_files = []
+        for root, dirs, files in os.walk(project_path):
+            dirs[:] = [d for d in dirs if d not in skip_dirs]
+            for fn in files:
+                if any(fn.endswith(ext) for ext in code_exts):
+                    source_files.append(os.path.join(root, fn))
+
+        log_lines = [f"🔍 Auditing {len(source_files)} source files in {project_path}"]
+        total_issues = 0
+        fixed_files = 0
+
+        import httpx as _hx
+
+        for fp in source_files:
+            try:
+                with open(fp, encoding="utf-8", errors="ignore") as f:
+                    code = f.read()
+            except Exception:
+                continue
+            if len(code.strip()) < 10:
+                continue
+
+            rel = os.path.relpath(fp, project_path)
+            ext = os.path.splitext(fp)[1].lstrip(".")
+            audit_prompt = (
+                f"Audit this {ext} file for bugs, security vulnerabilities, and bad practices.\n\n"
+                f"FILE: {rel}\n```{ext}\n{code[:3000]}\n```\n\n"
+                "Return ONLY JSON:\n"
+                '{"issues": [{"line": 5, "severity": "high", "type": "bug|security|style|performance", '
+                '"description": "what is wrong", "fix": "corrected line or block"}], '
+                '"fixed_content": "complete fixed file if any fixes applied, else null"}'
+            )
+            try:
+                r = _hx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    json={"model": "llama-3.1-8b-instant",
+                          "messages": [{"role": "user", "content": audit_prompt}],
+                          "max_tokens": 2048, "temperature": 0.1},
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    timeout=25,
+                )
+                r.raise_for_status()
+                raw = r.json()["choices"][0]["message"]["content"].strip()
+                m = _re.search(r"\{.*\}", raw, _re.DOTALL)
+                if not m:
+                    continue
+                data = _j.loads(m.group(0))
+            except Exception:
+                continue
+
+            file_issues = [
+                iss for iss in data.get("issues", [])
+                if severity_rank.get(iss.get("severity", "low"), 1) >= threshold_val
+            ]
+            if file_issues:
+                total_issues += len(file_issues)
+                issues_summary = "; ".join(
+                    f"L{iss.get('line','?')} [{iss.get('severity','?')}] {iss.get('description','')[:60]}"
+                    for iss in file_issues[:5]
+                )
+                log_lines.append(f"⚠️ {rel}: {len(file_issues)} issue(s) — {issues_summary}")
+
+                if auto_fix and data.get("fixed_content"):
+                    try:
+                        with open(fp, "w", encoding="utf-8") as f:
+                            f.write(data["fixed_content"])
+                        log_lines.append(f"   ✅ Auto-fixed: {rel}")
+                        fixed_files += 1
+                    except Exception as e:
+                        log_lines.append(f"   ⚠️ Fix save failed: {e}")
+            else:
+                log_lines.append(f"✅ {rel}: clean")
+
+        log_lines.append(
+            f"\n📊 Audit complete — {total_issues} issue(s) found across {len(source_files)} files"
+            + (f", {fixed_files} auto-fixed" if auto_fix else "")
+        )
+        return ActionResult(
+            success=True,
+            output="\n".join(log_lines),
+            data={"total_issues": total_issues, "files_audited": len(source_files),
+                  "files_fixed": fixed_files}
+        )
+
+    # ── Run Until Success ─────────────────────────────────────────────────
+    # Retries any shell command up to max_attempts. On failure, optionally asks LLM
+    # to suggest a corrected command and retries with that.
+    # Params: command, max_attempts, cwd, smart_retry (bool — LLM suggests fix)
+    elif action == "run_until_success":
+        import re as _re
+
+        command      = params.get("command", "").strip()
+        max_attempts = int(params.get("max_attempts", 5))
+        cwd          = params.get("cwd", "").strip() or None
+        smart_retry  = params.get("smart_retry", True)
+        groq_key     = os.getenv("GROQ_API_KEY", "")
+
+        if not command:
+            return ActionResult(success=False, error="'command' param required")
+
+        log_lines  = [f"▶️ Run: {command}"]
+        current_cmd = command
+
+        for attempt in range(1, max_attempts + 1):
+            ok, out = run_cmd(current_cmd, timeout=120, cwd=cwd)
+            if ok:
+                log_lines.append(f"✅ Attempt {attempt}: succeeded\n{out[:300]}")
+                return ActionResult(success=True, output="\n".join(log_lines))
+
+            log_lines.append(f"❌ Attempt {attempt}: {out[:300]}")
+
+            if not smart_retry or not groq_key or attempt == max_attempts:
+                continue
+
+            # Ask LLM to suggest a fixed command
+            fix_prompt = (
+                f"This shell command failed. Suggest a corrected command.\n\n"
+                f"COMMAND: {current_cmd}\n"
+                f"ERROR: {out[:800]}\n"
+                f"PLATFORM: {PLATFORM}\n\n"
+                'Return ONLY JSON: {"fixed_command": "the corrected command", "reason": "what was wrong"}'
+            )
+            try:
+                import httpx as _hx
+                r = _hx.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    json={"model": "llama-3.1-8b-instant",
+                          "messages": [{"role": "user", "content": fix_prompt}],
+                          "max_tokens": 256, "temperature": 0.1},
+                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                    timeout=15,
+                )
+                r.raise_for_status()
+                raw = r.json()["choices"][0]["message"]["content"].strip()
+                m = _re.search(r"\{.*\}", raw, _re.DOTALL)
+                if m:
+                    fix_data = __import__("json").loads(m.group(0))
+                    new_cmd  = fix_data.get("fixed_command", "").strip()
+                    reason   = fix_data.get("reason", "")
+                    if new_cmd and new_cmd != current_cmd:
+                        log_lines.append(f"🔧 LLM fix ({reason[:80]}): {new_cmd}")
+                        current_cmd = new_cmd
+            except Exception as e:
+                log_lines.append(f"⚠️ LLM suggestion failed: {e}")
+
+        return ActionResult(success=False, output="\n".join(log_lines),
+                            error=f"Command failed after {max_attempts} attempts")
 
     # ── Unknown ───────────────────────────────────────────────
     else:
