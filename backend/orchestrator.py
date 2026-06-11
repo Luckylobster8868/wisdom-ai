@@ -369,6 +369,103 @@ def _detect_code_language(fn: str) -> str:
 def _lang_to_ext(lang: str) -> str:
     return {"python":"py","javascript":"js","typescript":"ts","html":"html","css":"css","json":"json","bash":"sh","yaml":"yaml","sql":"sql","rust":"rs","go":"go","java":"java"}.get(lang, "txt")
 
+def _rule_based_intent(message: str) -> dict:
+    """
+    Rule-based fallback intent parser.
+    Handles the most common commands so the agent never fails due to provider rate-limits.
+    """
+    import re
+    msg = message.lower().strip()
+
+    # ── MEDIA: "play X on/in/with Y browser" or "open youtube and play X" ──
+    # Handles: "open youtube on brave and play majboor"
+    #          "play majboor on youtube in edge"
+    #          "play believer song"
+    media_match = re.search(
+        r"play\s+(.+?)(?:\s+(?:on|in|using|via|with)\s+(?:youtube|spotify))?(?:\s+(?:on|in|using|with|via)\s+(brave|chrome|edge|firefox))?(?:\s*$|(?=\s+and\s+|\s+then\s+))",
+        msg
+    )
+    browser_match = re.search(r"\b(brave|chrome|edge|firefox)\b", msg)
+    service_match = re.search(r"\b(youtube|spotify)\b", msg)
+
+    if media_match or ("play " in msg):
+        query = ""
+        if media_match:
+            query = media_match.group(1).strip()
+            # Strip trailing noise words
+            for noise in ["song", "video", "music", "the song", "on youtube", "on spotify"]:
+                query = query.replace(noise, "").strip()
+        else:
+            # crude: everything after "play"
+            query = re.sub(r".*\bplay\s+", "", msg).strip()
+            for noise in [" on youtube", " on spotify", " in brave", " in chrome", " in edge",
+                          " on brave", " on chrome", " on edge", " song", " video", " music"]:
+                query = query.replace(noise, "").strip()
+
+        service  = service_match.group(1) if service_match else "youtube"
+        browser  = browser_match.group(1) if browser_match else "chrome"
+        if query:
+            return {
+                "device": "laptop",
+                "description": f"Play {query} on {service} via {browser}",
+                "steps": [
+                    {"action": "play_media", "params": {"query": query, "service": service, "browser": browser}, "device": "laptop", "retries": 2, "delay": 0.5}
+                ]
+            }
+
+    # ── OPEN APP ──
+    open_match = re.match(r"open\s+(\w[\w\s]*?)(?:\s+on\s+|\s+in\s+|\s*$)", msg)
+    if open_match:
+        app = open_match.group(1).strip()
+        return {
+            "device": "laptop",
+            "description": f"Open {app}",
+            "steps": [
+                {"action": "open_app", "params": {"app": app}, "device": "laptop", "retries": 1, "delay": 0.5}
+            ]
+        }
+
+    # ── VOLUME ──
+    vol_match = re.search(r"(?:set|change|adjust|lower|raise|increase|reduce|put|turn)\s+(?:the\s+)?(?:volume|sound)\s+(?:to\s+)?(\d+)", msg)
+    if vol_match:
+        level = int(vol_match.group(1))
+        return {
+            "device": "laptop",
+            "description": f"Set volume to {level}",
+            "steps": [
+                {"action": "set_volume", "params": {"level": level}, "device": "laptop", "retries": 1, "delay": 0}
+            ]
+        }
+    if "mute" in msg:
+        return {"device": "laptop", "description": "Mute volume",
+                "steps": [{"action": "mute_volume", "params": {}, "device": "laptop", "retries": 1, "delay": 0}]}
+    if "unmute" in msg:
+        return {"device": "laptop", "description": "Unmute volume",
+                "steps": [{"action": "unmute_volume", "params": {}, "device": "laptop", "retries": 1, "delay": 0}]}
+
+    # ── SCREENSHOT ──
+    if "screenshot" in msg and "phone" not in msg:
+        return {"device": "laptop", "description": "Take screenshot",
+                "steps": [{"action": "screenshot", "params": {}, "device": "laptop", "retries": 1, "delay": 0}]}
+
+    # ── OPEN URL ──
+    url_match = re.search(r"(https?://\S+|(?:go to|open)\s+([\w.]+\.\w{2,}))", msg)
+    if url_match:
+        raw = url_match.group(2) or url_match.group(1)
+        url = raw if raw.startswith("http") else "https://" + raw
+        return {"device": "laptop", "description": f"Open {url}",
+                "steps": [{"action": "open_url", "params": {"url": url}, "device": "laptop", "retries": 1, "delay": 0.5}]}
+
+    # ── SEARCH ──
+    search_match = re.search(r"search\s+(?:for\s+)?(.+?)(?:\s+on\s+(google|youtube|github))?$", msg)
+    if search_match:
+        query  = search_match.group(1).strip()
+        engine = search_match.group(2) or "google"
+        return {"device": "laptop", "description": f"Search {query} on {engine}",
+                "steps": [{"action": "search_web", "params": {"query": query, "engine": engine}, "device": "laptop", "retries": 1, "delay": 0}]}
+
+    return {}  # no rule matched
+
 def _review_code_file_bugs(groq_key: str, file_info: dict) -> dict:
     if not groq_key: return {"has_bugs": False}
     import json as _j, re as _r
@@ -1423,6 +1520,39 @@ class SentientPipelineV2:
                         logger.info("Device intent: parsed via Cerebras fallback")
                 except Exception as ec:
                     logger.warning(f"Device intent Cerebras fallback failed: {ec}")
+
+        # Fallback: OpenRouter (free tier) if all above exhausted
+        if not _intent_parsed:
+            openrouter_key = os.getenv("OPENROUTER_API_KEY", "")
+            if openrouter_key:
+                try:
+                    ro = httpx.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        json={"model": "meta-llama/llama-3.3-70b-instruct:free",
+                              "messages": [{"role": "user", "content": plan_prompt}],
+                              "max_tokens": 1200, "temperature": 0.1},
+                        headers={"Authorization": "Bearer " + openrouter_key,
+                                 "Content-Type": "application/json",
+                                 "HTTP-Referer": "https://wisdom-ai.onrender.com",
+                                 "X-Title": "WISDOM AI"},
+                        timeout=25,
+                    )
+                    ro.raise_for_status()
+                    raw_o = ro.json()["choices"][0]["message"]["content"].strip()
+                    mo = _r.search(r"\{.*\}", raw_o, _r.DOTALL)
+                    if mo:
+                        intent = _j.loads(mo.group(0))
+                        _intent_parsed = True
+                        logger.info("Device intent: parsed via OpenRouter fallback")
+                except Exception as eo:
+                    logger.warning(f"Device intent OpenRouter fallback failed: {eo}")
+
+        # Last-resort: rule-based parser for common patterns so simple commands never fail
+        if not _intent_parsed:
+            intent = _rule_based_intent(message)
+            if intent and intent.get("steps"):
+                _intent_parsed = True
+                logger.info("Device intent: parsed via rule-based fallback")
 
         if not intent or not intent.get("steps"):
             return {
