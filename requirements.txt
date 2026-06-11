@@ -7,6 +7,7 @@ chromadb==0.4.18
 supabase==2.4.0
 requests==2.31.0
 numpy<2.0
-httpx>=0.24.0
+httpx==0.25.2
+httpcore==1.*
 duckduckgo-search==6.2.6
 Pillow==10.4.0
