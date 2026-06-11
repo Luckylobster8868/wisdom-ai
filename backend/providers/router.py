@@ -714,8 +714,11 @@ class ResponseCache:
         self._store: dict[str, tuple[str, float]] = {}   # key → (response, timestamp)
 
     def _key(self, prompt: str, task_type: str) -> str:
-        # Hash first 400 chars of prompt + task_type — short enough to be fast
-        raw = f"{task_type}:{prompt[:400]}"
+        # Include BOTH head and tail so long-history prompts don't alias
+        # Head = system prompt, tail = the actual user question (never cut off)
+        head = prompt[:200]
+        tail = prompt[-150:] if len(prompt) > 200 else ""
+        raw  = f"{task_type}:{head}:{tail}"
         return hashlib.sha256(raw.encode()).hexdigest()[:20]
 
     def get(self, prompt: str, task_type: str) -> Optional[str]:
