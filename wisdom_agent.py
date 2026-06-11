@@ -238,7 +238,32 @@ def laptop_action(action: str, params: dict) -> ActionResult:
                 if cmd.startswith("ms-"):
                     os.startfile(cmd)
                 else:
-                    subprocess.Popen(cmd, shell=True)
+                    # ── Check if already running → focus instead of launching new ──
+                    exe_name = os.path.basename(cmd).lower()
+                    already_running = False
+                    try:
+                        result = subprocess.run(
+                            f'tasklist /FI "IMAGENAME eq {exe_name}" /NH',
+                            shell=True, capture_output=True, text=True, timeout=3
+                        )
+                        already_running = exe_name.lower() in result.stdout.lower()
+                    except Exception:
+                        pass
+
+                    if already_running:
+                        # Focus the existing window using PowerShell
+                        focus_ps = (
+                            f"Add-Type -AssemblyName Microsoft.VisualBasic; "
+                            f"$proc = Get-Process | Where-Object {{$_.MainWindowTitle -ne ''}} | "
+                            f"Where-Object {{$_.ProcessName -like '{exe_name.replace('.exe','')}*'}} | "
+                            f"Select-Object -First 1; "
+                            f"if ($proc) {{ [Microsoft.VisualBasic.Interaction]::AppActivate($proc.Id) }}"
+                        )
+                        subprocess.run(["powershell", "-Command", focus_ps],
+                                       capture_output=True, timeout=5)
+                        return ActionResult(success=True, output=f"Focused existing {app_name} window")
+                    else:
+                        subprocess.Popen(cmd, shell=True)
             elif PLATFORM == "Darwin":
                 cmd = matched["mac"] if matched else app_name
                 subprocess.Popen(["open", "-a", cmd])
@@ -1020,6 +1045,105 @@ def laptop_action(action: str, params: dict) -> ActionResult:
             ok, out = run_cmd(f"pactl set-sink-volume @DEFAULT_SINK@ {level}%")
             if not ok: ok, out = run_cmd(f"amixer -D pulse sset Master {level}%")
             return ActionResult(success=ok, output=f"Volume set to {level}%" if ok else out)
+
+    # ── Set App Volume (per-app Volume Mixer) ─────────
+    elif action == "set_app_volume":
+        """Set volume for a specific app (e.g. brave, chrome, spotify) without touching system volume."""
+        app  = params.get("app", "").lower().strip()
+        level = max(0, min(100, int(params.get("level", 50))))
+
+        # Map friendly names to process exe names
+        _app_exe_map = {
+            "brave": ["brave.exe", "brave"],
+            "chrome": ["chrome.exe", "google chrome"],
+            "edge": ["msedge.exe", "microsoft edge"],
+            "firefox": ["firefox.exe", "firefox"],
+            "youtube": ["brave.exe", "chrome.exe", "msedge.exe", "firefox.exe"],  # youtube runs in browser
+            "spotify": ["spotify.exe", "spotify"],
+            "discord": ["discord.exe", "discord"],
+            "vlc": ["vlc.exe", "vlc"],
+            "zoom": ["zoom.exe", "zoom"],
+        }
+        target_exes = _app_exe_map.get(app, [app + ".exe", app])
+
+        if PLATFORM == "Windows":
+            # Use pycaw for precise per-app volume via Windows Audio Session API
+            ps_script = (
+                "Add-Type -AssemblyName System.Runtime.InteropServices;\n"
+                "$code = @'\nusing System;\nusing System.Runtime.InteropServices;\n"
+                "[Guid(\"BCD5BCDC-C321-4D9A-9A45-38B27B6F7F84\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+                "public interface IAudioSessionEnumerator { int GetCount(out int count); int GetSession(int index, out IAudioSessionControl session); }\n"
+                "[Guid(\"F4B1A599-7266-4319-A8CA-E70ACB11E8CD\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+                "public interface IAudioSessionControl { int GetState(out int state); int GetDisplayName(out string name); int SetDisplayName(string name, Guid g); int GetIconPath(out string path); int SetIconPath(string path, Guid g); int GetGroupingParam(out Guid g); int SetGroupingParam(Guid g, Guid h); int RegisterAudioSessionNotification(IntPtr n); int UnregisterAudioSessionNotification(IntPtr n); }\n"
+                "'@\n"
+                # Much simpler: just use PowerShell + nircmd or direct pycaw via python subprocess
+            )
+            # Try pycaw (most reliable)
+            pycaw_code = (
+                f"import sys\n"
+                f"try:\n"
+                f"    from pycaw.pycaw import AudioUtilities\n"
+                f"    from ctypes import cast, POINTER\n"
+                f"    from comtypes import CLSCTX_ALL\n"
+                f"    from pycaw.pycaw import ISimpleAudioVolume\n"
+                f"    sessions = AudioUtilities.GetAllSessions()\n"
+                f"    target_exes = {target_exes!r}\n"
+                f"    level = {level / 100:.3f}\n"
+                f"    found = False\n"
+                f"    for session in sessions:\n"
+                f"        if session.Process:\n"
+                f"            pname = session.Process.name().lower()\n"
+                f"            if any(exe.lower() in pname for exe in target_exes):\n"
+                f"                vol = session._ctl.QueryInterface(ISimpleAudioVolume)\n"
+                f"                vol.SetMasterVolume(level, None)\n"
+                f"                found = True\n"
+                f"                print(f'Set {{session.Process.name()}} volume to {level}%')\n"
+                f"    if not found:\n"
+                f"        print('APP_NOT_FOUND')\n"
+                f"except ImportError:\n"
+                f"    print('PYCAW_MISSING')\n"
+                f"except Exception as e:\n"
+                f"    print(f'ERROR:{{e}}')\n"
+            )
+            with tempfile.NamedTemporaryFile('w', suffix='.py', delete=False, encoding='utf-8') as f:
+                f.write(pycaw_code); py_path = f.name
+            try:
+                ok, out = run_cmd(f'python "{py_path}"', timeout=10)
+            finally:
+                try: os.unlink(py_path)
+                except: pass
+
+            if "APP_NOT_FOUND" in out:
+                # App not in audio sessions - it might not be playing audio yet
+                return ActionResult(success=False,
+                    error=f"'{app}' has no active audio session. Make sure it's playing audio first.")
+            elif "PYCAW_MISSING" in out:
+                # Fallback: nircmd setappvolume if available
+                nircmd_ok, nircmd_out = run_cmd(
+                    f'nircmd setappvolume "{target_exes[0]}" {level / 100:.2f}', timeout=5)
+                if nircmd_ok:
+                    return ActionResult(success=True, output=f"Set {app} volume to {level}%")
+                return ActionResult(success=False,
+                    error=f"pycaw not installed. Run: pip install pycaw comtypes\nThen retry.")
+            elif ok and "ERROR:" not in out:
+                return ActionResult(success=True, output=f"Set {app} volume to {level}%")
+            else:
+                return ActionResult(success=False, error=f"Could not set {app} volume: {out}")
+
+        elif PLATFORM == "Darwin":
+            # macOS: osascript to set volume of specific app
+            app_name_mac = {"brave": "Brave Browser", "chrome": "Google Chrome",
+                            "firefox": "Firefox", "spotify": "Spotify",
+                            "youtube": "Safari"}.get(app, app.title())
+            ok, out = run_cmd(
+                f"osascript -e 'tell application \"{app_name_mac}\" to set sound volume to {level}'")
+            return ActionResult(success=ok, output=f"Set {app} volume to {level}%" if ok else out)
+        else:
+            # Linux: pactl per-sink-input volume
+            ok, out = run_cmd(
+                f"bash -c \"pactl list sink-inputs | grep -A20 '{app}' | grep 'Sink Input' | "
+                f"awk '{{print $3}}' | xargs -I{{}} pactl set-sink-input-volume {{}} {level}%\"")
+            return ActionResult(success=ok, output=f"Set {app} volume to {level}%" if ok else out)
 
     # ── Mute / Unmute / Toggle Mute ───────────────────
     elif action in ("mute_volume", "unmute_volume", "toggle_mute"):
