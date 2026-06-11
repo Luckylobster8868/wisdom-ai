@@ -13,6 +13,11 @@ def get_registered_agent_url() -> str:
     """Return runtime-registered URL first, fall back to env var."""
     return _device_agent_url or os.getenv("DEVICE_AGENT_URL", "")
 
+def clear_agent_url() -> None:
+    """Wipe the in-memory agent URL (called when the agent returns 404/offline)."""
+    global _device_agent_url
+    _device_agent_url = ""
+
 @router.post("/agent-register")
 async def agent_register(request: Request) -> dict:
     """
