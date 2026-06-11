@@ -310,10 +310,10 @@ class ProviderHealth:
         self._last_error   = time.time()
 
     def record_rate_limit(self) -> None:
-        """Hard 429 — block this provider for 90 seconds (full RPM window reset)."""
+        """Hard 429 — block this provider for 45 seconds then retry (shorter window = faster recovery)."""
         self._error_count     += 1
         self._last_error       = time.time()
-        self._hard_blocked_until = time.time() + 90   # 90s > 60s window, always clears
+        self._hard_blocked_until = time.time() + 45   # 45s — recovers faster while still respecting windows
 
     @property
     def current_rpm(self) -> int:
@@ -749,26 +749,34 @@ class ResponseCache:
 # Provider and model registry — Cerebras first (30k TPM free, zero 429s in practice)
 _PROVIDER_MODELS: list[ModelCandidate] = [
     # Cerebras — ultra-fast inference, 30,000 tokens/minute free, PRIMARY for 24/7
+    # Correct model slugs: https://inference-docs.cerebras.ai/introduction
     ModelCandidate("cerebras", "llama-3.3-70b",      ["default","reasoning","agent","coding","planning"], False, 128_000),
-    ModelCandidate("cerebras", "llama3.1-8b",         ["fast","planning"],                                 False, 128_000),
+    ModelCandidate("cerebras", "llama-3.1-8b",        ["fast","planning"],                                 False, 128_000),
     # Groq — fast, 30 RPM free — secondary
     ModelCandidate("groq", "llama-3.3-70b-versatile", ["default","reasoning","agent","coding"],            False, 32_768),
     ModelCandidate("groq", "llama-3.1-8b-instant",    ["fast","planning"],                                 False, 8_192),
     ModelCandidate("groq", "llama3-70b-8192",          ["default","reasoning"],                            False, 8_192),
     ModelCandidate("groq", "mixtral-8x7b-32768",       ["coding","long_context"],                          False, 32_768),
     ModelCandidate("groq", "gemma2-9b-it",             ["fast","planning"],                                False, 8_192),
-    # Gemini — free multimodal, 15 RPM
+    # Gemini — free multimodal (gemini-1.5-flash deprecated/404, removed)
     ModelCandidate("gemini", "gemini-2.0-flash",       ["vision","multimodal","fast","default"],           True,  1_000_000),
-    ModelCandidate("gemini", "gemini-2.0-flash-lite",  ["reasoning","long_context","coding"],              True,  1_000_000),
-    ModelCandidate("gemini", "gemini-1.5-flash",       ["default","agent"],                                True,  1_000_000),
-    # OpenRouter free models — broad fallback layer
-    ModelCandidate("openrouter", "deepseek/deepseek-r1:free",                         ["reasoning"],              False, 32_768),
-    ModelCandidate("openrouter", "deepseek/deepseek-coder-v2-lite-instruct:free",     ["coding"],                 False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.3-70b-instruct:free",            ["default","agent"],        False, 32_768),
-    ModelCandidate("openrouter", "qwen/qwen-2.5-72b-instruct:free",                   ["fast","planning"],        False, 32_768),
-    ModelCandidate("openrouter", "google/gemma-3-27b-it:free",                        ["default","reasoning"],    False, 32_768),
-    ModelCandidate("openrouter", "microsoft/phi-4-reasoning:free",                    ["reasoning","coding"],     False, 32_768),
-    ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free",     ["vision"],                 True,  32_768),
+    ModelCandidate("gemini", "gemini-2.0-flash-lite",  ["reasoning","long_context","coding","default"],    True,  1_000_000),
+    ModelCandidate("gemini", "gemini-1.5-flash-8b",    ["default","agent","fast"],                        True,  1_000_000),
+    # OpenRouter free models — wide fallback layer for 24/7 resilience
+    # Only include confirmed-active free models (verified June 2026)
+    ModelCandidate("openrouter", "meta-llama/llama-3.3-70b-instruct:free",            ["default","agent","reasoning"],    False, 32_768),
+    ModelCandidate("openrouter", "meta-llama/llama-3.1-8b-instruct:free",             ["default","fast","planning"],      False, 32_768),
+    ModelCandidate("openrouter", "qwen/qwen-2.5-72b-instruct:free",                   ["default","fast","planning"],      False, 32_768),
+    ModelCandidate("openrouter", "qwen/qwen3-8b:free",                                ["default","fast","coding"],        False, 32_768),
+    ModelCandidate("openrouter", "qwen/qwen3-14b:free",                               ["default","reasoning","coding"],   False, 32_768),
+    ModelCandidate("openrouter", "deepseek/deepseek-r1:free",                         ["reasoning","coding"],             False, 32_768),
+    ModelCandidate("openrouter", "deepseek/deepseek-chat-v3-0324:free",               ["default","coding","agent"],       False, 32_768),
+    ModelCandidate("openrouter", "deepseek/deepseek-coder-v2-lite-instruct:free",     ["coding"],                         False, 32_768),
+    ModelCandidate("openrouter", "microsoft/phi-4-reasoning:free",                    ["reasoning","coding","default"],   False, 32_768),
+    ModelCandidate("openrouter", "mistralai/mistral-7b-instruct:free",                ["default","fast"],                 False, 32_768),
+    ModelCandidate("openrouter", "mistralai/mistral-small-3.1-24b-instruct:free",     ["default","reasoning"],            False, 32_768),
+    ModelCandidate("openrouter", "nvidia/llama-3.1-nemotron-70b-instruct:free",       ["default","reasoning","agent"],    False, 32_768),
+    ModelCandidate("openrouter", "meta-llama/llama-3.2-11b-vision-instruct:free",     ["vision","default"],               True,  32_768),
     # Together AI — deep fallback
     ModelCandidate("together", "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo", ["reasoning"],  False, 32_768),
     ModelCandidate("together", "Qwen/Qwen2.5-Coder-32B-Instruct",              ["coding"],      False, 32_768),
@@ -812,7 +820,7 @@ class AIRouter:
     def __init__(self) -> None:
         # Health trackers — Cerebras gets a very high RPM limit (it's 30k TPM not RPM)
         self._health: dict[str, ProviderHealth] = {
-            "cerebras":   ProviderHealth("cerebras",   1800),  # ~30k TPM ÷ avg 17 tokens = ~1800 RPM effective
+            "cerebras":   ProviderHealth("cerebras",   9999),  # 30k TPM free — effectively never RPM-limited; use a high number
             "groq":       ProviderHealth("groq",       cfg.providers.groq_rpm),
             "gemini":     ProviderHealth("gemini",     cfg.providers.gemini_rpm),
             "openrouter": ProviderHealth("openrouter", cfg.providers.openrouter_rpm),
@@ -979,6 +987,35 @@ class AIRouter:
                 "⚠️ No AI provider API keys are configured. "
                 "Please set `GROQ_API_KEY` in your Render environment variables and redeploy."
             )
+
+        # ── Auto-recovery: wait for the soonest provider to unblock, then retry ──
+        # Instead of showing an error, find which provider unblocks soonest and wait.
+        now = time.time()
+        soonest_unblock = None
+        for pname, h in self._health.items():
+            if pname not in available_keys:
+                continue
+            unblock_at = h._hard_blocked_until
+            if unblock_at > now:
+                if soonest_unblock is None or unblock_at < soonest_unblock:
+                    soonest_unblock = unblock_at
+
+        if soonest_unblock is not None:
+            wait_sec = soonest_unblock - now + 1.5   # +1.5s buffer
+            if wait_sec <= 50:   # Only auto-wait if ≤50s — avoids Render 60s timeout
+                logger.info(f"Auto-recovery: waiting {wait_sec:.1f}s for providers to unblock")
+                time.sleep(wait_sec)
+                # Retry once after wait
+                for candidate in self._select_candidates(task_type, vision=False):
+                    try:
+                        result = self._call(candidate, prompt, temperature, max_tok, system)
+                        if result.success and result.text:
+                            self._health[candidate.provider_name].record_success()
+                            logger.info(f"Auto-recovery succeeded via {candidate.provider_name}")
+                            return result.text
+                    except Exception:
+                        continue
+
         return (
             "All configured providers are currently rate-limited. "
             f"(Tried: {', '.join(available_keys)}) Please wait a moment and try again."
