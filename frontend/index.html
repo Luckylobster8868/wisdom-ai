@@ -62,6 +62,18 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .agent-path-input{flex:1;background:var(--surface2);border:1px solid var(--border2);color:var(--text2);padding:6px 8px;border-radius:6px;font-size:11px;font-family:var(--mono);outline:none}
 .agent-path-save{background:transparent;border:1px solid var(--border2);color:var(--text3);padding:6px 10px;border-radius:6px;font-size:11px;cursor:pointer;font-family:var(--mono);transition:all .15s;white-space:nowrap}
 .agent-path-save:hover{border-color:var(--green);color:var(--green)}
+.agent-cmd-modal{position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:9000;display:flex;align-items:center;justify-content:center;padding:20px}
+.agent-cmd-box{background:#111;border:1px solid var(--border2);border-radius:14px;padding:20px;width:100%;max-width:520px;box-shadow:0 12px 48px rgba(0,0,0,.8)}
+.agent-cmd-box h3{font-size:13px;font-weight:600;color:var(--text);margin:0 0 6px 0}
+.agent-cmd-box p{font-size:11px;color:var(--text3);margin:0 0 12px 0;line-height:1.6}
+.agent-cmd-steps{font-size:11px;color:var(--text3);margin:0 0 10px 0;padding-left:16px;line-height:1.9}
+.agent-cmd-steps li{color:var(--text2)}
+.agent-cmd-steps li span{color:var(--green);font-family:var(--mono);font-size:10px}
+.agent-cmd-area{width:100%;background:#0a0a0a;border:1px solid var(--border2);color:#a3e635;font-family:var(--mono);font-size:10.5px;padding:10px;border-radius:8px;resize:none;height:120px;outline:none;box-sizing:border-box;line-height:1.6}
+.agent-cmd-footer{display:flex;gap:8px;margin-top:12px}
+.agent-cmd-copy{flex:1;background:var(--green);border:none;color:#000;font-weight:700;font-size:12px;padding:9px;border-radius:8px;cursor:pointer;font-family:var(--font);transition:opacity .15s}
+.agent-cmd-copy:hover{opacity:.85}
+.agent-cmd-close{background:transparent;border:1px solid var(--border2);color:var(--text3);font-size:12px;padding:9px 14px;border-radius:8px;cursor:pointer;font-family:var(--font)}
 
 /* DOMAIN BAR */
 .dbar{display:flex;gap:2px;padding:6px 30px;border-bottom:1px solid var(--border);overflow-x:auto;flex-shrink:0}
@@ -2104,22 +2116,46 @@ function agentDownload(filename, text){
   URL.revokeObjectURL(a.href);
 }
 
-function agentDownloadLauncher(){
-  agentDownload('start_wisdom_agent.ps1', agentMakeLauncherBat(agentGetPath()));
-  showToast('Downloaded — right-click start_wisdom_agent.ps1 → Run with PowerShell');
-}
-
-function agentDownloadAutostart(){
+function agentShowLaunchCommands(){
   const path = agentGetPath();
   if(!path){ showToast('Enter and Save the agent path first'); return; }
-  if(!path){ showToast('Enter and Save the agent path first'); return; }
-  const bat = agentMakeProtocolSetup(path);
-  if(!bat) return;
-  agentDownload('wisdom_agent_setup_autostart.ps1', bat);
-  // Mark setup done so autoLaunchAgent() activates (user confirmed by downloading)
-  localStorage.setItem('wisdom_agent_protocol_setup', '1');
-  showToast('Right-click setup .ps1 → Run as Administrator ONCE — agent auto-starts on every login');
+  const bs = '\\';
+  const dir = path.lastIndexOf(bs) >= 0 ? path.substring(0, path.lastIndexOf(bs)) : '.';
+  const cmd = `Set-Location '${dir}'\nStart-Process python -ArgumentList '"${path}"' -WorkingDirectory '${dir}' -WindowStyle Hidden`;
+  document.getElementById('agentCmdTitle').textContent = '▶ Manual Launch — paste into PowerShell';
+  document.getElementById('agentCmdText').value = cmd;
+  document.getElementById('agentCmdModal').style.display = 'flex';
+  agentPopupClose();
 }
+
+function agentShowSetupCommands(){
+  const path = agentGetPath();
+  if(!path){ showToast('Enter and Save the agent path first'); return; }
+  const script = agentMakeProtocolSetup(path);
+  if(!script) return;
+  document.getElementById('agentCmdTitle').textContent = '⚡ Setup Auto-Launch — paste into PowerShell (Admin)';
+  document.getElementById('agentCmdText').value = script;
+  document.getElementById('agentCmdModal').style.display = 'flex';
+  localStorage.setItem('wisdom_agent_protocol_setup', '1');
+  agentPopupClose();
+}
+
+function agentCmdCopy(){
+  const txt = document.getElementById('agentCmdText').value;
+  navigator.clipboard.writeText(txt).then(()=>{
+    const btn = document.getElementById('agentCmdCopyBtn');
+    btn.textContent = '✓ Copied!';
+    setTimeout(()=>{ btn.textContent = '⧉ Copy All'; }, 2000);
+  });
+}
+
+function agentCmdModalClose(){
+  document.getElementById('agentCmdModal').style.display = 'none';
+}
+
+// kept for internal use only (no longer downloads)
+function agentDownloadLauncher(){ agentShowLaunchCommands(); }
+function agentDownloadAutostart(){ agentShowSetupCommands(); }
 
 // ══════════════════════════════════════════════
 // PWA — Service Worker + Install + Notifications
@@ -2579,19 +2615,19 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
     <button onclick="agentPopupClose()" style="background:none;border:none;color:var(--text3);font-size:18px;cursor:pointer;padding:0;line-height:1">✕</button>
   </div>
 
-  <button class="agent-dl-btn" onclick="agentDownloadAutostart()">
+  <button class="agent-dl-btn" onclick="agentShowSetupCommands()">
     <span class="agent-dl-icon">⚡</span>
     <div class="agent-dl-text">
       <b>Setup Auto-Launch (Run Once)</b>
-      <span>After this, Orb click &amp; "Hey Wisdom" auto-start the agent silently</span>
+      <span>Copies commands — paste into PowerShell Admin. No file download.</span>
     </div>
   </button>
 
-  <button class="agent-dl-btn" onclick="agentDownloadLauncher()">
+  <button class="agent-dl-btn" onclick="agentShowLaunchCommands()">
     <span class="agent-dl-icon">▶</span>
     <div class="agent-dl-text">
-      <b>Download Simple Launcher (.ps1)</b>
-      <span>Just double-click any time to start manually</span>
+      <b>Manual Launch Commands</b>
+      <span>Copies a one-liner — paste into any PowerShell window</span>
     </div>
   </button>
 
@@ -2600,7 +2636,23 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
     <input class="agent-path-input" id="agentPathInput" placeholder="e.g. C:\Users\YourName\wisdom_agent.py" />
     <button class="agent-path-save" onclick="agentSavePath()">Save</button>
   </div>
-  <div style="font-size:10px;color:var(--text3);margin-top:6px">Set path once — both .ps1 files use it automatically.</div>
+  <div style="font-size:10px;color:var(--text3);margin-top:6px">Set path once — used automatically in all commands.</div>
+</div>
+
+<!-- Copy-paste command modal -->
+<div class="agent-cmd-modal" id="agentCmdModal" style="display:none" onclick="if(event.target===this)agentCmdModalClose()">
+  <div class="agent-cmd-box">
+    <h3 id="agentCmdTitle">Run these commands</h3>
+    <ol class="agent-cmd-steps">
+      <li>Press <span>Win + X</span> → choose <span>Terminal (Admin)</span> or <span>PowerShell (Admin)</span></li>
+      <li>Click <b>Copy All</b> below, then paste with <span>Ctrl+V</span> and press <span>Enter</span></li>
+    </ol>
+    <textarea class="agent-cmd-area" id="agentCmdText" readonly></textarea>
+    <div class="agent-cmd-footer">
+      <button class="agent-cmd-copy" id="agentCmdCopyBtn" onclick="agentCmdCopy()">⧉ Copy All</button>
+      <button class="agent-cmd-close" onclick="agentCmdModalClose()">Close</button>
+    </div>
+  </div>
 </div>
 
 <div class="jarvis-orb" id="jOrb" onclick="jToggle()" title="Wisdom — click or say Hey Wisdom">
