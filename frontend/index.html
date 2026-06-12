@@ -2052,7 +2052,6 @@ function agentMakeProtocolSetup(agentPath){
   const dir = agentPath.lastIndexOf(bs) >= 0 ? agentPath.substring(0, agentPath.lastIndexOf(bs)) : '$PSScriptRoot';
   const ps1Path = dir + bs + 'wisdom_agent_silent.ps1';
   const L = [];
-  L.push('#Requires -RunAsAdministrator');
   L.push('$ErrorActionPreference = "Stop"');
   L.push('');
   L.push('Write-Host "===================================================" -ForegroundColor Cyan');
@@ -2068,7 +2067,9 @@ function agentMakeProtocolSetup(agentPath){
   L.push('');
   L.push('# Step 2: Write silent launcher PS1');
   L.push('Write-Host "[2/4] Creating silent launcher..." -ForegroundColor Yellow');
-  L.push('$silentContent = \'Start-Process python -ArgumentList \\\'"' + agentPath + '"\\\' -WorkingDirectory \\\'' + dir + '\\\' -WindowStyle Hidden\'');
+  L.push('$agentPath = "' + agentPath + '"');
+  L.push('$agentDir = "' + dir + '"');
+  L.push('$silentContent = "Start-Process python -ArgumentList \'\\"$agentPath\\"\' -WorkingDirectory \'$agentDir\' -WindowStyle Hidden"');
   L.push('$silentContent | Set-Content -Path \'' + ps1Path + '\' -Encoding UTF8');
   L.push('Write-Host "[OK] Silent launcher created." -ForegroundColor Green');
   L.push('Write-Host ""');
@@ -2076,6 +2077,7 @@ function agentMakeProtocolSetup(agentPath){
   L.push('# Step 3: Register custom protocol');
   L.push('Write-Host "[3/4] Registering wisdom-agent:// protocol..." -ForegroundColor Yellow');
   L.push('$cmd = \'powershell.exe -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + ps1Path + '"\'');
+  L.push('if(!(Get-PSDrive -Name HKCR -ErrorAction SilentlyContinue)){ New-PSDrive -Name HKCR -PSProvider Registry -Root HKEY_CLASSES_ROOT -Scope Script | Out-Null }');
   L.push('New-Item -Path "HKCR:\\\\wisdom-agent" -Force | Out-Null');
   L.push('Set-ItemProperty -Path "HKCR:\\\\wisdom-agent" -Name "(Default)" -Value "URL:Wisdom Agent Protocol"');
   L.push('New-ItemProperty -Path "HKCR:\\\\wisdom-agent" -Name "URL Protocol" -Value "" -Force | Out-Null');
