@@ -2069,7 +2069,7 @@ function agentMakeProtocolSetup(agentPath){
   L.push('Write-Host "[2/4] Creating silent launcher..." -ForegroundColor Yellow');
   L.push('$agentPath = "' + agentPath + '"');
   L.push('$agentDir = "' + dir + '"');
-  L.push('$silentContent = "Start-Process python -ArgumentList \'\\"$agentPath\\"\' -WorkingDirectory \'$agentDir\' -WindowStyle Hidden"');
+  L.push('$silentContent = "Start-Process python -ArgumentList \'`"$agentPath`"\' -WorkingDirectory \'$agentDir\' -WindowStyle Hidden"');
   L.push('$silentContent | Set-Content -Path \'' + ps1Path + '\' -Encoding UTF8');
   L.push('Write-Host "[OK] Silent launcher created." -ForegroundColor Green');
   L.push('Write-Host ""');
