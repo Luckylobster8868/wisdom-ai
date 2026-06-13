@@ -378,6 +378,7 @@ textarea::placeholder{color:var(--text3)}
 }
 .jarvis-orb svg{width:22px;height:22px;transition:all .2s}
 .jarvis-orb.open{transform:scale(0);opacity:0;pointer-events:none}
+.jarvis-orb.dragging{transition:none;cursor:grabbing;box-shadow:0 0 30px rgba(167,139,250,.5),0 8px 28px rgba(0,0,0,.6)}
 
 /* PANEL — the expanded state */
 .jarvis-panel{
@@ -1644,7 +1645,9 @@ let jHistory = [];
 })();
 
 // ── Toggle open/close ──────────────────────────
+let _orbWasDragged = false;
 function jToggle(){
+  if(_orbWasDragged){ _orbWasDragged = false; return; } // suppress click after drag
   jOpen = !jOpen;
   document.getElementById("jPanel").classList.toggle("open", jOpen);
   document.getElementById("jOrb").classList.toggle("open", jOpen);
@@ -2140,6 +2143,24 @@ function agentDownload(filename, text){
   a.download = filename;
   a.click();
   URL.revokeObjectURL(a.href);
+}
+
+// Toggles the always-on-top floating Wisdom orb on the desktop (outside
+// this PWA window) by sending an instruction the agent already understands
+// via its "floating_orb" action (cmd: toggle).
+let _floatingOrbState = (localStorage.getItem('wisdom_floating_orb') !== '0'); // assume on by default
+function agentToggleFloatingOrb(){
+  _floatingOrbState = !_floatingOrbState;
+  localStorage.setItem('wisdom_floating_orb', _floatingOrbState ? '1' : '0');
+  const icon = document.getElementById('floatingOrbIcon');
+  if(icon) icon.style.color = _floatingOrbState ? 'var(--green)' : 'var(--text3)';
+  agentPopupClose();
+  // Reuses the existing chat → tool-calling pipeline; the agent already
+  // exposes a "floating_orb" action with cmd: show|hide|toggle.
+  document.getElementById('inp').value = (_floatingOrbState
+    ? 'Show the floating Wisdom orb on my desktop'
+    : 'Hide the floating Wisdom orb on my desktop');
+  sendMessage();
 }
 
 function agentShowLaunchCommands(){
@@ -2738,6 +2759,14 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
     </div>
   </button>
 
+  <button class="agent-dl-btn" onclick="agentToggleFloatingOrb()">
+    <span class="agent-dl-icon" id="floatingOrbIcon">⬤</span>
+    <div class="agent-dl-text">
+      <b>Floating Desktop Orb</b>
+      <span>Toggle the always-on-top orb that lives outside this window</span>
+    </div>
+  </button>
+
   <div style="font-size:10px;color:var(--text3);margin-top:10px;margin-bottom:4px;letter-spacing:.3px">AGENT SCRIPT LOCATION</div>
   <div class="agent-path-row">
     <input class="agent-path-input" id="agentPathInput" placeholder="e.g. C:\Users\YourName\wisdom_agent.py" />
@@ -3047,6 +3076,93 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
   </div>
 
 </div>
+
+<script>
+// ── Draggable Wisdom Orb ──────────────────────────────────────────────
+// Lets the user reposition the floating orb anywhere on screen so it
+// never sits on top of content they're working with. Position persists
+// across sessions via localStorage.
+(function(){
+  const orb = document.getElementById('jOrb');
+  if(!orb) return;
+
+  const STORAGE_KEY = 'wisdom_orb_pos';
+  const DRAG_THRESHOLD = 6; // px — below this, treat as a click not a drag
+
+  // Restore saved position (overrides default bottom/right CSS placement)
+  try{
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    if(saved && typeof saved.left === 'number' && typeof saved.top === 'number'){
+      applyPosition(saved.left, saved.top);
+    }
+  }catch(e){}
+
+  function applyPosition(left, top){
+    const w = orb.offsetWidth || 52;
+    const h = orb.offsetHeight || 52;
+    const maxLeft = window.innerWidth  - w - 4;
+    const maxTop  = window.innerHeight - h - 4;
+    left = Math.max(4, Math.min(left, maxLeft));
+    top  = Math.max(4, Math.min(top,  maxTop));
+    orb.style.left   = left + 'px';
+    orb.style.top    = top  + 'px';
+    orb.style.right  = 'auto';
+    orb.style.bottom = 'auto';
+  }
+
+  let startX, startY, startLeft, startTop, dragging = false, moved = false;
+
+  function pointerDown(e){
+    const p = e.touches ? e.touches[0] : e;
+    const rect = orb.getBoundingClientRect();
+    startX = p.clientX; startY = p.clientY;
+    startLeft = rect.left; startTop = rect.top;
+    dragging = true; moved = false;
+    orb.classList.add('dragging');
+    document.addEventListener('mousemove', pointerMove);
+    document.addEventListener('mouseup', pointerUp);
+    document.addEventListener('touchmove', pointerMove, {passive:false});
+    document.addEventListener('touchend', pointerUp);
+  }
+
+  function pointerMove(e){
+    if(!dragging) return;
+    const p = e.touches ? e.touches[0] : e;
+    const dx = p.clientX - startX;
+    const dy = p.clientY - startY;
+    if(Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD) moved = true;
+    if(moved){
+      e.preventDefault && e.preventDefault();
+      applyPosition(startLeft + dx, startTop + dy);
+    }
+  }
+
+  function pointerUp(){
+    dragging = false;
+    orb.classList.remove('dragging');
+    document.removeEventListener('mousemove', pointerMove);
+    document.removeEventListener('mouseup', pointerUp);
+    document.removeEventListener('touchmove', pointerMove);
+    document.removeEventListener('touchend', pointerUp);
+    if(moved){
+      _orbWasDragged = true; // suppresses the click->jToggle that follows
+      const rect = orb.getBoundingClientRect();
+      try{ localStorage.setItem(STORAGE_KEY, JSON.stringify({left: rect.left, top: rect.top})); }catch(e){}
+    }
+  }
+
+  orb.addEventListener('mousedown', pointerDown);
+  orb.addEventListener('touchstart', pointerDown, {passive:true});
+
+  // Keep orb on-screen if window is resized after being dragged
+  window.addEventListener('resize', () => {
+    try{
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      if(saved) applyPosition(saved.left, saved.top);
+    }catch(e){}
+  });
+})();
+</script>
 
 </body>
 </html>
