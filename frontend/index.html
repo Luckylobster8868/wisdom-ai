@@ -398,6 +398,10 @@ textarea::placeholder{color:var(--text3)}
   transition:all .3s cubic-bezier(.34,1.2,.64,1);
   overflow:hidden;
 }
+body.widget-mode .jarvis-panel{
+  position:fixed;inset:0;width:100%;height:100%;max-height:100%;
+  border-radius:0;transform:none;transform-origin:center;border:none;
+}
 .jarvis-panel.open{
   transform:scale(1) translateY(0);
   opacity:1;pointer-events:all;
@@ -1601,31 +1605,88 @@ let jWakeRec = null;
 let jWakeActive = false;
 let jHistory = [];
 
+// ── Orb drag ─────────────────────────────────────────────────
+(function(){
+  const orb=document.getElementById("jOrb");
+  const panel=document.getElementById("jPanel");
+  if(!orb)return;
+  let dragging=false,ox=0,oy=0,moved=false,holdTimer=null;
+
+  function start(cx,cy){
+    holdTimer=setTimeout(()=>{
+      dragging=true;moved=false;
+      const r=orb.getBoundingClientRect();
+      ox=cx-r.left;oy=cy-r.top;
+      orb.style.cursor="grabbing";
+    },180);
+  }
+  function move(cx,cy){
+    if(!dragging)return;
+    moved=true;
+    const x=Math.max(0,Math.min(window.innerWidth-orb.offsetWidth,cx-ox));
+    const y=Math.max(0,Math.min(window.innerHeight-orb.offsetHeight,cy-oy));
+    orb.style.right="auto";orb.style.bottom="auto";
+    orb.style.left=x+"px";orb.style.top=y+"px";
+    if(jOpen){
+      const pw=Math.min(340,window.innerWidth-24);
+      panel.style.right="auto";panel.style.bottom="auto";
+      panel.style.left=Math.max(0,Math.min(window.innerWidth-pw,x-(pw-52)/2))+"px";
+      panel.style.top=Math.max(0,y-panel.offsetHeight-10)+"px";
+    }
+  }
+  function end(){
+    clearTimeout(holdTimer);
+    dragging=false;orb.style.cursor="";
+  }
+  orb.addEventListener("mousedown",e=>start(e.clientX,e.clientY));
+  document.addEventListener("mousemove",e=>{if(dragging)move(e.clientX,e.clientY);});
+  document.addEventListener("mouseup",end);
+  orb.addEventListener("touchstart",e=>start(e.touches[0].clientX,e.touches[0].clientY),{passive:true});
+  document.addEventListener("touchmove",e=>{if(dragging)move(e.touches[0].clientX,e.touches[0].clientY);},{passive:true});
+  document.addEventListener("touchend",end);
+  // Override jToggle click to ignore if was drag
+  orb.addEventListener("click",e=>{if(moved){moved=false;return;}jToggle();},true);
+})();
+
 // ── Toggle open/close ──────────────────────────
 let _orbWasDragged = false;
+function jPositionPanel(){
+  const orb = document.getElementById('jOrb');
+  const panel = document.getElementById('jPanel');
+  const orbRect = orb.getBoundingClientRect();
+  const panelW = panel.offsetWidth || 340;
+  const panelH = panel.offsetHeight || 520;
+  const margin = 12;
+
+  // Default: open above-left of the orb (its usual corner placement)
+  let left = orbRect.left - panelW + orbRect.width;
+  let top  = orbRect.top  - panelH - margin;
+
+  // If panel would open off the top, open below the orb instead
+  if(top < margin) top = orbRect.bottom + margin;
+  // Keep within horizontal bounds
+  left = Math.max(margin, Math.min(left, window.innerWidth - panelW - margin));
+  // Keep within vertical bounds
+  top = Math.max(margin, Math.min(top, window.innerHeight - panelH - margin));
+
+  panel.style.left   = left + 'px';
+  panel.style.top    = top  + 'px';
+  panel.style.right  = 'auto';
+  panel.style.bottom = 'auto';
+  panel.style.transformOrigin = (top > orbRect.top ? 'top' : 'bottom') + ' ' +
+                                 (left > orbRect.left ? 'left' : 'right');
+}
 function jToggle(){
   if(_orbWasDragged){ _orbWasDragged = false; return; } // suppress click after drag
   jOpen = !jOpen;
+  if(jOpen) jPositionPanel();
   document.getElementById("jPanel").classList.toggle("open", jOpen);
   document.getElementById("jOrb").classList.toggle("open", jOpen);
   if(jOpen){
     setTimeout(()=>document.getElementById("jInp").focus(), 350);
     jSetStatus("ready");
+    // Auto-launch agent if not running
     autoLaunchAgent();
-    // Reposition panel near orb
-    const orb = document.getElementById('jOrb');
-    const panel = document.getElementById('jPanel');
-    const orbR = orb.getBoundingClientRect();
-    const pw = Math.min(340, window.innerWidth - 24);
-    const ph = panel.offsetHeight || 420;
-    let left = orbR.left - (pw - orbR.width) / 2;
-    let top  = orbR.top - ph - 10;
-    if(top < 8) top = orbR.bottom + 10;
-    left = Math.max(8, Math.min(left, window.innerWidth - pw - 8));
-    panel.style.left   = left + 'px';
-    panel.style.top    = top  + 'px';
-    panel.style.right  = 'auto';
-    panel.style.bottom = 'auto';
   }
 }
 
@@ -1634,30 +1695,6 @@ function jGoFull(){
   document.getElementById("msgs").scrollTop = 0;
   document.getElementById("inp").focus();
   jToggle();
-}
-
-// ── Hide/show orb (OFF button) ──
-function jHideOrb(){
-  const orb = document.getElementById('jOrb');
-  const panel = document.getElementById('jPanel');
-  if(jOpen){ jOpen=false; panel.classList.remove('open'); }
-  orb.style.display = 'none';
-  localStorage.setItem('wisdom_orb_hidden','1');
-  // Show a small "restore" toast
-  let toast = document.getElementById('jOrbToast');
-  if(!toast){
-    toast = document.createElement('div');
-    toast.id = 'jOrbToast';
-    toast.style.cssText = 'position:fixed;bottom:16px;right:16px;background:var(--surface2,#1e1e2e);color:var(--text,#cdd6f4);border:1px solid var(--purple,#a78bfa);border-radius:10px;padding:10px 16px;font-size:13px;z-index:2147483646;cursor:pointer;box-shadow:0 4px 20px rgba(0,0,0,.4);';
-    toast.innerHTML = '⬤ Wisdom orb hidden — <b style="color:var(--purple,#a78bfa)">click to restore</b>';
-    toast.onclick = function(){ jShowOrb(); toast.remove(); };
-    document.body.appendChild(toast);
-  }
-}
-function jShowOrb(){
-  const orb = document.getElementById('jOrb');
-  orb.style.display = '';
-  localStorage.removeItem('wisdom_orb_hidden');
 }
 
 // ── Add messages to Jarvis panel ──────────────────
@@ -1829,42 +1866,39 @@ function jStartWake(){
   try{ jWakeRec.start(); jWakeActive=true; }catch{}
 }
 
-// ── Drag panel header → moves both panel AND orb ───────────────────
+// ── Drag to reposition ────────────────────────────
 (function(){
   let dragging=false, ox=0, oy=0;
-  const drag  = document.getElementById("jDrag");
+  const drag = document.getElementById("jDrag");
   const panel = document.getElementById("jPanel");
-  const orb   = document.getElementById("jOrb");
   if(!drag) return;
-
-  function startDrag(cx,cy){
-    dragging=true;
-    const r=panel.getBoundingClientRect();
-    ox=cx-r.left; oy=cy-r.top;
-    drag.style.cursor="grabbing";
-  }
-  function moveDrag(cx,cy){
+  drag.addEventListener("mousedown", e=>{
+    dragging=true; ox=e.clientX-panel.getBoundingClientRect().left;
+    oy=e.clientY-panel.getBoundingClientRect().top;
+    e.preventDefault();
+  });
+  document.addEventListener("mousemove", e=>{
     if(!dragging) return;
-    const pw = panel.offsetWidth || 340;
-    const ph = panel.offsetHeight || 420;
-    const ow = orb.offsetWidth || 52;
-    const oh = orb.offsetHeight || 52;
-    const x = Math.max(0, Math.min(window.innerWidth-pw, cx-ox));
-    const y = Math.max(0, Math.min(window.innerHeight-ph, cy-oy));
-    panel.style.left=x+"px"; panel.style.top=y+"px";
+    const x = Math.max(0, Math.min(window.innerWidth-340, e.clientX-ox));
+    const y = Math.max(0, Math.min(window.innerHeight-100, e.clientY-oy));
     panel.style.right="auto"; panel.style.bottom="auto";
-    // Keep orb centred below panel
-    const orbX = Math.max(0, Math.min(window.innerWidth-ow, x + pw/2 - ow/2));
-    const orbY = Math.min(window.innerHeight-oh-4, y + ph + 10);
-    orb.style.left=orbX+"px"; orb.style.top=orbY+"px";
-    orb.style.right="auto"; orb.style.bottom="auto";
-  }
-  drag.addEventListener("mousedown", e=>{startDrag(e.clientX,e.clientY);e.preventDefault();});
-  document.addEventListener("mousemove", e=>{moveDrag(e.clientX,e.clientY);});
-  document.addEventListener("mouseup", ()=>{dragging=false;drag.style.cursor="";});
-  drag.addEventListener("touchstart", e=>{startDrag(e.touches[0].clientX,e.touches[0].clientY);},{passive:true});
-  document.addEventListener("touchmove", e=>{if(dragging)moveDrag(e.touches[0].clientX,e.touches[0].clientY);},{passive:true});
-  document.addEventListener("touchend", ()=>dragging=false);
+    panel.style.left=x+"px"; panel.style.top=y+"px";
+  });
+  document.addEventListener("mouseup",()=>dragging=false);
+  // Touch drag
+  drag.addEventListener("touchstart",e=>{
+    dragging=true;
+    ox=e.touches[0].clientX-panel.getBoundingClientRect().left;
+    oy=e.touches[0].clientY-panel.getBoundingClientRect().top;
+  },{passive:true});
+  document.addEventListener("touchmove",e=>{
+    if(!dragging)return;
+    const x=Math.max(0,Math.min(window.innerWidth-340,e.touches[0].clientX-ox));
+    const y=Math.max(0,Math.min(window.innerHeight-100,e.touches[0].clientY-oy));
+    panel.style.right="auto";panel.style.bottom="auto";
+    panel.style.left=x+"px";panel.style.top=y+"px";
+  },{passive:true});
+  document.addEventListener("touchend",()=>dragging=false);
 })();
 
 // Wake word Jarvis sync — merged into toggleWakeWord() above
@@ -2143,22 +2177,45 @@ function agentDownload(filename, text){
 }
 
 // Toggles the always-on-top floating Wisdom orb on the desktop (outside
-// this PWA window) by sending an instruction the agent already understands
-// via its "floating_orb" action (cmd: toggle).
+// this PWA window). When it's ON, hide the in-page orb too — one orb only.
 let _floatingOrbState = (localStorage.getItem('wisdom_floating_orb') !== '0'); // assume on by default
+function _applyOrbVisibility(){
+  const orb = document.getElementById('jOrb');
+  const panel = document.getElementById('jPanel');
+  if(!orb) return;
+  if(_floatingOrbState){
+    orb.style.display = 'none';
+    if(panel) panel.classList.remove('open');
+    jOpen = false;
+  } else {
+    orb.style.display = '';
+  }
+}
 function agentToggleFloatingOrb(){
   _floatingOrbState = !_floatingOrbState;
   localStorage.setItem('wisdom_floating_orb', _floatingOrbState ? '1' : '0');
   const icon = document.getElementById('floatingOrbIcon');
   if(icon) icon.style.color = _floatingOrbState ? 'var(--green)' : 'var(--text3)';
+  _applyOrbVisibility();
   agentPopupClose();
-  // Reuses the existing chat → tool-calling pipeline; the agent already
-  // exposes a "floating_orb" action with cmd: show|hide|toggle.
   document.getElementById('inp').value = (_floatingOrbState
     ? 'Show the floating Wisdom orb on my desktop'
     : 'Hide the floating Wisdom orb on my desktop');
   sendMessage();
 }
+window.addEventListener('load', () => {
+  if(new URLSearchParams(location.search).get('widget') === '1'){
+    document.body.classList.add('widget-mode');
+    document.getElementById('jPanel').classList.add('open');
+    jOpen = true;
+    document.getElementById('jOrb').style.display = 'none';
+    setTimeout(()=>document.getElementById('jInp').focus(), 200);
+    jSetStatus('ready');
+    autoLaunchAgent();
+    return;
+  }
+  _applyOrbVisibility();
+});
 
 function agentShowLaunchCommands(){
   const path = agentGetPath();
@@ -2830,8 +2887,7 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
     </div>
     <div class="jp-controls">
       <button class="jp-mode-btn" onclick="jWakeToggle()" id="jWakeBtn">🎙 wake</button>
-      <button class="jp-btn" onclick="jGoFull()" title="Switch to full app">⤢</button>
-      <button class="jp-btn" onclick="jHideOrb()" title="Hide orb" style="opacity:.7;font-size:11px">OFF</button>
+      <button class="jp-btn" onclick="window.open(window.location.href,'_blank')" title="Open full app">⤢</button>
       <button class="jp-btn close" onclick="jToggle()" title="Minimise">✕</button>
     </div>
   </div>
@@ -3086,11 +3142,6 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
 
   const STORAGE_KEY = 'wisdom_orb_pos';
   const DRAG_THRESHOLD = 6; // px — below this, treat as a click not a drag
-
-  // Restore orb hidden state
-  if(localStorage.getItem('wisdom_orb_hidden') === '1'){
-    orb.style.display = 'none';
-  }
 
   // Restore saved position (overrides default bottom/right CSS placement)
   try{
