@@ -24,6 +24,7 @@ Capabilities:
 Install:
     pip install fastapi uvicorn pyautogui pillow pyngrok psutil pyperclip adb-shell
     pip install pycaw comtypes  # optional: for reliable Windows volume control
+    pip install pywebview       # for the floating desktop Wisdom panel
 
 Run:
     python wisdom_agent.py
@@ -137,11 +138,12 @@ class ProgressLog(list):
         _report_progress(self.run_id, str(item), step=self.step)
 
 
-# ── Floating Desktop Orb (outside the PWA) ──────────────────────
-# A tiny always-on-top, draggable circular widget using tkinter (stdlib —
-# no extra dependency). Lives over any window/app. Click → opens the
-# Wisdom PWA in the default browser. Drag → reposition (position is
-# remembered for next time via a small JSON file next to this script).
+# ── Floating Desktop Wisdom Panel (outside the PWA, no browser needed) ──
+# A small, frameless, always-on-top, draggable native window (via
+# pywebview) that loads the SAME chat interface (FRONTEND_URL/?widget=1)
+# directly — no browser tab, no separate "open the PWA" step needed.
+# This window itself IS the orb: drag it anywhere by clicking and holding
+# anywhere on it (pywebview's easy_drag), no extra UI needed.
 
 _FLOATING_ORB = {"window": None, "thread": None}
 
@@ -152,14 +154,16 @@ _FLOATING_ORB = {"window": None, "thread": None}
 _LAST_CONTEXT = {"kind": None, "app": None}  # kind: "browser" | "app"
 _ORB_POS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".wisdom_orb_pos.json")
 
+_ORB_W, _ORB_H = 380, 520
+
 
 def _floating_orb_load_pos():
     try:
         with open(_ORB_POS_FILE, "r") as f:
             d = json.load(f)
-            return int(d.get("x", 60)), int(d.get("y", 60))
+            return int(d.get("x", 100)), int(d.get("y", 100))
     except Exception:
-        return 60, 60
+        return 100, 100
 
 
 def _floating_orb_save_pos(x, y):
@@ -171,102 +175,41 @@ def _floating_orb_save_pos(x, y):
 
 
 def _floating_orb_run():
-    """Runs in its own thread. Creates a small always-on-top circular
-    tkinter window. Click opens the Wisdom PWA; drag repositions it."""
-    import tkinter as tk
-    import webbrowser
-
-    size = 56
-    root = tk.Tk()
-    root.overrideredirect(True)        # no title bar/border
-    root.attributes("-topmost", True)  # always on top of other windows
-    try:
-        root.attributes("-alpha", 0.92)  # slight transparency (Windows/Linux)
-    except Exception:
-        pass
+    """Runs in its own thread. Creates a small frameless always-on-top
+    native window loading the chat widget directly — IS the orb, draggable
+    by clicking anywhere on it. No browser/PWA needs to be open."""
+    import webview
 
     x, y = _floating_orb_load_pos()
-    root.geometry(f"{size}x{size}+{x}+{y}")
+    widget_url = FRONTEND_URL.rstrip("/") + "/?widget=1"
 
-    canvas = tk.Canvas(root, width=size, height=size, highlightthickness=0, bg="black")
-    canvas.pack()
-    try:
-        root.wm_attributes("-transparentcolor", "black")  # transparent bg on Windows
-    except Exception:
-        pass
+    window = webview.create_window(
+        "Wisdom",
+        widget_url,
+        width=_ORB_W,
+        height=_ORB_H,
+        x=x,
+        y=y,
+        frameless=True,
+        easy_drag=True,        # drag the window by clicking+holding anywhere on it
+        on_top=True,
+        transparent=True,
+        resizable=False,
+    )
+    _FLOATING_ORB["window"] = window
 
-    # Simple purple gradient-ish circle with a small "W" mark
-    canvas.create_oval(2, 2, size-2, size-2, fill="#2a2440", outline="#a78bfa", width=2)
-    canvas.create_text(size//2, size//2, text="W", fill="#a78bfa", font=("Segoe UI", 16, "bold"))
-
-    state = {"dragging": False, "moved": False, "sx": 0, "sy": 0, "ox": x, "oy": y}
-
-    def on_press(e):
-        state["dragging"] = True
-        state["moved"] = False
-        state["sx"], state["sy"] = e.x_root, e.y_root
-        state["ox"] = root.winfo_x()
-        state["oy"] = root.winfo_y()
-
-    def on_drag(e):
-        dx = e.x_root - state["sx"]
-        dy = e.y_root - state["sy"]
-        if abs(dx) > 4 or abs(dy) > 4:
-            state["moved"] = True
-        if state["moved"]:
-            nx, ny = state["ox"] + dx, state["oy"] + dy
-            root.geometry(f"+{nx}+{ny}")
-
-    def on_release(e):
-        state["dragging"] = False
-        if state["moved"]:
-            _floating_orb_save_pos(root.winfo_x(), root.winfo_y())
-        else:
-            # It was a click, not a drag — bring the existing Wisdom
-            # window/tab to front if one's already open, so we don't
-            # spawn duplicate tabs/windows every click.
-            try:
-                if not find_window("WISDOM") and not find_window("Wisdom"):
-                    # No existing window found — open as an app-style
-                    # (chromeless) window so it feels like an interface,
-                    # not just another browser tab.
-                    opened = False
-                    widget_url = FRONTEND_URL.rstrip("/") + "/?widget=1"
-                    for browser_cmd in ("brave", "chrome", "msedge"):
-                        try:
-                            subprocess.Popen(
-                                [browser_cmd, f"--app={widget_url}",
-                                 "--window-size=380,520", "--window-position=100,100"],
-                                shell=(PLATFORM == "Windows"),
-                            )
-                            opened = True
-                            break
-                        except Exception:
-                            continue
-                    if not opened:
-                        webbrowser.open(widget_url)
-            except Exception:
-                try:
-                    webbrowser.open(FRONTEND_URL)
-                except Exception:
-                    pass
-
-    canvas.bind("<ButtonPress-1>", on_press)
-    canvas.bind("<B1-Motion>", on_drag)
-    canvas.bind("<ButtonRelease-1>", on_release)
-
-    _FLOATING_ORB["window"] = root
-
-    def on_close():
-        _FLOATING_ORB["window"] = None
+    def on_closed():
+        # Save final position so it reopens in the same spot next time
         try:
-            root.destroy()
+            _floating_orb_save_pos(window.x, window.y)
         except Exception:
             pass
+        _FLOATING_ORB["window"] = None
 
-    root.protocol("WM_DELETE_WINDOW", on_close)
+    window.events.closed += on_closed
+
     try:
-        root.mainloop()
+        webview.start()
     finally:
         _FLOATING_ORB["window"] = None
 
@@ -280,10 +223,14 @@ def _floating_orb_show():
 
 
 def _floating_orb_hide():
-    win = _FLOATING_ORB["window"]
-    if win is not None:
+    window = _FLOATING_ORB["window"]
+    if window is not None:
         try:
-            win.after(0, win.destroy)
+            _floating_orb_save_pos(window.x, window.y)
+        except Exception:
+            pass
+        try:
+            window.destroy()
         except Exception:
             pass
         _FLOATING_ORB["window"] = None
