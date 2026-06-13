@@ -222,11 +222,34 @@ def _floating_orb_run():
         if state["moved"]:
             _floating_orb_save_pos(root.winfo_x(), root.winfo_y())
         else:
-            # It was a click, not a drag — open the Wisdom PWA
+            # It was a click, not a drag — bring the existing Wisdom
+            # window/tab to front if one's already open, so we don't
+            # spawn duplicate tabs/windows every click.
             try:
-                webbrowser.open(FRONTEND_URL)
+                if not find_window("WISDOM") and not find_window("Wisdom"):
+                    # No existing window found — open as an app-style
+                    # (chromeless) window so it feels like an interface,
+                    # not just another browser tab.
+                    opened = False
+                    widget_url = FRONTEND_URL.rstrip("/") + "/?widget=1"
+                    for browser_cmd in ("brave", "chrome", "msedge"):
+                        try:
+                            subprocess.Popen(
+                                [browser_cmd, f"--app={widget_url}",
+                                 "--window-size=380,520", "--window-position=100,100"],
+                                shell=(PLATFORM == "Windows"),
+                            )
+                            opened = True
+                            break
+                        except Exception:
+                            continue
+                    if not opened:
+                        webbrowser.open(widget_url)
             except Exception:
-                pass
+                try:
+                    webbrowser.open(FRONTEND_URL)
+                except Exception:
+                    pass
 
     canvas.bind("<ButtonPress-1>", on_press)
     canvas.bind("<B1-Motion>", on_drag)
