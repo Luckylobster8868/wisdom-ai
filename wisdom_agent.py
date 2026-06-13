@@ -15,6 +15,11 @@ Capabilities:
   - Android phone control via ADB
   - Multi-step task execution with monitoring
   - File creation: .py, .js, .html, .txt, .md, .csv, .json, .yaml, .sh
+  - Autonomous build pipeline: acquire any project (local zip/folder, GitHub
+    URL, generic download, or "find it in Downloads/Desktop/Documents") then
+    install deps, debug-loop until it runs clean, quality/humanize pass,
+    competitor feature analysis, and deploy (Render/Vercel/Netlify/Railway/
+    Heroku) — see action "build_from_source"
 
 Install:
     pip install fastapi uvicorn pyautogui pillow pyngrok psutil pyperclip adb-shell
@@ -85,6 +90,51 @@ ADB_PATH    = os.getenv("ADB_PATH", "adb")
 
 app = FastAPI(title="WISDOM Jarvis Agent", version="2.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+# ── Live Progress Streaming ──────────────────────────────────────
+# During long autonomous runs (build_from_source / deploy_project / etc),
+# every log line is pushed to the backend in real time so the frontend
+# "Agent Activity" view can show what Wisdom is doing as it happens
+# (instead of only seeing a final summary at the end).
+
+def _report_progress(run_id: str | None, message: str, step: str | None = None, status: str | None = None):
+    """Best-effort POST of a progress line to the backend. Never raises —
+    a failed/missing connection must not interrupt the actual task."""
+    if not run_id:
+        return
+    backend_url = os.getenv("BACKEND_URL", "").strip().rstrip("/")
+    if not backend_url:
+        return
+    try:
+        import httpx as _hx
+        _hx.post(
+            f"{backend_url}/agent/progress",
+            json={"run_id": run_id, "message": message, "step": step, "status": status},
+            headers={"x-agent-secret": SECRET_KEY},
+            timeout=5,
+        )
+    except Exception:
+        pass  # streaming is best-effort; never block/break the agent run
+
+
+class ProgressLog(list):
+    """A list that mirrors every .append() to the live progress stream.
+
+    Drop-in replacement for the plain `log_lines = [...]` lists used
+    throughout deploy_project / debug_and_fix / etc — initialize with
+    a run_id (or None to behave exactly like a normal list, no streaming)."""
+
+    def __init__(self, *initial_items, run_id: str | None = None, step: str | None = None):
+        super().__init__()
+        self.run_id = run_id
+        self.step = step
+        for item in initial_items:
+            self.append(item)
+
+    def append(self, item):
+        super().append(item)
+        _report_progress(self.run_id, str(item), step=self.step)
+
 
 # ── Task monitor state ────────────────────────────────────────
 _task_log: List[Dict] = []
@@ -536,19 +586,250 @@ def laptop_action(action: str, params: dict) -> ActionResult:
         except Exception as e:
             return ActionResult(success=False, error=str(e))
 
+    # ── Fullscreen / Minimize / Restore current window ──────────────────
+    # Works for the browser, video players, or any focused app.
+    # mode: "toggle" (default, e.g. F11) | "minimize" | "restore"
+    elif action == "fullscreen":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        mode = params.get("mode", "toggle").lower()
+        try:
+            if mode == "minimize":
+                if PLATFORM == "Windows":
+                    pyautogui.hotkey("win", "down")
+                elif PLATFORM == "Darwin":
+                    pyautogui.hotkey("command", "m")
+                else:
+                    pyautogui.hotkey("super", "h")
+                return ActionResult(success=True, output="Window minimized")
+            elif mode == "restore":
+                if PLATFORM == "Windows":
+                    pyautogui.hotkey("win", "up")
+                else:
+                    pyautogui.press("f11")
+                return ActionResult(success=True, output="Window restored")
+            else:
+                # Video players (YouTube etc) typically use 'f'; browser chrome uses F11.
+                key = params.get("key", "f11")
+                pyautogui.press(key)
+                return ActionResult(success=True, output=f"Toggled fullscreen via '{key}'")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    elif action == "minimize_window":
+        return laptop_action("fullscreen", {**params, "mode": "minimize"})
+
+    # ── Refresh the active page/app (no vision needed) ──────────────────
+    elif action == "refresh_page":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        try:
+            pyautogui.hotkey("ctrl", "r")
+            return ActionResult(success=True, output="Refreshed (Ctrl+R)")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Fast media/playback controls (no vision needed) ─────────────────
+    # Works on YouTube and most web video/audio players via standard
+    # keyboard shortcuts. cmd: "play_pause" | "seek_forward" | "seek_back" |
+    #   "volume_up" | "volume_down" | "mute" | "speed_up" | "speed_down" |
+    #   "fullscreen" | "next_track" | "prev_track"
+    # seconds: for seek_forward/seek_back — each YouTube arrow press = 5s,
+    #          'l'/'j' = 10s, so we choose the closest combo automatically.
+    elif action == "media_control":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        cmd = params.get("cmd", "").lower().strip()
+        seconds = int(params.get("seconds", 5))
+        try:
+            if cmd == "play_pause":
+                pyautogui.press("k")  # YouTube; falls back harmlessly elsewhere
+                return ActionResult(success=True, output="Toggled play/pause (k)")
+
+            elif cmd in ("seek_forward", "seek_back"):
+                # YouTube: 'j'/'l' = 10s jumps, left/right arrow = 5s jumps
+                key10 = "l" if cmd == "seek_forward" else "j"
+                key5  = "right" if cmd == "seek_forward" else "left"
+                presses_10 = seconds // 10
+                remainder  = seconds % 10
+                for _ in range(presses_10):
+                    pyautogui.press(key10)
+                    time.sleep(0.05)
+                for _ in range(remainder // 5):
+                    pyautogui.press(key5)
+                    time.sleep(0.05)
+                direction = "forward" if cmd == "seek_forward" else "back"
+                return ActionResult(success=True, output=f"Seeked {direction} ~{seconds}s")
+
+            elif cmd == "volume_up":
+                pyautogui.press("up")
+                return ActionResult(success=True, output="Volume up")
+            elif cmd == "volume_down":
+                pyautogui.press("down")
+                return ActionResult(success=True, output="Volume down")
+            elif cmd == "mute":
+                pyautogui.press("m")
+                return ActionResult(success=True, output="Toggled mute")
+
+            elif cmd == "speed_up":
+                pyautogui.hotkey("shift", ".")
+                return ActionResult(success=True, output="Increased playback speed")
+            elif cmd == "speed_down":
+                pyautogui.hotkey("shift", ",")
+                return ActionResult(success=True, output="Decreased playback speed")
+
+            elif cmd == "fullscreen":
+                pyautogui.press("f")
+                return ActionResult(success=True, output="Toggled player fullscreen (f)")
+
+            elif cmd == "next_track":
+                pyautogui.hotkey("shift", "n")
+                return ActionResult(success=True, output="Next track (Shift+N)")
+            elif cmd == "prev_track":
+                pyautogui.hotkey("shift", "p")
+                return ActionResult(success=True, output="Previous track (Shift+P)")
+
+            elif cmd == "captions_toggle":
+                pyautogui.press("c")
+                return ActionResult(success=True, output="Toggled captions/subtitles (c)")
+            elif cmd == "theater_mode":
+                pyautogui.press("t")
+                return ActionResult(success=True, output="Toggled theater mode (t)")
+            elif cmd == "miniplayer":
+                pyautogui.press("i")
+                return ActionResult(success=True, output="Toggled miniplayer/PiP (i)")
+
+            elif cmd == "zoom_in":
+                pyautogui.hotkey("ctrl", "+")
+                return ActionResult(success=True, output="Zoomed in (Ctrl++)")
+            elif cmd == "zoom_out":
+                pyautogui.hotkey("ctrl", "-")
+                return ActionResult(success=True, output="Zoomed out (Ctrl+-)")
+            elif cmd == "zoom_reset":
+                pyautogui.hotkey("ctrl", "0")
+                return ActionResult(success=True, output="Reset zoom (Ctrl+0)")
+
+            elif cmd == "scroll_top":
+                pyautogui.press("home")
+                return ActionResult(success=True, output="Scrolled to top")
+            elif cmd == "scroll_bottom":
+                pyautogui.press("end")
+                return ActionResult(success=True, output="Scrolled to bottom")
+
+            elif cmd == "find_on_page":
+                pyautogui.hotkey("ctrl", "f")
+                text = params.get("text", "")
+                if text:
+                    time.sleep(0.3)
+                    pyautogui.typewrite(text, interval=0.03)
+                    pyautogui.press("enter")
+                return ActionResult(success=True, output=f"Find on page{f': {text}' if text else ''}")
+
+            elif cmd == "screenshot_frame":
+                return laptop_action("screenshot", {})
+
+            else:
+                return ActionResult(success=False, error=f"Unknown media_control cmd: {cmd!r}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Browser tab/navigation controls (no vision needed) ───────────────
+    # cmd: "new_tab" | "close_tab" | "next_tab" | "prev_tab" | "go_back" |
+    #      "go_forward" | "reopen_closed_tab" | "duplicate_tab"
+    elif action == "browser_nav":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        cmd = params.get("cmd", "").lower().strip()
+        try:
+            if cmd == "new_tab":
+                pyautogui.hotkey("ctrl", "t")
+            elif cmd == "close_tab":
+                pyautogui.hotkey("ctrl", "w")
+            elif cmd == "next_tab":
+                pyautogui.hotkey("ctrl", "tab")
+            elif cmd == "prev_tab":
+                pyautogui.hotkey("ctrl", "shift", "tab")
+            elif cmd == "go_back":
+                pyautogui.hotkey("alt", "left")
+            elif cmd == "go_forward":
+                pyautogui.hotkey("alt", "right")
+            elif cmd == "reopen_closed_tab":
+                pyautogui.hotkey("ctrl", "shift", "t")
+            elif cmd == "duplicate_tab":
+                pyautogui.hotkey("ctrl", "l")
+                time.sleep(0.2)
+                pyautogui.hotkey("alt", "enter")
+            else:
+                return ActionResult(success=False, error=f"Unknown browser_nav cmd: {cmd!r}")
+            return ActionResult(success=True, output=f"browser_nav: {cmd}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Switch between open applications/windows (no vision needed) ──────
+    # cmd: "next" (alt+tab) | "show_desktop" (win+d) | "task_view" (win+tab)
+    elif action == "switch_app":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        cmd = params.get("cmd", "next").lower().strip()
+        try:
+            if cmd == "next":
+                pyautogui.hotkey("alt", "tab")
+            elif cmd == "show_desktop":
+                pyautogui.hotkey("win", "d")
+            elif cmd == "task_view":
+                pyautogui.hotkey("win", "tab")
+            else:
+                return ActionResult(success=False, error=f"Unknown switch_app cmd: {cmd!r}")
+            return ActionResult(success=True, output=f"switch_app: {cmd}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
     # ── Scroll ────────────────────────────────────────────────
     elif action == "scroll":
         if not PYAUTOGUI_OK:
             return ActionResult(success=False, error="pyautogui not installed")
-        amount = params.get("amount", 3)
-        x      = params.get("x")
-        y      = params.get("y")
+        raw_amount = params.get("amount", 3)
+        direction  = params.get("direction", "down").lower()
+        x = params.get("x")
+        y = params.get("y")
+
+        # Accept natural-language amounts: "a little", "a bit", "small",
+        # "medium", "a lot", "a page", "to the top/bottom", etc.
+        WORD_AMOUNTS = {
+            "tiny": 1, "little": 2, "a little": 2, "a little bit": 2, "bit": 2,
+            "small": 2, "a bit": 2, "slightly": 2,
+            "medium": 5, "normal": 5, "some": 5,
+            "a lot": 10, "lots": 10, "large": 10, "big": 10, "far": 12,
+            "page": 15, "a page": 15, "full page": 15,
+        }
+        if isinstance(raw_amount, str):
+            key = raw_amount.strip().lower()
+            if key in ("top",):
+                pyautogui.press("home")
+                return ActionResult(success=True, output="Scrolled to top")
+            if key in ("bottom",):
+                pyautogui.press("end")
+                return ActionResult(success=True, output="Scrolled to bottom")
+            amount = WORD_AMOUNTS.get(key)
+            if amount is None:
+                try:
+                    amount = int(key)
+                except ValueError:
+                    amount = 3  # default fallback
+        else:
+            amount = int(raw_amount)
+
+        if direction in ("up",) and amount > 0:
+            amount = -amount
+        if direction in ("down",) and amount < 0:
+            amount = -amount
+
         try:
             if x and y:
                 pyautogui.scroll(amount, x=x, y=y)
             else:
                 pyautogui.scroll(amount)
-            return ActionResult(success=True, output=f"Scrolled {amount}")
+            return ActionResult(success=True, output=f"Scrolled {amount} ({direction})")
         except Exception as e:
             return ActionResult(success=False, error=str(e))
 
@@ -1745,7 +2026,7 @@ sys.exit(1)
         url       = params.get("url", "").strip()
         goal      = params.get("goal", "").strip()
         browser   = params.get("browser", "").lower().strip()
-        max_steps = int(params.get("max_steps", 10))
+        max_steps = int(params.get("max_steps", 16))
         wait_secs = float(params.get("wait", 2.5))
 
         if not url:
@@ -1795,7 +2076,8 @@ sys.exit(1)
         )
 
         steps_summary = " → ".join(
-            s.get("action", "?") + (f"({s.get('executed','')})" if s.get("executed") else "")
+            (s.get("action", "?") + (f"({s.get('executed','')})" if s.get("executed") else "")
+             + (f" [ERROR: {s['error']}]" if s.get("error") else ""))
             for s in vision_result.get("steps", [])
         )
         if vision_result.get("success"):
@@ -1810,11 +2092,50 @@ sys.exit(1)
             screenshot=vision_result.get("screenshot"),
         )
 
+    # ── Browser Continue — follow-up command on an ALREADY-OPEN browser ──
+    # Use this for things like "now play khairiyat", "next song", "pause it",
+    # "go to episode 5" — when a browser/player is already open from a
+    # previous browser_task and the user is giving a follow-up instruction.
+    # Skips re-opening any URL; brings the browser to focus and runs the
+    # vision loop directly on whatever is currently on screen.
+    elif action == "browser_continue":
+        goal      = params.get("goal", "").strip()
+        max_steps = int(params.get("max_steps", 14))
+        if not goal:
+            return ActionResult(success=False, error="'goal' required")
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+
+        # Bring the most likely browser window to front (best-effort)
+        for b in ("brave", "chrome", "edge", "firefox"):
+            if find_window(b):
+                break
+        time.sleep(0.5)
+
+        vision_result = vision_act_loop(goal=goal, max_steps=max_steps)
+
+        steps_summary = " → ".join(
+            (s.get("action", "?") + (f"({s.get('executed','')})" if s.get("executed") else "")
+             + (f" [ERROR: {s['error']}]" if s.get("error") else ""))
+            for s in vision_result.get("steps", [])
+        )
+        if vision_result.get("success"):
+            return ActionResult(
+                success=True,
+                output=f"✅ Done: {goal}\nSteps: {steps_summary}",
+                screenshot=vision_result.get("screenshot"),
+            )
+        return ActionResult(
+            success=False,
+            error=f"Could not complete: {goal} in {max_steps} steps.\nSteps tried: {steps_summary}",
+            screenshot=vision_result.get("screenshot"),
+        )
+
     # ── App Task — do tasks inside any open/running app via vision ────────
     elif action == "app_task":
         app_name  = params.get("app", "").strip()
         goal      = params.get("goal", "").strip()
-        max_steps = int(params.get("max_steps", 8))
+        max_steps = int(params.get("max_steps", 12))
         launch    = params.get("launch", True)   # open the app first if not running?
 
         if not goal:
@@ -1835,7 +2156,8 @@ sys.exit(1)
         vision_result = vision_act_loop(goal=full_goal, max_steps=max_steps)
 
         steps_summary = " → ".join(
-            s.get("action", "?") + (f"({s.get('executed','')})" if s.get("executed") else "")
+            (s.get("action", "?") + (f"({s.get('executed','')})" if s.get("executed") else "")
+             + (f" [ERROR: {s['error']}]" if s.get("error") else ""))
             for s in vision_result.get("steps", [])
         )
         if vision_result.get("success"):
@@ -1869,6 +2191,7 @@ sys.exit(1)
         check_quality = params.get("check_quality", True)
         max_rounds    = int(params.get("max_fix_rounds", 5))
         groq_key      = os.getenv("GROQ_API_KEY", "")
+        run_id        = params.get("run_id")
 
         if not zip_path or not os.path.exists(zip_path):
             return ActionResult(success=False, error=f"zip_path not found: {zip_path!r}")
@@ -1903,7 +2226,7 @@ sys.exit(1)
         else:
             lang, run_cmd_str, install_cmd = "unknown", "", ""
 
-        log_lines = [f"📦 Project: {project_name} ({lang})", f"📁 Work dir: {work_dir}"]
+        log_lines = ProgressLog(f"📦 Project: {project_name} ({lang})", f"📁 Work dir: {work_dir}", run_id=run_id, step="deploy_project")
 
         # ── 3. Install dependencies ───────────────────────────────────────
         if install_cmd:
@@ -2323,9 +2646,12 @@ sys.exit(1)
 
         log_lines.append(f"\n🚀 Deploy ({deploy_to}): {deploy_result}")
         log_lines.append(f"📝 Fixed zip saved: {fixed_zip}")
+        _success = deploy_ok or errors_fixed > 0
+        _report_progress(run_id, "✅ deploy_project finished" if _success else "❌ deploy_project failed",
+                         step="_final", status="done" if _success else "error")
         summary = "\n".join(log_lines)
         return ActionResult(
-            success=deploy_ok or errors_fixed > 0,
+            success=_success,
             output=summary,
             data={"errors_fixed": errors_fixed, "fixed_zip": fixed_zip, "deploy_platform": deploy_to}
         )
@@ -2360,7 +2686,7 @@ sys.exit(1)
                 command = f'python "{file_path}"'
 
         cwd = os.path.dirname(file_path) if file_path else None
-        log_lines = [f"🔍 Debugging: {command}"]
+        log_lines = ProgressLog(f"🔍 Debugging: {command}", run_id=params.get("run_id"), step="debug_and_fix")
 
         for round_n in range(1, max_rounds + 1):
             ok, out = run_cmd(command, timeout=60, cwd=cwd)
@@ -2450,7 +2776,7 @@ sys.exit(1)
                     if any(fn.endswith(ext) for ext in file_types):
                         files_to_check.append(os.path.join(root, fn))
 
-        log_lines = [f"🔍 Reviewing {len(files_to_check)} file(s) for quality..."]
+        log_lines = ProgressLog(f"🔍 Reviewing {len(files_to_check)} file(s) for quality...", run_id=params.get("run_id"), step="review_and_humanize")
         rewrote = 0
         skipped = 0
 
@@ -2753,7 +3079,7 @@ sys.exit(1)
                 if any(fn.endswith(ext) for ext in code_exts):
                     source_files.append(os.path.join(root, fn))
 
-        log_lines = [f"🔍 Auditing {len(source_files)} source files in {project_path}"]
+        log_lines = ProgressLog(f"🔍 Auditing {len(source_files)} source files in {project_path}", run_id=params.get("run_id"), step="audit_project")
         total_issues = 0
         fixed_files = 0
 
@@ -2893,6 +3219,154 @@ sys.exit(1)
 
         return ActionResult(success=False, output="\n".join(log_lines),
                             error=f"Command failed after {max_attempts} attempts")
+
+    # ── Build From Source (Stage 0 — Acquisition, any source) ─────────────
+    # Resolves a project from ANY source — local zip, local folder, GitHub URL,
+    # generic download URL, or "find it for me" search in common folders —
+    # then hands off to the existing deploy_project pipeline (install → debug
+    # loop → quality pass → competitor analysis → deploy).
+    # Params: source, platform, project_name, account_token, check_quality,
+    #         max_fix_rounds, search_hint
+    elif action == "build_from_source":
+        import zipfile as _zf
+
+        source       = params.get("source", "").strip()
+        search_hint  = params.get("search_hint", "").strip()
+        run_id       = params.get("run_id")
+        log_lines    = ProgressLog(run_id=run_id, step="build_from_source")
+
+        if not source and not search_hint:
+            return ActionResult(success=False, error="Provide 'source' (path/URL) or 'search_hint'")
+
+        resolved_dir  = None   # folder containing the project (if not already a zip)
+        resolved_zip  = None   # path to a zip we can pass straight to deploy_project
+
+        try:
+            # ── Case 1: GitHub (or generic git) URL ────────────────────────
+            if source.startswith("http") and (".git" in source or "github.com" in source):
+                clone_dir = os.path.join(tempfile.gettempdir(), f"wisdom_clone_{int(time.time())}")
+                ok, out = run_cmd(f'git clone --depth 1 "{source}" "{clone_dir}"', timeout=120)
+                if not ok:
+                    return ActionResult(success=False, error=f"git clone failed: {out[:300]}")
+                log_lines.append(f"📥 Cloned {source} → {clone_dir}")
+                resolved_dir = clone_dir
+
+            # ── Case 2: Generic URL (zip / tar / direct download) ──────────
+            elif source.startswith("http"):
+                import httpx as _hx
+                fname = source.split("/")[-1] or f"download_{int(time.time())}"
+                dl_path = os.path.join(tempfile.gettempdir(), fname)
+                r = _hx.get(source, follow_redirects=True, timeout=60)
+                r.raise_for_status()
+                with open(dl_path, "wb") as f:
+                    f.write(r.content)
+                log_lines.append(f"📥 Downloaded {source} → {dl_path}")
+                if dl_path.lower().endswith((".zip",)):
+                    resolved_zip = dl_path
+                else:
+                    return ActionResult(success=False,
+                        error=f"Downloaded file is not a .zip ({dl_path}) — extend handler for this archive type")
+
+            # ── Case 3: Explicit local path given ──────────────────────────
+            elif source:
+                if not os.path.exists(source):
+                    return ActionResult(success=False, error=f"Path not found: {source!r}")
+                if os.path.isdir(source):
+                    resolved_dir = source
+                    log_lines.append(f"📁 Using existing folder: {source}")
+                elif source.lower().endswith((".zip",)):
+                    resolved_zip = source
+                    log_lines.append(f"📦 Using existing zip: {source}")
+                elif source.lower().endswith((".tar", ".tar.gz", ".tgz")):
+                    extract_to = os.path.join(tempfile.gettempdir(), f"wisdom_extract_{int(time.time())}")
+                    os.makedirs(extract_to, exist_ok=True)
+                    ok, out = run_cmd(f'tar -xf "{source}" -C "{extract_to}"', timeout=60)
+                    if not ok:
+                        return ActionResult(success=False, error=f"tar extract failed: {out[:300]}")
+                    resolved_dir = extract_to
+                    log_lines.append(f"📦 Extracted {source} → {extract_to}")
+                else:
+                    return ActionResult(success=False,
+                        error=f"Unsupported source type: {source!r} (expected folder, .zip, .tar, or URL)")
+
+            # ── Case 4: "Find it for me" — search common folders ───────────
+            else:
+                search_dirs = [
+                    os.path.join(os.path.expanduser("~"), "Downloads"),
+                    os.path.join(os.path.expanduser("~"), "Desktop"),
+                    os.path.join(os.path.expanduser("~"), "Documents"),
+                ]
+                hint_words = [w.lower() for w in _re.findall(r"\w+", search_hint) if len(w) > 2]
+                candidates = []
+                for d in search_dirs:
+                    if not os.path.isdir(d):
+                        continue
+                    for fn in os.listdir(d):
+                        full = os.path.join(d, fn)
+                        if not os.path.isfile(full):
+                            continue
+                        if not fn.lower().endswith((".zip", ".tar.gz", ".tgz")):
+                            continue
+                        name_l = fn.lower()
+                        score = sum(1 for w in hint_words if w in name_l)
+                        try:
+                            mtime = os.path.getmtime(full)
+                        except Exception:
+                            mtime = 0
+                        candidates.append((score, mtime, full))
+
+                if not candidates:
+                    return ActionResult(success=False,
+                        error="No matching archives found in Downloads/Desktop/Documents")
+
+                # Best match: highest hint-word score, then most recent
+                candidates.sort(key=lambda c: (c[0], c[1]), reverse=True)
+                top_score = candidates[0][0]
+                top_matches = [c for c in candidates if c[0] == top_score][:5]
+
+                if len(top_matches) > 1 and top_score == 0:
+                    # No hint matched anything specific — show recent options instead of guessing
+                    options = "\n".join(f"  - {os.path.basename(c[2])} ({c[2]})" for c in top_matches)
+                    return ActionResult(success=False,
+                        error=f"Multiple recent archives found, none clearly matching '{search_hint}'. "
+                              f"Please specify one:\n{options}")
+
+                chosen = top_matches[0][2]
+                resolved_zip = chosen
+                log_lines.append(f"🔎 Found matching archive: {chosen}")
+
+            # ── If we have a folder (not a zip yet), zip it for deploy_project ──
+            if resolved_dir and not resolved_zip:
+                project_name_hint = params.get("project_name", "").strip() or os.path.basename(
+                    resolved_dir.rstrip("/\\")
+                ) or "project"
+                resolved_zip = os.path.join(
+                    tempfile.gettempdir(), f"{project_name_hint}_{int(time.time())}.zip"
+                )
+                skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next"}
+                with _zf.ZipFile(resolved_zip, "w", _zf.ZIP_DEFLATED) as zf:
+                    for root, dirs, files in os.walk(resolved_dir):
+                        dirs[:] = [d for d in dirs if d not in skip_dirs]
+                        for fn in files:
+                            fp = os.path.join(root, fn)
+                            zf.write(fp, os.path.relpath(fp, resolved_dir))
+                log_lines.append(f"🗜️ Packaged for pipeline: {resolved_zip}")
+
+        except Exception as e:
+            return ActionResult(success=False, error=f"Acquisition failed: {e}",
+                                output="\n".join(log_lines))
+
+        # ── Hand off to the existing build/debug/quality/deploy pipeline ───
+        pipeline_params = dict(params)
+        pipeline_params["zip_path"] = resolved_zip
+        pipeline_params.pop("source", None)
+        pipeline_params.pop("search_hint", None)
+
+        result = laptop_action("deploy_project", pipeline_params)
+        result.output = "\n".join(log_lines) + "\n\n" + (result.output or "")
+        _report_progress(run_id, "✅ Build finished" if result.success else f"❌ Build failed: {result.error}",
+                         step="_final", status="done" if result.success else "error")
+        return result
 
     # ── Unknown ───────────────────────────────────────────────
     else:
@@ -3080,6 +3554,7 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
         '  "text": "<text to type if action=type>",\n'
         '  "key": "<key name if action=press_key, e.g. enter tab escape f5>",\n'
         '  "scroll_dir": "up" | "down",\n'
+        '  "scroll_amount": "tiny" | "little" | "medium" | "large" | "page",\n'
         '  "done": true | false,\n'
         '  "reason": "1-sentence reason"\n'
         "}\n\n"
@@ -3088,7 +3563,84 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
         "- For YouTube: the first video result title/thumbnail is in the left content column, ~y=280-380 range.\n"
         "- Coordinates must be the CENTER of the clickable element.\n"
         "- Prefer clicking hyperlinks/titles over thumbnails when possible.\n"
-        "- If the page hasn't loaded yet, use action=wait."
+        "- If the page hasn't loaded yet, use action=wait.\n"
+        "- For scroll actions, set scroll_amount based on the user's wording: 'a little'/'a bit'/"
+        "'slightly' → 'little'; no qualifier → 'medium'; 'a lot'/'far'/'keep scrolling' → 'large'; "
+        "'to the bottom'/'all the way down' → use press_key key='end' instead (and key='home' for "
+        "'to the top'). Default to 'medium' if unspecified.\n"
+        "- If the goal uses a short form, abbreviation, or slang title (e.g. 'jjk' = 'Jujutsu Kaisen', "
+        "'oppenheimer' = 'Oppenheimer (2023)'), search using the full real name of the thing — type the "
+        "expanded/correct title into the site's search box, not the abbreviation.\n"
+        "- If the goal mentions a specific season, episode, or part (e.g. 'season 3 episode 1'), after "
+        "opening the show's page, find and click the matching season/part tab FIRST, then click the "
+        "matching episode number — do not click 'Episode 1' on the wrong season.\n"
+        "- If the goal says 'latest video' from a channel/creator: search for the channel, open its "
+        "channel page, go to the 'Videos' tab, ensure sort is 'Newest' (click it if not already), then "
+        "click the first (topmost) video.\n"
+        "- If the goal mentions fullscreen or maximizing playback: after the video/content is playing, "
+        "use action=press_key with key='f' (most video players use 'f' for fullscreen) or key='f11' "
+        "(browser fullscreen) as appropriate, then set done=true.\n"
+        "- If the goal mentions minimizing the window: use action=press_key with key='win+down' "
+        "(Windows) to minimize the current window, then set done=true.\n"
+        "- If a popup, ad, cookie-consent banner, or overlay is blocking the page, close/dismiss it "
+        "first (look for an 'X', 'Close', 'Skip', or 'Accept' button) before continuing toward the goal. "
+        "If it's a new tab/window opened by an ad, use action=press_key with key='ctrl+w' to close it.\n"
+        "- If a download is requested: locate the most prominent 'Download' button/link matching the "
+        "requested item, click it, and if a quality/server/mirror choice appears, prefer options "
+        "labeled HD, 1080p, or the first/default option, then set done=true once the download begins "
+        "(a download bar/dialog appears) — you don't need to wait for it to finish.\n"
+        "- If the goal asks to refresh/reload the page: use action=press_key with key='f5' "
+        "(or 'ctrl+r'), then set done=true.\n"
+        "- If the goal asks to change/switch the server, source, or mirror (e.g. 'change server to "
+        "HD-2', 'try a different server'): find the server/source selector buttons (often labeled "
+        "'VidPlay', 'HD-1', 'HD-2', 'Server 1' etc.), click the requested one — or if none specified, "
+        "click a different one than is currently highlighted/active — then set done=true.\n"
+        "- If the goal asks to change/go to a specific episode or part number (e.g. 'go to episode 5', "
+        "'next episode', 'previous episode'): find the episode number buttons/list, click the matching "
+        "one (or the next/previous relative to the currently highlighted episode), then set done=true.\n"
+        "- PLAYBACK CONTROL on video/audio players (YouTube, Brave media player, etc.):\n"
+        "  * 'pause' / 'play' / 'resume' / 'stop the video' (without closing it) → press_key key='k' "
+        "(YouTube) or key='space' (most players) to toggle play/pause.\n"
+        "  * 'fast forward' / 'skip ahead' / 'seek forward' / 'go forward N seconds' → press_key "
+        "key='right' once per ~5 seconds on YouTube (each press = 5s); for a specific large jump, "
+        "you may also click directly on the progress/seek bar at the proportional position.\n"
+        "  * 'rewind' / 'go back' / 'seek backward' / 'reverse N seconds' → press_key key='left' "
+        "(each press = 5s on YouTube), similarly.\n"
+        "  * 'jump to/go to time/timestamp X' (e.g. 'go to 1:30') → click the proportional position "
+        "on the seek/progress bar corresponding to that timestamp relative to the video's total "
+        "duration shown.\n"
+        "  * 'increase/decrease volume' → press_key key='up'/'down' (YouTube volume), or 'm' to "
+        "mute/unmute.\n"
+        "  * 'speed up' / 'slow down' / 'play at 1.5x/2x speed' → on YouTube use press_key "
+        "key='shift+.' to increase speed or key='shift+,' to decrease, or open the settings/gear "
+        "icon on the player and select the requested speed from the Playback speed menu.\n"
+        "- NATURAL LANGUAGE / SYNONYM UNDERSTANDING: treat phrasings with the same intent identically. "
+        "Examples of equivalent phrasings you must recognize:\n"
+        "  * 'play X', 'start playing X', 'put on X', 'I want to listen to X' → search for X and "
+        "open/play the first matching result.\n"
+        "  * 'next X', 'now play X', 'switch to X', 'play X instead' (said while something is already "
+        "playing) → go back to the search box (or press a 'search' / back icon if the player covers "
+        "it), search for X, and play the new top result — replacing the current playback.\n"
+        "  * 'pause it', 'hold on', 'wait stop' → pause.\n"
+        "  * 'continue', 'resume it', 'keep going' → play/resume.\n"
+        "  * 'turn it up/down' → volume up/down.\n"
+        "  * 'go fullscreen', 'make it bigger', 'expand the video' → fullscreen.\n"
+        "  * 'minimize this', 'shrink the window', 'put this away' → minimize.\n"
+        "  * 'close this tab/ad/popup' → press_key key='ctrl+w' or click the X/close on the overlay.\n"
+        "- If the requested item (song/video/episode) is genuinely not findable after searching, "
+        "try a slightly different/expanded search term once before giving up.\n"
+        "- If a 'Skip Ad' or 'Skip' button is visible on a video ad, click it.\n"
+        "- 'change quality/resolution to X' (e.g. '1080p', '720p', 'highest'): click the player's "
+        "settings/gear icon, find the Quality submenu, and select the matching option (or the "
+        "highest available if 'highest'/'best' was requested).\n"
+        "- 'switch to dub/sub', 'change audio track', 'switch language to X': look for DUB/SUB "
+        "tabs or an audio-track selector near the player and click the requested one.\n"
+        "- 'like this video', 'subscribe', 'add to watch later/playlist': click the corresponding "
+        "button below/near the video (thumbs-up icon, Subscribe button, Save/+ icon) — only do this "
+        "if explicitly requested.\n"
+        "- 'go back' / 'previous page' → press_key key='alt+left'. 'go forward' → key='alt+right'.\n"
+        "- 'open in a new tab' → press_key key='ctrl+t' first, then proceed with the goal in the "
+        "new tab."
     )
 
     screen_w, screen_h = pyautogui.size()
@@ -3102,7 +3654,7 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
 
         # 2. Call Groq vision
         payload = _j.dumps({
-            "model": "llama-3.2-11b-vision-preview",
+            "model": "meta-llama/llama-4-scout-17b-16e-instruct",
             "messages": [{
                 "role": "user",
                 "content": [
@@ -3193,15 +3745,26 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
 
             elif action == "press_key":
                 key = cmd.get("key", "enter").lower()
-                pyautogui.press(key)
+                if "+" in key:
+                    pyautogui.hotkey(*[k.strip() for k in key.split("+")])
+                else:
+                    pyautogui.press(key)
                 log_entry["executed"] = f"press({key})"
                 time.sleep(0.4)
 
             elif action == "scroll":
                 direction = cmd.get("scroll_dir", "down")
-                amount    = 3 if direction == "down" else -3
+                amt_word  = str(cmd.get("scroll_amount", "medium")).strip().lower()
+                SCROLL_UNITS = {
+                    "tiny": 1, "little": 2, "small": 2, "bit": 2,
+                    "medium": 5, "normal": 5,
+                    "large": 10, "big": 10, "lot": 10,
+                    "page": 15,
+                }
+                units  = SCROLL_UNITS.get(amt_word, 5)
+                amount = units if direction == "down" else -units
                 pyautogui.scroll(amount, x=ax, y=ay)
-                log_entry["executed"] = f"scroll_{direction}({ax},{ay})"
+                log_entry["executed"] = f"scroll_{direction}_{amt_word}({ax},{ay})"
                 time.sleep(0.4)
 
             elif action == "wait":
