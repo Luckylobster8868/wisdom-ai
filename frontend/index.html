@@ -2178,10 +2178,12 @@ function agentDownload(filename, text){
 
 // Toggles the always-on-top floating Wisdom orb on the desktop (outside
 // this PWA window). When it's ON, hide the in-page orb too — one orb only.
-let _floatingOrbState = (localStorage.getItem('wisdom_floating_orb') !== '0'); // assume on by default
+let _floatingOrbState = (localStorage.getItem('wisdom_floating_orb') === '1'); // OFF by default — opt in once floating orb is confirmed working
 function _applyOrbVisibility(){
   const orb = document.getElementById('jOrb');
   const panel = document.getElementById('jPanel');
+  const icon = document.getElementById('floatingOrbIcon');
+  if(icon) icon.style.color = _floatingOrbState ? 'var(--green)' : 'var(--text3)';
   if(!orb) return;
   if(_floatingOrbState){
     orb.style.display = 'none';
