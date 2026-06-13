@@ -86,6 +86,7 @@ except ImportError:
 # ── Config ────────────────────────────────────────────────────
 SECRET_KEY  = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
 PLATFORM    = platform.system()   # Windows / Darwin / Linux
+FRONTEND_URL = os.getenv("WISDOM_FRONTEND_URL", "https://wisdom-ai-99q1.onrender.com")
 ADB_PATH    = os.getenv("ADB_PATH", "adb")
 
 app = FastAPI(title="WISDOM Jarvis Agent", version="2.0")
@@ -134,6 +135,135 @@ class ProgressLog(list):
     def append(self, item):
         super().append(item)
         _report_progress(self.run_id, str(item), step=self.step)
+
+
+# ── Floating Desktop Orb (outside the PWA) ──────────────────────
+# A tiny always-on-top, draggable circular widget using tkinter (stdlib —
+# no extra dependency). Lives over any window/app. Click → opens the
+# Wisdom PWA in the default browser. Drag → reposition (position is
+# remembered for next time via a small JSON file next to this script).
+
+_FLOATING_ORB = {"window": None, "thread": None}
+
+# ── Last active context for continuous task sessions ─────────────
+# Updated whenever browser_task / app_task / browser_continue / app_continue
+# run, so a generic follow-up command ("search X", "now do Y", "click that")
+# can be routed correctly without the caller needing to track app vs browser.
+_LAST_CONTEXT = {"kind": None, "app": None}  # kind: "browser" | "app"
+_ORB_POS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".wisdom_orb_pos.json")
+
+
+def _floating_orb_load_pos():
+    try:
+        with open(_ORB_POS_FILE, "r") as f:
+            d = json.load(f)
+            return int(d.get("x", 60)), int(d.get("y", 60))
+    except Exception:
+        return 60, 60
+
+
+def _floating_orb_save_pos(x, y):
+    try:
+        with open(_ORB_POS_FILE, "w") as f:
+            json.dump({"x": x, "y": y}, f)
+    except Exception:
+        pass
+
+
+def _floating_orb_run():
+    """Runs in its own thread. Creates a small always-on-top circular
+    tkinter window. Click opens the Wisdom PWA; drag repositions it."""
+    import tkinter as tk
+    import webbrowser
+
+    size = 56
+    root = tk.Tk()
+    root.overrideredirect(True)        # no title bar/border
+    root.attributes("-topmost", True)  # always on top of other windows
+    try:
+        root.attributes("-alpha", 0.92)  # slight transparency (Windows/Linux)
+    except Exception:
+        pass
+
+    x, y = _floating_orb_load_pos()
+    root.geometry(f"{size}x{size}+{x}+{y}")
+
+    canvas = tk.Canvas(root, width=size, height=size, highlightthickness=0, bg="black")
+    canvas.pack()
+    try:
+        root.wm_attributes("-transparentcolor", "black")  # transparent bg on Windows
+    except Exception:
+        pass
+
+    # Simple purple gradient-ish circle with a small "W" mark
+    canvas.create_oval(2, 2, size-2, size-2, fill="#2a2440", outline="#a78bfa", width=2)
+    canvas.create_text(size//2, size//2, text="W", fill="#a78bfa", font=("Segoe UI", 16, "bold"))
+
+    state = {"dragging": False, "moved": False, "sx": 0, "sy": 0, "ox": x, "oy": y}
+
+    def on_press(e):
+        state["dragging"] = True
+        state["moved"] = False
+        state["sx"], state["sy"] = e.x_root, e.y_root
+        state["ox"] = root.winfo_x()
+        state["oy"] = root.winfo_y()
+
+    def on_drag(e):
+        dx = e.x_root - state["sx"]
+        dy = e.y_root - state["sy"]
+        if abs(dx) > 4 or abs(dy) > 4:
+            state["moved"] = True
+        if state["moved"]:
+            nx, ny = state["ox"] + dx, state["oy"] + dy
+            root.geometry(f"+{nx}+{ny}")
+
+    def on_release(e):
+        state["dragging"] = False
+        if state["moved"]:
+            _floating_orb_save_pos(root.winfo_x(), root.winfo_y())
+        else:
+            # It was a click, not a drag — open the Wisdom PWA
+            try:
+                webbrowser.open(FRONTEND_URL)
+            except Exception:
+                pass
+
+    canvas.bind("<ButtonPress-1>", on_press)
+    canvas.bind("<B1-Motion>", on_drag)
+    canvas.bind("<ButtonRelease-1>", on_release)
+
+    _FLOATING_ORB["window"] = root
+
+    def on_close():
+        _FLOATING_ORB["window"] = None
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    try:
+        root.mainloop()
+    finally:
+        _FLOATING_ORB["window"] = None
+
+
+def _floating_orb_show():
+    if _FLOATING_ORB["window"] is not None:
+        return
+    t = threading.Thread(target=_floating_orb_run, daemon=True)
+    _FLOATING_ORB["thread"] = t
+    t.start()
+
+
+def _floating_orb_hide():
+    win = _FLOATING_ORB["window"]
+    if win is not None:
+        try:
+            win.after(0, win.destroy)
+        except Exception:
+            pass
+        _FLOATING_ORB["window"] = None
 
 
 # ── Task monitor state ────────────────────────────────────────
@@ -619,7 +749,139 @@ def laptop_action(action: str, params: dict) -> ActionResult:
     elif action == "minimize_window":
         return laptop_action("fullscreen", {**params, "mode": "minimize"})
 
-    # ── Refresh the active page/app (no vision needed) ──────────────────
+    # ── Common edit shortcuts (no vision needed) ─────────────────────────
+    # cmd: "select_all" | "copy" | "cut" | "paste" | "undo" | "redo" | "save"
+    elif action == "edit_action":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        cmd = params.get("cmd", "").lower().strip()
+        KEYMAP = {
+            "select_all": ("ctrl", "a"),
+            "copy":       ("ctrl", "c"),
+            "cut":        ("ctrl", "x"),
+            "paste":      ("ctrl", "v"),
+            "undo":       ("ctrl", "z"),
+            "redo":       ("ctrl", "y"),
+            "save":       ("ctrl", "s"),
+        }
+        if cmd not in KEYMAP:
+            return ActionResult(success=False, error=f"Unknown edit_action cmd: {cmd!r}")
+        try:
+            pyautogui.hotkey(*KEYMAP[cmd])
+            return ActionResult(success=True, output=f"edit_action: {cmd}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Window snap / resize (Windows Aero Snap shortcuts) ────────────────
+    # cmd: "left" | "right" | "maximize" | "restore" | "close"
+    elif action == "window_snap":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        cmd = params.get("cmd", "").lower().strip()
+        try:
+            if cmd == "left":
+                pyautogui.hotkey("win", "left")
+            elif cmd == "right":
+                pyautogui.hotkey("win", "right")
+            elif cmd == "maximize":
+                pyautogui.hotkey("win", "up")
+            elif cmd == "restore":
+                pyautogui.hotkey("win", "down")
+            elif cmd == "close":
+                pyautogui.hotkey("alt", "f4")
+            else:
+                return ActionResult(success=False, error=f"Unknown window_snap cmd: {cmd!r}")
+            return ActionResult(success=True, output=f"window_snap: {cmd}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── System volume (OS-level, distinct from in-page/player volume) ────
+    # cmd: "up" | "down" | "mute" | "set" (with "level" 0-100, Windows only
+    # via pycaw if available, else falls back to repeated key presses)
+    elif action == "system_volume":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        cmd   = params.get("cmd", "up").lower().strip()
+        steps = int(params.get("steps", 2))
+        try:
+            if cmd == "up":
+                for _ in range(steps):
+                    pyautogui.press("volumeup")
+                return ActionResult(success=True, output=f"System volume up x{steps}")
+            elif cmd == "down":
+                for _ in range(steps):
+                    pyautogui.press("volumedown")
+                return ActionResult(success=True, output=f"System volume down x{steps}")
+            elif cmd == "mute":
+                pyautogui.press("volumemute")
+                return ActionResult(success=True, output="System volume muted/unmuted")
+            elif cmd == "set":
+                level = max(0, min(100, int(params.get("level", 50))))
+                try:
+                    from ctypes import cast, POINTER
+                    from comtypes import CLSCTX_ALL
+                    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+                    devices = AudioUtilities.GetSpeakers()
+                    interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+                    volume = cast(interface, POINTER(IAudioEndpointVolume))
+                    volume.SetMasterVolumeLevelScalar(level / 100.0, None)
+                    return ActionResult(success=True, output=f"System volume set to {level}%")
+                except Exception:
+                    # Fallback: mute then press up roughly proportional times
+                    pyautogui.press("volumemute")
+                    pyautogui.press("volumemute")
+                    presses = level // 2
+                    for _ in range(presses):
+                        pyautogui.press("volumeup")
+                    return ActionResult(success=True, output=f"System volume approx set to {level}% (fallback)")
+            else:
+                return ActionResult(success=False, error=f"Unknown system_volume cmd: {cmd!r}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Open an app via Start Menu search (works for any installed app) ──
+    elif action == "open_via_search":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        app_name = params.get("app", "").strip()
+        if not app_name:
+            return ActionResult(success=False, error="'app' required")
+        try:
+            if PLATFORM == "Windows":
+                pyautogui.press("win")
+            elif PLATFORM == "Darwin":
+                pyautogui.hotkey("command", "space")
+            else:
+                pyautogui.hotkey("super")
+            time.sleep(0.6)
+            pyautogui.typewrite(app_name, interval=0.04)
+            time.sleep(0.4)
+            pyautogui.press("enter")
+            time.sleep(1.0)
+            return ActionResult(success=True, output=f"Opened via search: {app_name}")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Floating Desktop Orb — Wisdom available OUTSIDE the PWA window ───
+    # A tiny always-on-top, draggable circular widget that lives on the
+    # desktop (over any app/window). Click it to open the Wisdom PWA in
+    # the default browser. Drag to reposition (position persists between
+    # show/hide via a small JSON file next to this script).
+    # cmd: "show" | "hide" | "toggle"
+    elif action == "floating_orb":
+        cmd = params.get("cmd", "toggle").lower().strip()
+        if cmd in ("hide", "toggle") and _FLOATING_ORB["window"] is not None:
+            _floating_orb_hide()
+            if cmd == "hide":
+                return ActionResult(success=True, output="Floating orb hidden")
+        if cmd in ("show", "toggle") and _FLOATING_ORB["window"] is None:
+            try:
+                _floating_orb_show()
+                return ActionResult(success=True, output="Floating orb shown")
+            except Exception as e:
+                return ActionResult(success=False, error=f"Could not start floating orb: {e}")
+        return ActionResult(success=True, output=f"Floating orb: {cmd}")
+
     elif action == "refresh_page":
         if not PYAUTOGUI_OK:
             return ActionResult(success=False, error="pyautogui not installed")
@@ -2070,6 +2332,7 @@ sys.exit(1)
         time.sleep(wait_secs)  # Wait for page to load
 
         # Use vision loop to accomplish the goal
+        _LAST_CONTEXT["kind"], _LAST_CONTEXT["app"] = "browser", browser
         vision_result = vision_act_loop(
             goal=f"On the website {url}: {goal}",
             max_steps=max_steps,
@@ -2112,6 +2375,7 @@ sys.exit(1)
                 break
         time.sleep(0.5)
 
+        _LAST_CONTEXT["kind"] = "browser"
         vision_result = vision_act_loop(goal=goal, max_steps=max_steps)
 
         steps_summary = " → ".join(
@@ -2130,6 +2394,55 @@ sys.exit(1)
             error=f"Could not complete: {goal} in {max_steps} steps.\nSteps tried: {steps_summary}",
             screenshot=vision_result.get("screenshot"),
         )
+
+    # ── App Continue — follow-up command in the LAST USED app (non-browser) ─
+    # Mirrors browser_continue, but for native apps. Brings the last-used
+    # app's window to front (if known) and runs the vision loop on it.
+    elif action == "app_continue":
+        goal      = params.get("goal", "").strip()
+        max_steps = int(params.get("max_steps", 12))
+        if not goal:
+            return ActionResult(success=False, error="'goal' required")
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+
+        app_name = params.get("app") or _LAST_CONTEXT.get("app")
+        if app_name:
+            find_window(app_name)
+            time.sleep(0.4)
+
+        full_goal = f"In {app_name}: {goal}" if app_name else goal
+        _LAST_CONTEXT["kind"], _LAST_CONTEXT["app"] = "app", app_name
+        vision_result = vision_act_loop(goal=full_goal, max_steps=max_steps)
+
+        steps_summary = " → ".join(
+            (s.get("action", "?") + (f"({s.get('executed','')})" if s.get("executed") else "")
+             + (f" [ERROR: {s['error']}]" if s.get("error") else ""))
+            for s in vision_result.get("steps", [])
+        )
+        if vision_result.get("success"):
+            return ActionResult(
+                success=True,
+                output=f"✅ Done in {app_name or 'app'}: {goal}\nSteps: {steps_summary}",
+                screenshot=vision_result.get("screenshot"),
+            )
+        return ActionResult(
+            success=False,
+            error=f"Could not complete in {app_name or 'app'}: {goal}\nSteps tried: {steps_summary}",
+            screenshot=vision_result.get("screenshot"),
+        )
+
+    # ── Continue Task — generic follow-up, auto-routes to browser or app ────
+    # The orchestrator can call this for ANY follow-up command ("search X",
+    # "now do Y", "click that", "next song") without needing to track
+    # whether the previous task was a browser_task or app_task — it routes
+    # based on _LAST_CONTEXT (set automatically by those actions).
+    elif action == "continue_task":
+        kind = _LAST_CONTEXT.get("kind")
+        if kind == "app":
+            return laptop_action("app_continue", params)
+        # default to browser if unknown — covers the common case
+        return laptop_action("browser_continue", params)
 
     # ── App Task — do tasks inside any open/running app via vision ────────
     elif action == "app_task":
@@ -2153,6 +2466,7 @@ sys.exit(1)
                 time.sleep(0.5)
 
         full_goal = f"In {app_name}: {goal}" if app_name else goal
+        _LAST_CONTEXT["kind"], _LAST_CONTEXT["app"] = "app", app_name
         vision_result = vision_act_loop(goal=full_goal, max_steps=max_steps)
 
         steps_summary = " → ".join(
@@ -3604,8 +3918,8 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
         "  * 'fast forward' / 'skip ahead' / 'seek forward' / 'go forward N seconds' → press_key "
         "key='right' once per ~5 seconds on YouTube (each press = 5s); for a specific large jump, "
         "you may also click directly on the progress/seek bar at the proportional position.\n"
-        "  * 'rewind' / 'go back' / 'seek backward' / 'reverse N seconds' → press_key key='left' "
-        "(each press = 5s on YouTube), similarly.\n"
+        "  * 'rewind' / 'seek backward' / 'reverse N seconds' / 'go back N seconds' → press_key "
+        "key='left' (each press = 5s on YouTube), similarly.\n"
         "  * 'jump to/go to time/timestamp X' (e.g. 'go to 1:30') → click the proportional position "
         "on the seek/progress bar corresponding to that timestamp relative to the video's total "
         "duration shown.\n"
@@ -3638,7 +3952,11 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
         "- 'like this video', 'subscribe', 'add to watch later/playlist': click the corresponding "
         "button below/near the video (thumbs-up icon, Subscribe button, Save/+ icon) — only do this "
         "if explicitly requested.\n"
-        "- 'go back' / 'previous page' → press_key key='alt+left'. 'go forward' → key='alt+right'.\n"
+        "- 'go back' (ambiguous): if a video/audio player with a visible progress bar/timestamp is "
+        "currently on screen and playing, treat 'go back' as REWIND (press_key key='left', ~5s). "
+        "If no media player is active (e.g. browsing a list/search page), treat 'go back' as "
+        "PAGE NAVIGATION (press_key key='alt+left'). 'go forward'/'next page' similarly: seek "
+        "forward if a player is active, else key='alt+right'.\n"
         "- 'open in a new tab' → press_key key='ctrl+t' first, then proceed with the goal in the "
         "new tab."
     )
@@ -4095,5 +4413,14 @@ if __name__ == "__main__":
     print(f"   Phone (ADB): {'✓ connected' if 'device' in out else '✗  run: adb connect <phone-ip>:5555'}")
 
     threading.Thread(target=start_ngrok, daemon=True).start()
+
+    # Floating desktop orb — shows automatically unless disabled
+    if os.getenv("WISDOM_FLOATING_ORB", "1") != "0":
+        try:
+            _floating_orb_show()
+            print(f"   Floating orb: ✓ shown (set WISDOM_FLOATING_ORB=0 to disable)")
+        except Exception as e:
+            print(f"   Floating orb: ✗ {e}")
+
     time.sleep(2)
     uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning")
