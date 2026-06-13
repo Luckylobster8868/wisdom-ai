@@ -174,10 +174,11 @@ def _floating_orb_save_pos(x, y):
         pass
 
 
-def _floating_orb_run():
-    """Runs in its own thread. Creates a small frameless always-on-top
-    native window loading the chat widget directly — IS the orb, draggable
-    by clicking anywhere on it. No browser/PWA needs to be open."""
+def _floating_orb_run_main_thread():
+    """MUST be called from the main thread. Blocks for the lifetime of the
+    app (this IS the floating orb window — frameless, draggable, always on
+    top, loads the chat widget directly). The FastAPI server should already
+    be running in a background thread before calling this."""
     import webview
 
     x, y = _floating_orb_load_pos()
@@ -199,7 +200,6 @@ def _floating_orb_run():
     _FLOATING_ORB["window"] = window
 
     def on_closed():
-        # Save final position so it reopens in the same spot next time
         try:
             _floating_orb_save_pos(window.x, window.y)
         except Exception:
@@ -208,18 +208,22 @@ def _floating_orb_run():
 
     window.events.closed += on_closed
 
-    try:
-        webview.start()
-    finally:
-        _FLOATING_ORB["window"] = None
+    webview.start()  # blocks — runs the whole app from here on
 
 
+# Kept for callers that just want to (re)show the orb after it was closed,
+# e.g. via the "floating_orb" action while the agent is already running.
+# NOTE: only works if the main thread is free to enter webview's loop —
+# if the server already owns the main thread (WISDOM_FLOATING_ORB=0 at
+# startup), this will only work the first time webview.start() is called
+# from the main thread; subsequent show/hide toggling is best-effort.
 def _floating_orb_show():
     if _FLOATING_ORB["window"] is not None:
         return
-    t = threading.Thread(target=_floating_orb_run, daemon=True)
-    _FLOATING_ORB["thread"] = t
-    t.start()
+    try:
+        _floating_orb_run_main_thread()
+    except Exception:
+        pass
 
 
 def _floating_orb_hide():
@@ -4384,13 +4388,27 @@ if __name__ == "__main__":
 
     threading.Thread(target=start_ngrok, daemon=True).start()
 
-    # Floating desktop orb — shows automatically unless disabled
-    if os.getenv("WISDOM_FLOATING_ORB", "1") != "0":
-        try:
-            _floating_orb_show()
-            print(f"   Floating orb: ✓ shown (set WISDOM_FLOATING_ORB=0 to disable)")
-        except Exception as e:
-            print(f"   Floating orb: ✗ {e}")
+    floating_orb_enabled = os.getenv("WISDOM_FLOATING_ORB", "1") != "0"
 
-    time.sleep(2)
-    uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning")
+    if floating_orb_enabled:
+        # pywebview MUST run on the main thread (its event loop isn't
+        # thread-safe on most backends/platforms). So: run the FastAPI
+        # server in a background thread, and let the floating orb own
+        # the main thread via webview.start() below.
+        def _run_server():
+            time.sleep(2)
+            uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning")
+
+        threading.Thread(target=_run_server, daemon=True).start()
+        time.sleep(1)
+        print("   Floating orb: starting on main thread (set WISDOM_FLOATING_ORB=0 to disable)")
+        try:
+            _floating_orb_run_main_thread()
+        except Exception as e:
+            print(f"   Floating orb: ✗ failed to start ({e})")
+            print("   Falling back to server-only mode (Ctrl+C to exit).")
+            while True:
+                time.sleep(60)
+    else:
+        time.sleep(2)
+        uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning")
