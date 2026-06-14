@@ -404,6 +404,7 @@ body.widget-mode .jarvis-panel{
   box-shadow:none;
 }
 body.widget-mode .app,
+html.widget-mode .app,
 body.widget-mode .sidebar,
 body.widget-mode .sidebar-overlay,
 body.widget-mode .jarvis-orb,
@@ -2230,15 +2231,33 @@ function agentToggleFloatingOrb(){
     : 'Hide the floating Wisdom orb on my desktop');
   sendMessage();
 }
+// Widget mode: detect ASAP (DOMContentLoaded) so nothing else can override it
+(function(){
+  if(new URLSearchParams(location.search).get('widget') !== '1') return;
+  // Apply class immediately so CSS kicks in before any paint
+  document.documentElement.classList.add('widget-mode');
+  document.addEventListener('DOMContentLoaded', function(){
+    document.body.classList.add('widget-mode');
+    document.documentElement.classList.add('widget-mode');
+    const panel = document.getElementById('jPanel');
+    const orb   = document.getElementById('jOrb');
+    if(panel){ panel.classList.add('open'); panel.style.cssText='display:flex!important'; }
+    if(orb)  { orb.style.display = 'none'; }
+    jOpen = true;
+    setTimeout(()=>{
+      const inp = document.getElementById('jInp');
+      if(inp) inp.focus();
+      if(typeof jSetStatus === 'function') jSetStatus('ready');
+      if(typeof autoLaunchAgent === 'function') autoLaunchAgent();
+    }, 300);
+  });
+})();
+
 window.addEventListener('load', () => {
   if(new URLSearchParams(location.search).get('widget') === '1'){
+    // Already handled above — just ensure state is consistent
     document.body.classList.add('widget-mode');
-    document.getElementById('jPanel').classList.add('open');
     jOpen = true;
-    document.getElementById('jOrb').style.display = 'none';
-    setTimeout(()=>document.getElementById('jInp').focus(), 200);
-    jSetStatus('ready');
-    autoLaunchAgent();
     return;
   }
   _applyOrbVisibility();
