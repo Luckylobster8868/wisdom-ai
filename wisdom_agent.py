@@ -242,18 +242,18 @@ def _floating_orb_run_main_thread():
         else:
             browsers = ["brave-browser", "google-chrome", "chromium-browser"]
 
-        # Wipe session state so the URL param is always respected fresh
+        # Use a fresh temp dir every launch — guarantees no cached session,
+        # so ?widget=1 URL is always loaded exactly as specified
         import shutil as _shutil
-        sess = os.path.join(_profile_dir, "Default", "Sessions")
-        if os.path.exists(sess):
-            try: _shutil.rmtree(sess)
-            except Exception: pass
-        last_sess = os.path.join(_profile_dir, "Default", "Last Session")
-        if os.path.exists(last_sess):
-            try: os.remove(last_sess)
-            except Exception: pass
+        fresh_dir = os.path.join(tempfile.gettempdir(), f"wisdom_orb_{int(time.time())}")
+        # Clean up old orb profile dirs (keep disk tidy)
+        tmp = tempfile.gettempdir()
+        for entry in os.listdir(tmp):
+            if entry.startswith("wisdom_orb_"):
+                try: _shutil.rmtree(os.path.join(tmp, entry), ignore_errors=True)
+                except Exception: pass
+        os.makedirs(fresh_dir, exist_ok=True)
 
-        os.makedirs(_profile_dir, exist_ok=True)
         for browser in browsers:
             try:
                 subprocess.Popen([
@@ -261,13 +261,13 @@ def _floating_orb_run_main_thread():
                     f"--app={widget_url}",
                     f"--window-size={PANEL_W},{PANEL_H}",
                     f"--window-position={px},{py}",
-                    f"--user-data-dir={_profile_dir}",
+                    f"--user-data-dir={fresh_dir}",
+                    "--incognito",
                     "--disable-extensions",
                     "--no-first-run",
                     "--no-default-browser-check",
                     "--disable-session-crashed-bubble",
                     "--disable-restore-session-state",
-                    "--new-window",
                 ])
                 _panel_open[0] = True
                 root.after(0, lambda: _set_orb_active(True))
