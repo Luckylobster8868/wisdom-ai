@@ -204,15 +204,16 @@ def _floating_orb_run_main_thread():
                                    fill="#a78bfa", font=("Segoe UI", 18, "bold"))
 
     _FLOATING_ORB["window"] = root
-    _panel_proc = [None]
-
-    def _is_panel_open():
-        p = _panel_proc[0]
-        return p is not None and p.poll() is None
+    _panel_open = [False]   # bool toggle — Brave hands off to existing instance
+                             # so process exit can't be used to track state
 
     def _set_orb_active(active):
         canvas.itemconfig(orb_bg,   fill="#2d1f4e" if active else "#1a1228")
         canvas.itemconfig(orb_text, fill="#c4b5fd" if active else "#a78bfa")
+
+    # Dedicated profile dir forces Brave/Chrome to spawn a NEW isolated window
+    # instead of handing off to an existing instance
+    _profile_dir = os.path.join(tempfile.gettempdir(), "wisdom_orb_profile")
 
     def open_panel():
         widget_url = FRONTEND_URL.rstrip("/") + "/?widget=1"
@@ -241,40 +242,43 @@ def _floating_orb_run_main_thread():
         else:
             browsers = ["brave-browser", "google-chrome", "chromium-browser"]
 
-        proc = None
+        os.makedirs(_profile_dir, exist_ok=True)
         for browser in browsers:
             try:
-                proc = subprocess.Popen([
+                subprocess.Popen([
                     browser,
                     f"--app={widget_url}",
                     f"--window-size={PANEL_W},{PANEL_H}",
                     f"--window-position={px},{py}",
+                    f"--user-data-dir={_profile_dir}",
                     "--disable-extensions",
                     "--no-first-run",
+                    "--no-default-browser-check",
                 ])
-                break
+                _panel_open[0] = True
+                root.after(0, lambda: _set_orb_active(True))
+                return
             except Exception:
                 continue
 
-        if proc:
-            _panel_proc[0] = proc
-            root.after(0, lambda: _set_orb_active(True))
-            def _watch():
-                proc.wait()
-                _panel_proc[0] = None
-                root.after(0, lambda: _set_orb_active(False))
-            threading.Thread(target=_watch, daemon=True).start()
-
     def close_panel():
-        p = _panel_proc[0]
-        if p and p.poll() is None:
-            try: p.terminate()
-            except Exception: pass
-        _panel_proc[0] = None
-        _set_orb_active(False)
+        # Kill all browser processes using the dedicated orb profile dir
+        try:
+            import psutil
+            for proc in psutil.process_iter(["pid", "cmdline"]):
+                try:
+                    cmd = " ".join(proc.info["cmdline"] or [])
+                    if "wisdom_orb_profile" in cmd:
+                        proc.terminate()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        _panel_open[0] = False
+        root.after(0, lambda: _set_orb_active(False))
 
     def toggle_panel():
-        if _is_panel_open():
+        if _panel_open[0]:
             close_panel()
         else:
             open_panel()
