@@ -216,7 +216,7 @@ def _floating_orb_run_main_thread():
     _profile_dir = os.path.join(tempfile.gettempdir(), "wisdom_orb_profile")
 
     def open_panel():
-        widget_url = FRONTEND_URL.rstrip("/") + "/?widget=1"
+        widget_url = FRONTEND_URL.rstrip("/") + "/static/index.html?widget=1"
         ox, oy = root.winfo_x(), root.winfo_y()
         if ox - PANEL_W - 10 > 0:
             px = ox - PANEL_W - 10
