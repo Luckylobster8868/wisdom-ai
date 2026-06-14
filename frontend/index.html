@@ -2233,7 +2233,15 @@ function agentToggleFloatingOrb(){
 }
 // Widget mode: detect ASAP (DOMContentLoaded) so nothing else can override it
 (function(){
-  if(new URLSearchParams(location.search).get('widget') !== '1') return;
+  // Check URL param OR window is very small (390x580 = our orb panel size)
+  const isWidget = new URLSearchParams(location.search).get('widget') === '1'
+    || location.href.includes('widget=1')
+    || (window.outerWidth <= 420 && window.outerHeight <= 620 && window.outerWidth > 100);
+  if(!isWidget) return;
+
+  // Mark as widget immediately in sessionStorage so it persists if URL gets stripped
+  try{ sessionStorage.setItem('wisdom_widget_mode','1'); }catch(e){}
+
   // Apply class immediately so CSS kicks in before any paint
   document.documentElement.classList.add('widget-mode');
   document.addEventListener('DOMContentLoaded', function(){
@@ -2253,9 +2261,20 @@ function agentToggleFloatingOrb(){
   });
 })();
 
+// Also check sessionStorage in case URL param was stripped on reload
+(function(){
+  try{
+    if(sessionStorage.getItem('wisdom_widget_mode') !== '1') return;
+    document.documentElement.classList.add('widget-mode');
+  }catch(e){}
+})();
+
 window.addEventListener('load', () => {
-  if(new URLSearchParams(location.search).get('widget') === '1'){
-    // Already handled above — just ensure state is consistent
+  const isWidget = new URLSearchParams(location.search).get('widget') === '1'
+    || location.href.includes('widget=1')
+    || (window.outerWidth <= 420 && window.outerHeight <= 620 && window.outerWidth > 100);
+  try{ if(sessionStorage.getItem('wisdom_widget_mode')==='1') isWidget || true; }catch(e){}
+  if(isWidget || document.documentElement.classList.contains('widget-mode')){
     document.body.classList.add('widget-mode');
     jOpen = true;
     return;
