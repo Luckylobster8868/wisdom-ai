@@ -175,23 +175,20 @@ def _floating_orb_save_pos(x, y):
 
 
 def _floating_orb_run_main_thread():
-    """MUST be called from the main thread.
-    Shows a small circular tkinter orb on the desktop. Click it → opens
-    the compact Wisdom chat panel (pywebview). Click orb again or close
-    panel → panel hides, orb stays. Drag orb to reposition."""
+    """Tkinter orb on desktop. Click → opens/closes the Wisdom chat panel
+    as a borderless browser app-window. Drag to reposition."""
     import tkinter as tk
-    import threading as _th
 
-    ORB_SIZE   = 54
-    PANEL_W    = 380
-    PANEL_H    = 520
+    ORB_SIZE = 54
+    PANEL_W  = 390
+    PANEL_H  = 580
 
     x, y = _floating_orb_load_pos()
 
     root = tk.Tk()
     root.overrideredirect(True)
     root.attributes("-topmost", True)
-    try: root.attributes("-alpha", 0.93)
+    try: root.attributes("-alpha", 0.95)
     except Exception: pass
     root.geometry(f"{ORB_SIZE}x{ORB_SIZE}+{x}+{y}")
 
@@ -201,65 +198,87 @@ def _floating_orb_run_main_thread():
     try: root.wm_attributes("-transparentcolor", "black")
     except Exception: pass
 
-    # Draw circle orb
-    canvas.create_oval(2, 2, ORB_SIZE-2, ORB_SIZE-2,
-                       fill="#1a1228", outline="#a78bfa", width=2)
-    canvas.create_text(ORB_SIZE//2, ORB_SIZE//2, text="W",
-                       fill="#a78bfa", font=("Segoe UI", 18, "bold"))
+    orb_bg   = canvas.create_oval(2, 2, ORB_SIZE-2, ORB_SIZE-2,
+                                   fill="#1a1228", outline="#a78bfa", width=2)
+    orb_text = canvas.create_text(ORB_SIZE//2, ORB_SIZE//2, text="W",
+                                   fill="#a78bfa", font=("Segoe UI", 18, "bold"))
 
     _FLOATING_ORB["window"] = root
-    _panel_open = [False]
-    _panel_thread = [None]
-    _panel_win = [None]
+    _panel_proc = [None]
+
+    def _is_panel_open():
+        p = _panel_proc[0]
+        return p is not None and p.poll() is None
+
+    def _set_orb_active(active):
+        canvas.itemconfig(orb_bg,   fill="#2d1f4e" if active else "#1a1228")
+        canvas.itemconfig(orb_text, fill="#c4b5fd" if active else "#a78bfa")
 
     def open_panel():
-        import webview
         widget_url = FRONTEND_URL.rstrip("/") + "/?widget=1"
-        ox = root.winfo_x()
-        oy = root.winfo_y()
-        # Position panel just to the left of orb, or on-screen if too close to edge
-        px = max(4, ox - PANEL_W - 8)
-        py = max(4, min(oy, root.winfo_screenheight() - PANEL_H - 8))
-        w = webview.create_window(
-            "Wisdom", widget_url,
-            width=PANEL_W, height=PANEL_H, x=px, y=py,
-            frameless=True, easy_drag=True, on_top=True,
-            transparent=True, resizable=False,
-        )
-        _panel_win[0] = w
+        ox, oy = root.winfo_x(), root.winfo_y()
+        if ox - PANEL_W - 10 > 0:
+            px = ox - PANEL_W - 10
+        else:
+            px = ox + ORB_SIZE + 10
+        py = max(0, min(oy - PANEL_H // 2 + ORB_SIZE // 2,
+                        root.winfo_screenheight() - PANEL_H - 40))
 
-        def on_closed():
-            _panel_open[0] = False
-            _panel_win[0] = None
-            root.after(0, _refresh_orb_color)
+        browsers = []
+        if PLATFORM == "Windows":
+            import shutil
+            for name in ("brave", "chrome", "msedge"):
+                path = shutil.which(name)
+                if path:
+                    browsers.append(path)
+            for path in [
+                r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            ]:
+                if os.path.exists(path) and path not in browsers:
+                    browsers.append(path)
+        else:
+            browsers = ["brave-browser", "google-chrome", "chromium-browser"]
 
-        w.events.closed += on_closed
-        webview.start()          # blocks this thread until panel closed
-        _panel_open[0] = False
-        _panel_win[0] = None
-        root.after(0, _refresh_orb_color)
+        proc = None
+        for browser in browsers:
+            try:
+                proc = subprocess.Popen([
+                    browser,
+                    f"--app={widget_url}",
+                    f"--window-size={PANEL_W},{PANEL_H}",
+                    f"--window-position={px},{py}",
+                    "--disable-extensions",
+                    "--no-first-run",
+                ])
+                break
+            except Exception:
+                continue
+
+        if proc:
+            _panel_proc[0] = proc
+            root.after(0, lambda: _set_orb_active(True))
+            def _watch():
+                proc.wait()
+                _panel_proc[0] = None
+                root.after(0, lambda: _set_orb_active(False))
+            threading.Thread(target=_watch, daemon=True).start()
 
     def close_panel():
-        w = _panel_win[0]
-        if w:
-            try: w.destroy()
+        p = _panel_proc[0]
+        if p and p.poll() is None:
+            try: p.terminate()
             except Exception: pass
+        _panel_proc[0] = None
+        _set_orb_active(False)
 
     def toggle_panel():
-        if _panel_open[0]:
+        if _is_panel_open():
             close_panel()
         else:
-            _panel_open[0] = True
-            _refresh_orb_color()
-            t = _th.Thread(target=open_panel, daemon=True)
-            _panel_thread[0] = t
-            t.start()
+            open_panel()
 
-    def _refresh_orb_color():
-        color = "#a78bfa" if not _panel_open[0] else "#c4b5fd"
-        canvas.itemconfig(2, fill=color)   # text item (index 2)
-
-    # Drag logic
     state = {"moved": False, "sx": 0, "sy": 0, "ox": 0, "oy": 0}
 
     def on_press(e):
@@ -304,10 +323,6 @@ def _floating_orb_show():
 def _floating_orb_hide():
     window = _FLOATING_ORB["window"]
     if window is not None:
-        try:
-            _floating_orb_save_pos(window.x, window.y)
-        except Exception:
-            pass
         try:
             window.destroy()
         except Exception:
