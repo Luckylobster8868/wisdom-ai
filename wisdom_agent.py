@@ -175,55 +175,130 @@ def _floating_orb_save_pos(x, y):
 
 
 def _floating_orb_run_main_thread():
-    """MUST be called from the main thread. Blocks for the lifetime of the
-    app (this IS the floating orb window — frameless, draggable, always on
-    top, loads the chat widget directly). The FastAPI server should already
-    be running in a background thread before calling this."""
-    import webview
+    """MUST be called from the main thread.
+    Shows a small circular tkinter orb on the desktop. Click it → opens
+    the compact Wisdom chat panel (pywebview). Click orb again or close
+    panel → panel hides, orb stays. Drag orb to reposition."""
+    import tkinter as tk
+    import threading as _th
+
+    ORB_SIZE   = 54
+    PANEL_W    = 380
+    PANEL_H    = 520
 
     x, y = _floating_orb_load_pos()
-    widget_url = FRONTEND_URL.rstrip("/") + "/?widget=1"
 
-    window = webview.create_window(
-        "Wisdom",
-        widget_url,
-        width=_ORB_W,
-        height=_ORB_H,
-        x=x,
-        y=y,
-        frameless=True,
-        easy_drag=True,        # drag the window by clicking+holding anywhere on it
-        on_top=True,
-        transparent=True,
-        resizable=False,
-    )
-    _FLOATING_ORB["window"] = window
+    root = tk.Tk()
+    root.overrideredirect(True)
+    root.attributes("-topmost", True)
+    try: root.attributes("-alpha", 0.93)
+    except Exception: pass
+    root.geometry(f"{ORB_SIZE}x{ORB_SIZE}+{x}+{y}")
 
-    def on_closed():
-        try:
-            _floating_orb_save_pos(window.x, window.y)
-        except Exception:
-            pass
+    canvas = tk.Canvas(root, width=ORB_SIZE, height=ORB_SIZE,
+                       highlightthickness=0, bg="black")
+    canvas.pack()
+    try: root.wm_attributes("-transparentcolor", "black")
+    except Exception: pass
+
+    # Draw circle orb
+    canvas.create_oval(2, 2, ORB_SIZE-2, ORB_SIZE-2,
+                       fill="#1a1228", outline="#a78bfa", width=2)
+    canvas.create_text(ORB_SIZE//2, ORB_SIZE//2, text="W",
+                       fill="#a78bfa", font=("Segoe UI", 18, "bold"))
+
+    _FLOATING_ORB["window"] = root
+    _panel_open = [False]
+    _panel_thread = [None]
+    _panel_win = [None]
+
+    def open_panel():
+        import webview
+        widget_url = FRONTEND_URL.rstrip("/") + "/?widget=1"
+        ox = root.winfo_x()
+        oy = root.winfo_y()
+        # Position panel just to the left of orb, or on-screen if too close to edge
+        px = max(4, ox - PANEL_W - 8)
+        py = max(4, min(oy, root.winfo_screenheight() - PANEL_H - 8))
+        w = webview.create_window(
+            "Wisdom", widget_url,
+            width=PANEL_W, height=PANEL_H, x=px, y=py,
+            frameless=True, easy_drag=True, on_top=True,
+            transparent=True, resizable=False,
+        )
+        _panel_win[0] = w
+
+        def on_closed():
+            _panel_open[0] = False
+            _panel_win[0] = None
+            root.after(0, _refresh_orb_color)
+
+        w.events.closed += on_closed
+        webview.start()          # blocks this thread until panel closed
+        _panel_open[0] = False
+        _panel_win[0] = None
+        root.after(0, _refresh_orb_color)
+
+    def close_panel():
+        w = _panel_win[0]
+        if w:
+            try: w.destroy()
+            except Exception: pass
+
+    def toggle_panel():
+        if _panel_open[0]:
+            close_panel()
+        else:
+            _panel_open[0] = True
+            _refresh_orb_color()
+            t = _th.Thread(target=open_panel, daemon=True)
+            _panel_thread[0] = t
+            t.start()
+
+    def _refresh_orb_color():
+        color = "#a78bfa" if not _panel_open[0] else "#c4b5fd"
+        canvas.itemconfig(2, fill=color)   # text item (index 2)
+
+    # Drag logic
+    state = {"moved": False, "sx": 0, "sy": 0, "ox": 0, "oy": 0}
+
+    def on_press(e):
+        state["moved"] = False
+        state["sx"], state["sy"] = e.x_root, e.y_root
+        state["ox"], state["oy"] = root.winfo_x(), root.winfo_y()
+
+    def on_drag(e):
+        dx, dy = e.x_root - state["sx"], e.y_root - state["sy"]
+        if abs(dx) > 4 or abs(dy) > 4:
+            state["moved"] = True
+        if state["moved"]:
+            root.geometry(f"+{state['ox']+dx}+{state['oy']+dy}")
+
+    def on_release(e):
+        if state["moved"]:
+            _floating_orb_save_pos(root.winfo_x(), root.winfo_y())
+        else:
+            toggle_panel()
+
+    canvas.bind("<ButtonPress-1>", on_press)
+    canvas.bind("<B1-Motion>", on_drag)
+    canvas.bind("<ButtonRelease-1>", on_release)
+
+    def on_destroy():
+        close_panel()
         _FLOATING_ORB["window"] = None
+    root.protocol("WM_DELETE_WINDOW", on_destroy)
 
-    window.events.closed += on_closed
+    root.mainloop()
+    _FLOATING_ORB["window"] = None
 
-    webview.start()  # blocks — runs the whole app from here on
 
-
-# Kept for callers that just want to (re)show the orb after it was closed,
-# e.g. via the "floating_orb" action while the agent is already running.
-# NOTE: only works if the main thread is free to enter webview's loop —
-# if the server already owns the main thread (WISDOM_FLOATING_ORB=0 at
-# startup), this will only work the first time webview.start() is called
-# from the main thread; subsequent show/hide toggling is best-effort.
 def _floating_orb_show():
     if _FLOATING_ORB["window"] is not None:
         return
-    try:
-        _floating_orb_run_main_thread()
-    except Exception:
-        pass
+    t = threading.Thread(target=_floating_orb_run_main_thread, daemon=True)
+    _FLOATING_ORB["thread"] = t
+    t.start()
 
 
 def _floating_orb_hide():
@@ -4388,27 +4463,13 @@ if __name__ == "__main__":
 
     threading.Thread(target=start_ngrok, daemon=True).start()
 
-    floating_orb_enabled = os.getenv("WISDOM_FLOATING_ORB", "1") != "0"
-
-    if floating_orb_enabled:
-        # pywebview MUST run on the main thread (its event loop isn't
-        # thread-safe on most backends/platforms). So: run the FastAPI
-        # server in a background thread, and let the floating orb own
-        # the main thread via webview.start() below.
-        def _run_server():
-            time.sleep(2)
-            uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning")
-
-        threading.Thread(target=_run_server, daemon=True).start()
-        time.sleep(1)
-        print("   Floating orb: starting on main thread (set WISDOM_FLOATING_ORB=0 to disable)")
+    # Floating orb — tkinter circle runs fine in a background thread on Windows
+    if os.getenv("WISDOM_FLOATING_ORB", "1") != "0":
         try:
-            _floating_orb_run_main_thread()
+            _floating_orb_show()
+            print("   Floating orb: ✓ started (set WISDOM_FLOATING_ORB=0 to disable)")
         except Exception as e:
-            print(f"   Floating orb: ✗ failed to start ({e})")
-            print("   Falling back to server-only mode (Ctrl+C to exit).")
-            while True:
-                time.sleep(60)
-    else:
-        time.sleep(2)
-        uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning")
+            print(f"   Floating orb: ✗ {e}")
+
+    time.sleep(2)
+    uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning")
