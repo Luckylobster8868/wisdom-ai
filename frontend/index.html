@@ -2,6 +2,19 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8"/>
+<script>
+// FIRST script in head — runs before any CSS or DOM renders.
+// Adds widget-mode to <html> synchronously so CSS hides .app immediately.
+(function(){
+  var isWidget = location.search.indexOf('widget=1') !== -1
+    || location.href.indexOf('widget=1') !== -1;
+  if(!isWidget){ try{ isWidget = sessionStorage.getItem('wisdom_widget_mode')==='1'; }catch(e){} }
+  if(isWidget){
+    document.documentElement.classList.add('widget-mode');
+    try{ sessionStorage.setItem('wisdom_widget_mode','1'); }catch(e){}
+  }
+})();
+</script>
 <meta name="viewport" content="width=device-width,initial-scale=1.0,interactive-widget=resizes-content"/>
 <meta name="theme-color" content="#0a0a0a"/>
 <meta name="mobile-web-app-capable" content="yes"/>
@@ -398,21 +411,31 @@ textarea::placeholder{color:var(--text3)}
   transition:all .3s cubic-bezier(.34,1.2,.64,1);
   overflow:hidden;
 }
-body.widget-mode .jarvis-panel{
-  position:fixed;inset:0;width:100%;height:100%;max-height:100%;
-  border-radius:14px;transform:none;transform-origin:center;border:1px solid rgba(167,139,250,.3);
-  box-shadow:none;
-}
-body.widget-mode .app,
+html.widget-mode body > *:not(script):not(style),
 html.widget-mode .app,
-body.widget-mode .sidebar,
-body.widget-mode .sidebar-overlay,
-body.widget-mode .jarvis-orb,
-body.widget-mode .agent-popup,
-body.widget-mode .agent-cmd-modal,
-body.widget-mode .activity-panel,
-body.widget-mode .activity-toggle{
+html.widget-mode .sidebar,
+html.widget-mode .sidebar-overlay,
+html.widget-mode .jarvis-orb,
+html.widget-mode .agent-popup,
+html.widget-mode .agent-cmd-modal,
+html.widget-mode .activity-panel,
+html.widget-mode .activity-toggle{
   display:none !important;
+}
+html.widget-mode .jarvis-panel{
+  display:flex !important;
+  position:fixed !important;
+  inset:0 !important;
+  width:100% !important;
+  height:100% !important;
+  max-height:100% !important;
+  border-radius:0 !important;
+  transform:none !important;
+  opacity:1 !important;
+  pointer-events:all !important;
+  border:none !important;
+  box-shadow:none !important;
+  z-index:99999 !important;
 }
 .jarvis-panel.open{
   transform:scale(1) translateY(0);
