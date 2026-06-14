@@ -2231,22 +2231,18 @@ function agentToggleFloatingOrb(){
     : 'Hide the floating Wisdom orb on my desktop');
   sendMessage();
 }
-// Widget mode: detect ASAP (DOMContentLoaded) so nothing else can override it
+// Widget mode: detect ASAP so nothing else can override it
 (function(){
-  // Check URL param OR window is very small (390x580 = our orb panel size)
   const isWidget = new URLSearchParams(location.search).get('widget') === '1'
     || location.href.includes('widget=1')
-    || (window.outerWidth <= 420 && window.outerHeight <= 620 && window.outerWidth > 100);
+    || (function(){ try{ return sessionStorage.getItem('wisdom_widget_mode')==='1'; }catch(e){ return false; }})();
   if(!isWidget) return;
 
-  // Mark as widget immediately in sessionStorage so it persists if URL gets stripped
   try{ sessionStorage.setItem('wisdom_widget_mode','1'); }catch(e){}
-
-  // Apply class immediately so CSS kicks in before any paint
   document.documentElement.classList.add('widget-mode');
+
   document.addEventListener('DOMContentLoaded', function(){
     document.body.classList.add('widget-mode');
-    document.documentElement.classList.add('widget-mode');
     const panel = document.getElementById('jPanel');
     const orb   = document.getElementById('jOrb');
     if(panel){ panel.classList.add('open'); panel.style.cssText='display:flex!important'; }
@@ -2261,20 +2257,8 @@ function agentToggleFloatingOrb(){
   });
 })();
 
-// Also check sessionStorage in case URL param was stripped on reload
-(function(){
-  try{
-    if(sessionStorage.getItem('wisdom_widget_mode') !== '1') return;
-    document.documentElement.classList.add('widget-mode');
-  }catch(e){}
-})();
-
 window.addEventListener('load', () => {
-  const isWidget = new URLSearchParams(location.search).get('widget') === '1'
-    || location.href.includes('widget=1')
-    || (window.outerWidth <= 420 && window.outerHeight <= 620 && window.outerWidth > 100);
-  try{ if(sessionStorage.getItem('wisdom_widget_mode')==='1') isWidget || true; }catch(e){}
-  if(isWidget || document.documentElement.classList.contains('widget-mode')){
+  if(document.documentElement.classList.contains('widget-mode')){
     document.body.classList.add('widget-mode');
     jOpen = true;
     return;
