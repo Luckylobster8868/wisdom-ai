@@ -242,6 +242,17 @@ def _floating_orb_run_main_thread():
         else:
             browsers = ["brave-browser", "google-chrome", "chromium-browser"]
 
+        # Wipe session state so the URL param is always respected fresh
+        import shutil as _shutil
+        sess = os.path.join(_profile_dir, "Default", "Sessions")
+        if os.path.exists(sess):
+            try: _shutil.rmtree(sess)
+            except Exception: pass
+        last_sess = os.path.join(_profile_dir, "Default", "Last Session")
+        if os.path.exists(last_sess):
+            try: os.remove(last_sess)
+            except Exception: pass
+
         os.makedirs(_profile_dir, exist_ok=True)
         for browser in browsers:
             try:
@@ -254,6 +265,9 @@ def _floating_orb_run_main_thread():
                     "--disable-extensions",
                     "--no-first-run",
                     "--no-default-browser-check",
+                    "--disable-session-crashed-bubble",
+                    "--disable-restore-session-state",
+                    "--new-window",
                 ])
                 _panel_open[0] = True
                 root.after(0, lambda: _set_orb_active(True))
