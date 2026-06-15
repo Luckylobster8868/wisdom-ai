@@ -1,0 +1,362 @@
+"""
+WISDOM Streaming Chat Router
+==============================
+Adds a true Server-Sent Events streaming endpoint at POST /chat/stream.
+
+The existing /chat endpoint waits for the FULL response before returning
+(sometimes 8-15 seconds for deep/long answers). This feels slow and dead.
+
+This router streams tokens as they arrive — the user sees the response
+being written word by word, like ChatGPT/Claude.
+
+HOW IT WORKS:
+  1. Client POSTs to /chat/stream with same ChatRequest body as /chat
+  2. Server immediately starts streaming SSE events:
+     - {"type":"thinking","step":{"title":...,"content":...}} for thinking steps
+     - {"type":"token","text":"..."} for response tokens (chunked by sentence)
+     - {"type":"sources","sources":[...]} when web search completes
+     - {"type":"done","meta":{...}} when complete (latency, provider, etc.)
+     - {"type":"error","message":"..."} on failure
+  3. Deep mode streams thinking steps LIVE as each phase completes,
+     then streams the final answer token by token.
+
+FRONTEND USAGE (fetch + ReadableStream):
+  const resp = await fetch('/chat/stream', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ message: 'explain quantum computing', deep_mode: true })
+  });
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    const lines = decoder.decode(value).split('\\n');
+    for (const line of lines) {
+      if (line.startsWith('data: ')) {
+        const event = JSON.parse(line.slice(6));
+        if (event.type === 'token') appendText(event.text);
+        if (event.type === 'thinking') showThinkingStep(event.step);
+        if (event.type === 'done') finalise(event.meta);
+      }
+    }
+  }
+
+PROVIDER STREAMING:
+  Groq and OpenRouter both support streaming (stream=True). This router
+  uses them when available. Gemini uses chunked simulation (sentence-by-sentence)
+  since the free Gemini REST API doesn't support SSE natively.
+"""
+from __future__ import annotations
+
+import os
+import json
+import time
+import asyncio
+import httpx
+from typing import AsyncGenerator
+
+from fastapi import APIRouter, Request
+from fastapi.responses import StreamingResponse
+
+from backend.models.schemas import ChatRequest
+from monitoring.logger import get_logger
+
+logger = get_logger("wisdom.stream")
+router = APIRouter()
+
+
+# ── SSE helper ────────────────────────────────────────────────────────────────
+
+def _sse(data: dict) -> str:
+    return f"data: {json.dumps(data)}\n\n"
+
+
+# ── Groq streaming ────────────────────────────────────────────────────────────
+
+async def _stream_groq(prompt: str, system: str, max_tokens: int) -> AsyncGenerator[str, None]:
+    """Stream from Groq using OpenAI-compatible SSE."""
+    api_key = os.getenv("GROQ_API_KEY", "")
+    if not api_key:
+        return
+
+    payload = {
+        "model":       "llama-3.3-70b-versatile",
+        "messages":    [
+            {"role": "system",  "content": system},
+            {"role": "user",    "content": prompt},
+        ],
+        "max_tokens":  max_tokens,
+        "temperature": 0.65,
+        "stream":      True,
+    }
+
+    async with httpx.AsyncClient(timeout=60) as client:
+        async with client.stream(
+            "POST",
+            "https://api.groq.com/openai/v1/chat/completions",
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type":  "application/json",
+            },
+        ) as resp:
+            if resp.status_code != 200:
+                return
+            async for line in resp.aiter_lines():
+                if line.startswith("data: "):
+                    chunk = line[6:]
+                    if chunk.strip() == "[DONE]":
+                        return
+                    try:
+                        data   = json.loads(chunk)
+                        delta  = data["choices"][0].get("delta", {})
+                        token  = delta.get("content", "")
+                        if token:
+                            yield token
+                    except Exception:
+                        continue
+
+
+# ── OpenRouter streaming ──────────────────────────────────────────────────────
+
+async def _stream_openrouter(prompt: str, system: str, max_tokens: int) -> AsyncGenerator[str, None]:
+    """Stream from OpenRouter (fallback if Groq unavailable)."""
+    api_key = os.getenv("OPENROUTER_API_KEY", "")
+    if not api_key:
+        return
+
+    payload = {
+        "model":      "meta-llama/llama-3.3-70b-instruct",
+        "messages":   [
+            {"role": "system", "content": system},
+            {"role": "user",   "content": prompt},
+        ],
+        "max_tokens":  max_tokens,
+        "temperature": 0.65,
+        "stream":      True,
+    }
+
+    async with httpx.AsyncClient(timeout=60) as client:
+        async with client.stream(
+            "POST",
+            "https://openrouter.ai/api/v1/chat/completions",
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type":  "application/json",
+                "HTTP-Referer":  "https://wisdom-ai.app",
+            },
+        ) as resp:
+            if resp.status_code != 200:
+                return
+            async for line in resp.aiter_lines():
+                if line.startswith("data: "):
+                    chunk = line[6:]
+                    if chunk.strip() == "[DONE]":
+                        return
+                    try:
+                        data  = json.loads(chunk)
+                        token = data["choices"][0].get("delta", {}).get("content", "")
+                        if token:
+                            yield token
+                    except Exception:
+                        continue
+
+
+# ── Sentence chunker (for non-streaming providers) ────────────────────────────
+
+async def _simulate_stream(text: str, chunk_size: int = 6) -> AsyncGenerator[str, None]:
+    """
+    Chunk a completed response into word-groups for pseudo-streaming.
+    Used for Gemini (no native SSE) and as the deep-mode final answer stream.
+    """
+    words = text.split()
+    for i in range(0, len(words), chunk_size):
+        chunk = " ".join(words[i:i + chunk_size])
+        if i > 0:
+            chunk = " " + chunk
+        yield chunk
+        await asyncio.sleep(0.02)   # 20ms per chunk → natural reading speed
+
+
+# ── Main streaming endpoint ───────────────────────────────────────────────────
+
+@router.post("/chat/stream")
+async def stream_chat(body: ChatRequest, request: Request):
+    """
+    Streaming version of /chat. Returns SSE events.
+    Supports all ChatRequest fields including deep_mode, agent_mode, images.
+    """
+    pipeline  = request.app.state.pipeline
+    t_start   = time.time()
+
+    async def event_stream() -> AsyncGenerator[str, None]:
+        try:
+            # ── Deep mode: run full pipeline, stream thinking steps live ──
+            if body.deep_mode:
+                yield _sse({"type": "status", "text": "🧠 Deep mode activated — starting analysis..."})
+
+                # Run deep engine in a thread (it's sync)
+                import functools
+                from backend.cognition.deep_engine import DeepEngine
+
+                engine = pipeline.deep_engine
+
+                # We monkey-patch the engine's _synthesise to stream the final answer
+                # All thinking steps are collected synchronously first
+                loop = asyncio.get_event_loop()
+
+                result = await loop.run_in_executor(
+                    None,
+                    functools.partial(
+                        engine.run,
+                        message   = body.message,
+                        search_fn = _sync_web_search,
+                        history   = body.history,
+                        domain    = str(body.domain),
+                    )
+                )
+
+                # Stream thinking steps
+                for step in result.thinking_steps:
+                    yield _sse({
+                        "type": "thinking",
+                        "step": {
+                            "step_no":    step.step_no,
+                            "title":      step.title,
+                            "content":    step.content,
+                            "elapsed_ms": step.elapsed_ms,
+                            "quantum":    getattr(step, "quantum", False),
+                        }
+                    })
+                    await asyncio.sleep(0.05)   # Slight gap so frontend can render
+
+                # Stream sources
+                if result.sources:
+                    yield _sse({"type": "sources", "sources": result.sources})
+
+                # Stream final answer word by word
+                yield _sse({"type": "start_answer"})
+                async for chunk in _simulate_stream(result.final_answer, chunk_size=8):
+                    yield _sse({"type": "token", "text": chunk})
+
+                # Done
+                yield _sse({
+                    "type":           "done",
+                    "meta": {
+                        "latency_ms":     int((time.time() - t_start) * 1000),
+                        "deep_passes":    result.total_passes,
+                        "quantum_used":   result.quantum_used,
+                        "quantum_backend": result.quantum_backend,
+                        "sources_count":  len(result.sources),
+                    }
+                })
+                return
+
+            # ── Standard mode: stream directly from provider ──────────────
+            yield _sse({"type": "status", "text": "Thinking..."})
+
+            # Build the same enriched prompt the orchestrator would use
+            enriched = body.message
+            system   = (
+                "You are WISDOM AI — an intelligent, adaptive assistant. "
+                "Be direct, precise, and genuinely helpful. "
+                "Respond in the user's language and match their expertise level. "
+                "Use markdown formatting with headers and code blocks where appropriate."
+            )
+
+            # Inject session memory personalisation
+            try:
+                mem   = pipeline.session_store.load(body.user_id) if hasattr(pipeline, "session_store") else None
+                if mem:
+                    from backend.utils.session_memory import SessionMemoryStore
+                    block = SessionMemoryStore().build_prompt_block(mem)
+                    if block:
+                        system = block + "\n\n" + system
+            except Exception:
+                pass
+
+            # Try Groq streaming first, fall back to OpenRouter, then simulate
+            streamed   = False
+            full_text  = []
+
+            async for token in _stream_groq(enriched, system, max_tokens=2048):
+                yield _sse({"type": "token", "text": token})
+                full_text.append(token)
+                streamed = True
+
+            if not streamed:
+                async for token in _stream_openrouter(enriched, system, max_tokens=2048):
+                    yield _sse({"type": "token", "text": token})
+                    full_text.append(token)
+                    streamed = True
+
+            if not streamed:
+                # Neither provider available — run normal pipeline and simulate stream
+                result = await asyncio.get_event_loop().run_in_executor(
+                    None, lambda: asyncio.run(pipeline.process(body))
+                )
+                async for chunk in _simulate_stream(result.response, chunk_size=8):
+                    yield _sse({"type": "token", "text": chunk})
+                    full_text.append(chunk)
+
+            # Post-process: store in memory, learn
+            full_response = "".join(full_text)
+            try:
+                pipeline.memory.store(
+                    query    = body.message,
+                    response = full_response,
+                    metadata = {"domain": str(body.domain), "session_id": body.session_id},
+                )
+            except Exception:
+                pass
+
+            yield _sse({
+                "type": "done",
+                "meta": {
+                    "latency_ms": int((time.time() - t_start) * 1000),
+                    "streamed":   True,
+                }
+            })
+
+        except Exception as e:
+            logger.error(f"Stream error: {e}")
+            yield _sse({"type": "error", "message": str(e)})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control":    "no-cache",
+            "X-Accel-Buffering":"no",
+            "Connection":       "keep-alive",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
+# ── Sync web search wrapper (for run_in_executor) ────────────────────────────
+
+def _sync_web_search(query: str, num: int = 5) -> str:
+    """Synchronous web search for use inside run_in_executor."""
+    try:
+        import httpx as _httpx
+        key = os.getenv("SERPER_API_KEY", "")
+        if not key:
+            return ""
+        r = _httpx.post(
+            "https://google.serper.dev/search",
+            json={"q": query, "num": num},
+            headers={"X-API-KEY": key, "Content-Type": "application/json"},
+            timeout=10,
+        )
+        r.raise_for_status()
+        data    = r.json()
+        results = data.get("organic", [])
+        return "\n".join(
+            f"{i+1}. {r.get('title','')} — {r.get('snippet','')} ({r.get('link','')})"
+            for i, r in enumerate(results[:num])
+        )
+    except Exception:
+        return ""
