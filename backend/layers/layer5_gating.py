@@ -1,10 +1,22 @@
 """SENTIENT AI v2 — Layer 5: Context-Dependent Gating"""
-import re
+import re, math
 from dataclasses import dataclass
 from backend.models.schemas import Domain
 from monitoring.logger import get_logger
 
 logger = get_logger("sentient.gating")
+
+# Quantum VQC classifier — lazy import
+_quantum = None
+def _get_quantum():
+    global _quantum
+    if _quantum is None:
+        try:
+            from backend.cognition.quantum_optimizer import QuantumOptimizer
+            _quantum = QuantumOptimizer()
+        except Exception:
+            pass
+    return _quantum
 
 SIGNALS = {
     Domain.WEBDEV:  {"kw":["html","css","javascript","react","frontend","api","dom","tailwind","bootstrap","responsive","flexbox","cors","nginx","website"],"temp":0.6,"retrieval":"hybrid","verify":"high"},
@@ -41,9 +53,42 @@ class ContextGate:
             scores[domain] = score
         if not scores or max(scores.values()) == 0:
             return Domain.GENERAL, 0.0
-        best = max(scores, key=lambda d: scores[d])
+        best  = max(scores, key=lambda d: scores[d])
         total = sum(scores.values()) + 0.001
-        return best, min(scores[best] / total, 0.99)
+        conf  = min(scores[best] / total, 0.99)
+
+        # ── Quantum VQC tie-breaker ─────────────────────────────────────
+        # When two domains are close in score (conf < 0.5), ask the VQC
+        # for a second opinion. Its entanglement captures cross-domain
+        # signals that simple keyword counting misses.
+        if conf < 0.50:
+            qopt = _get_quantum()
+            if qopt:
+                try:
+                    r = qopt.classify_domain(message, shots=256)
+                    if r.value and r.value[0]["domain"] != "general":
+                        q_domain = r.value[0]["domain"]
+                        q_score  = r.value[0]["score"]
+                        if q_score > 0.40:
+                            # Map string back to Domain enum
+                            domain_map = {
+                                "webdev": Domain.WEBDEV, "coding":  Domain.CODING,
+                                "science":Domain.SCIENCE,"math":    Domain.MATH,
+                                "writing":Domain.WRITING,"data":    Domain.DATA,
+                                "general":Domain.GENERAL,
+                            }
+                            vqc_domain = domain_map.get(q_domain, Domain.GENERAL)
+                            # Blend: keep keyword best unless VQC strongly disagrees
+                            if vqc_domain != best and q_score > conf + 0.15:
+                                logger.debug(
+                                    f"VQC override: {best}→{vqc_domain} "
+                                    f"(kw_conf={conf:.2f}, vqc={q_score:.2f})"
+                                )
+                                return vqc_domain, min(q_score, 0.85)
+                except Exception:
+                    pass   # never crash gating — fall through to keyword result
+
+        return best, conf
 
     def _build(self, domain: Domain, conf: float) -> GateDecision:
         sig = SIGNALS.get(domain, SIGNALS[Domain.GENERAL])
