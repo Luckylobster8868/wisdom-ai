@@ -12,7 +12,9 @@ from backend.routers.health    import router as health_router
 from backend.routers.admin     import router as admin_router
 from backend.routers.documents import router as docs_router
 from backend.routers.generate  import router as generate_router
+from backend.routers.stream    import router as stream_router
 from backend.connectors        import router as connectors_router
+from backend.routers.agent_progress import router as agent_progress_router
 from monitoring.logger import get_logger, metrics
 
 logger = get_logger("sentient.main")
@@ -51,20 +53,19 @@ async def global_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"status": "error", "message": str(exc)})
 
 app.include_router(chat_router)
+app.include_router(stream_router)
 app.include_router(health_router)
 app.include_router(admin_router,  prefix="/admin")
 app.include_router(docs_router)
 app.include_router(generate_router)
 app.include_router(connectors_router, prefix="/connectors")
+app.include_router(agent_progress_router)
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
 @app.api_route("/", methods=["GET","HEAD"], include_in_schema=False)
-async def root(request: Request):
+async def root():
     from fastapi.responses import RedirectResponse, Response
-    # Preserve query string (e.g. ?widget=1) so it reaches index.html
-    qs = request.url.query
-    target = "/static/index.html" + (f"?{qs}" if qs else "")
-    return RedirectResponse(url=target, status_code=302)
+    return RedirectResponse(url="/static/index.html", status_code=302)
 
 @app.get("/app", include_in_schema=False)
 async def app_redirect():
