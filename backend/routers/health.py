@@ -14,6 +14,19 @@ async def health(request: Request) -> dict:
     p = request.app.state.pipeline
     ai_stats = p.get_ai_stats()
     agent_connected = bool(_os.getenv("DEVICE_AGENT_URL", ""))
+
+    cache_stats = {}
+    try:
+        cache_stats = p.smart_cache.stats()
+    except Exception:
+        pass
+
+    quantum_status = {}
+    try:
+        quantum_status = p.deep_engine.quantum.backend_status()
+    except Exception:
+        pass
+
     return {
         "status":          "online" if cfg.app.active else "maintenance",
         "version":         cfg.app.version,
@@ -23,6 +36,8 @@ async def health(request: Request) -> dict:
         "kb_facts":        ai_stats["knowledge_base"]["total_facts"],
         "uptime_seconds":  int(time.time() - _start),
         "agent_connected": agent_connected,
+        "smart_cache":     cache_stats,
+        "quantum":         quantum_status,
     }
 
 @router.get("/providers")
