@@ -11,3 +11,4 @@ httpx==0.25.2
 httpcore==1.*
 duckduckgo-search==6.2.6
 Pillow==10.4.0
+qiskit>=2.4 qiskit-aer>=0.17 qiskit-ibm-runtime>=0.47
