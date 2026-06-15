@@ -23,6 +23,7 @@ class ChatRequest(BaseModel):
     context:    Optional[str] = Field(default=None, max_length=2000)
     stream:     bool   = False
     agent_mode: bool   = Field(default=False, description="Enable Jarvis agent with tools")
+    deep_mode:  bool   = Field(default=False, description="Enable Deep Thinking + Deep Research pipeline")
     image_b64:  Optional[str] = Field(default=None, description="Base64 encoded image")
     image_url:  Optional[str] = Field(default=None, description="URL of image to analyze")
     file_url:   Optional[str] = Field(default=None, description="URL to fetch and include")
@@ -88,6 +89,15 @@ class ChatResponse(BaseModel):
     images:             List[dict] = []   # [{url, title, source}] from image search
     searched:           bool       = False
     sources:            List[dict] = []   # [{title, url, snippet}] from web search
+    # Deep Thinking + Deep Research
+    thinking_steps:     List[dict] = []   # [{step_no, title, content, elapsed_ms, quantum}]
+    deep_passes:        int        = 0    # total LLM calls in deep pipeline
+    deep_mode:          bool       = False
+    quantum_used:       bool       = False   # True if a quantum circuit ran this request
+    quantum_backend:    str        = ""      # "ibm_quantum:ibm_brisbane" | "aer_simulator" | "classical"
+    # UX extras
+    chat_title:         str        = ""      # auto-generated sidebar title (first turn only)
+    cache_hit:          bool       = False   # True when served from smart semantic cache
 
 class HealthResponse(BaseModel):
     status:         str
