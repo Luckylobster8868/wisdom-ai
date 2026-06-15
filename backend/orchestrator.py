@@ -41,6 +41,11 @@ from backend.cognition.belief_revision import BeliefRevisionEngine
 from backend.cognition.reflection import ReflectionEngine
 from backend.cognition.tone_adapter import ToneAdapter
 from backend.cognition.conversation_tracker import ConversationTracker
+from backend.cognition.deep_engine import DeepEngine
+from backend.cognition.quantum_optimizer import QuantumOptimizer
+from backend.utils.smart_cache import SmartSemanticCache
+from backend.utils.session_memory import SessionMemoryStore
+from backend.utils.auto_titler import generate_title
 from backend.reasoning.analogy import AnalogyEngine
 from backend.reasoning.hypothesis import HypothesisGenerator
 from backend.reasoning.engine import ReasoningEngine
@@ -934,6 +939,9 @@ class SentientPipelineV2:
         self.tone_adapter    = ToneAdapter(self.kb)
         self.conv_tracker    = ConversationTracker()
         self.router          = get_router()
+        self.deep_engine     = DeepEngine(self.router)
+        self.smart_cache     = SmartSemanticCache()
+        self.session_store   = SessionMemoryStore()
         self.parallel        = RefinementPipeline(self.router)
         self.groq            = GroqClient()
         self.planner         = WorldModelPlanner(self.groq)
@@ -966,7 +974,11 @@ class SentientPipelineV2:
 
     async def process(self, request: ChatRequest) -> ChatResponse:
         t_start  = time.time()
-        rid      = str(uuid.uuid4())[:8]
+        # QRNG response ID — true quantum randomness (falls back to uuid4 if no qiskit)
+        try:
+            rid = self.deep_engine.quantum.generate_random_id(32)
+        except Exception:
+            rid = str(uuid.uuid4())[:8]
         timings: dict = {}
         self._interaction_count += 1
         metrics.increment("requests_total")
@@ -1059,6 +1071,56 @@ class SentientPipelineV2:
         timings["multimodal"] = int((time.time() - t0) * 1000)
 
 
+        # ── SMART SEMANTIC CACHE ───────────────────────────────────────────
+        # Check before any API call. Skipped for deep_mode and agent_mode
+        # (deep = user wants fresh analysis; agent = actions have side effects).
+        if not request.deep_mode and not request.agent_mode:
+            t0        = time.time()
+            cache_hit = self.smart_cache.get(enriched, domain=str(request.domain))
+            timings["cache_lookup"] = int((time.time() - t0) * 1000)
+            if cache_hit:
+                logger.info(f"Smart cache HIT: {enriched[:60]}")
+                metrics.increment("cache_hits")
+                _title = ""
+                try:
+                    ctx = self.conv_tracker.get_or_create(request.session_id)
+                    if ctx.turn_count == 0:
+                        _title = generate_title(request.message, self.router)
+                except Exception:
+                    pass
+                return ChatResponse(
+                    status        = ResponseStatus.OK,
+                    response      = cache_hit,
+                    response_id   = rid,
+                    verified      = True,
+                    latency_ms    = ms(),
+                    layer_timings = timings,
+                    domain        = str(request.domain),
+                    provider_used = "smart_cache",
+                    cache_hit     = True,
+                    chat_title    = _title,
+                )
+
+        # ── SESSION MEMORY — inject persistent user profile ────────────────
+        t0 = time.time()
+        try:
+            _user_mem  = self.session_store.load(request.user_id)
+            _mem_block = self.session_store.build_prompt_block(_user_mem)
+            if _mem_block:
+                enriched = f"{_mem_block}\n\n{enriched}"
+        except Exception as e:
+            logger.debug(f"Session memory skipped: {e}")
+        timings["session_memory"] = int((time.time() - t0) * 1000)
+
+        # ── Auto-title (first turn only) ───────────────────────────────────
+        _auto_title = ""
+        try:
+            _ctx = self.conv_tracker.get_or_create(request.session_id)
+            if _ctx.turn_count == 0:
+                _auto_title = generate_title(request.message, self.router)
+        except Exception:
+            pass
+
         # ── DEVICE CONTROL ──────────────────────────────────────────────────
         if _needs_device_action(request.message):
             t0 = time.time()
@@ -1113,6 +1175,90 @@ class SentientPipelineV2:
                 multimodal     = is_mm,
                 provider_used  = self.router.get_primary_provider(),
             )
+
+        # ══════════════════════════════════════════════════════════════════
+        # DEEP THINKING + DEEP RESEARCH PIPELINE
+        # Activated when request.deep_mode=True.
+        # 8-phase pipeline: classify → research (quantum-ranked) →
+        # decompose → analyse (Grover-ordered) → verify → alternatives
+        # → risk scan → final synthesis.
+        # Uses same provider router as everything else — 24/7 online.
+        # ══════════════════════════════════════════════════════════════════
+        if request.deep_mode:
+            t0 = time.time()
+            logger.info(f"Deep mode activated: {enriched[:80]}")
+            try:
+                deep_result = self.deep_engine.run(
+                    message   = enriched,
+                    search_fn = _web_search,
+                    history   = request.history,
+                    domain    = str(request.domain),
+                )
+                timings["deep_engine"] = int((time.time() - t0) * 1000)
+
+                self.memory.store(
+                    query    = request.message,
+                    response = deep_result.final_answer,
+                    metadata = {"domain": str(request.domain), "mode": "deep",
+                                "passes": deep_result.total_passes,
+                                "session_id": request.session_id},
+                )
+                self.learner.learn_from_interaction(
+                    user_message = request.message,
+                    ai_response  = deep_result.final_answer,
+                    domain       = str(request.domain),
+                    user_id      = request.user_id,
+                    session_id   = request.session_id,
+                    verified     = True,
+                )
+                try:
+                    self.session_store.update(
+                        user_id      = request.user_id,
+                        user_message = request.message,
+                        ai_response  = deep_result.final_answer,
+                        domain       = str(request.domain),
+                        quality      = 8.0,
+                    )
+                except Exception:
+                    pass
+
+                steps_out = [
+                    {"step_no": s.step_no, "title": s.title,
+                     "content": s.content, "elapsed_ms": s.elapsed_ms,
+                     "quantum": getattr(s, "quantum", False)}
+                    for s in deep_result.thinking_steps
+                ]
+                images = []
+                try:
+                    from backend.utils.image_search import get_topic_images
+                    images = get_topic_images(request.message, deep_result.final_answer)
+                except Exception:
+                    pass
+
+                metrics.increment("requests_successful")
+                return ChatResponse(
+                    status          = ResponseStatus.OK,
+                    response        = deep_result.final_answer,
+                    response_id     = rid,
+                    verified        = True,
+                    latency_ms      = ms(),
+                    layer_timings   = timings,
+                    domain          = str(request.domain),
+                    provider_used   = self.router.get_primary_provider(),
+                    multimodal      = is_mm,
+                    images          = images,
+                    searched        = bool(deep_result.sources),
+                    sources         = deep_result.sources,
+                    thinking_steps  = steps_out,
+                    deep_passes     = deep_result.total_passes,
+                    deep_mode       = True,
+                    quantum_used    = getattr(deep_result, "quantum_used", False),
+                    quantum_backend = getattr(deep_result, "quantum_backend", ""),
+                    chat_title      = _auto_title,
+                )
+            except Exception as e:
+                logger.error(f"Deep engine failed: {e} — falling through to standard pipeline")
+                timings["deep_engine_error"] = int((time.time() - t0) * 1000)
 
         # ══════════════════════════════════════════════════════════════════
         # STANDARD PIPELINE
@@ -1492,6 +1638,26 @@ class SentientPipelineV2:
         except Exception:
             pass
 
+        # Store in smart cache (only quality-verified responses)
+        try:
+            if verify_score >= 6 and len(final_response.split()) > 15:
+                self.smart_cache.set(request.message, final_response,
+                                     domain=str(domain))
+        except Exception:
+            pass
+
+        # Update persistent session memory
+        try:
+            self.session_store.update(
+                user_id      = request.user_id,
+                user_message = request.message,
+                ai_response  = final_response,
+                domain       = str(domain),
+                quality      = float(verify_score),
+            )
+        except Exception:
+            pass
+
         return ChatResponse(
             status             = ResponseStatus.OK,
             response           = final_response,
@@ -1509,6 +1675,7 @@ class SentientPipelineV2:
             images             = images,
             searched           = bool(web_context),
             sources            = _last_search_sources[:6] if web_context else [],
+            chat_title         = _auto_title,
         )
 
     # ══════════════════════════════════════════════════════════════════════════
