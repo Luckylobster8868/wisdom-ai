@@ -67,6 +67,18 @@ import requests
 from backend.config import cfg, Limits
 from monitoring.logger import get_logger, metrics
 
+# Quantum optimizer — lazy import (works without qiskit installed)
+_quantum_opt = None
+def _get_quantum():
+    global _quantum_opt
+    if _quantum_opt is None:
+        try:
+            from backend.cognition.quantum_optimizer import QuantumOptimizer
+            _quantum_opt = QuantumOptimizer()
+        except Exception:
+            pass
+    return _quantum_opt
+
 logger = get_logger("sentient.router")
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -583,9 +595,11 @@ class TeacherStudentPipeline:
                 "quality":     score,
                 "domain":      domain,
                 "timestamp":   time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                "_id":         hashlib.md5(
-                    f"{prompt[:100]}{response[:100]}".encode()
-                ).hexdigest()[:12],
+                "_id":         (
+                    _get_quantum().generate_random_id(48)
+                    if _get_quantum() else
+                    hashlib.md5(f"{prompt[:100]}{response[:100]}".encode()).hexdigest()[:12]
+                ),
             }
             self._buffer.append(example)
             metrics.increment("teacher_examples_collected")
@@ -683,6 +697,15 @@ class TeacherStudentPipeline:
                         continue
 
             candidates.sort(key=lambda x: x.get("_score", 0), reverse=True)
+            # ── Quantum training selector: maximise quality × diversity ──
+            qopt = _get_quantum()
+            if qopt and len(candidates) > top_k:
+                try:
+                    candidates = qopt.select_training_examples(
+                        candidates, top_k=min(top_k * 3, len(candidates))
+                    )
+                except Exception:
+                    pass   # fall through to classical sort
             return candidates[:top_k]
         except OSError:
             return []
