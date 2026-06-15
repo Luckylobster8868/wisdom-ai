@@ -8,6 +8,18 @@ from monitoring.logger import get_logger, metrics
 
 logger = get_logger("sentient.memory")
 
+# Quantum re-ranking — lazy import so memory works even without qiskit
+_quantum = None
+def _get_quantum():
+    global _quantum
+    if _quantum is None:
+        try:
+            from backend.cognition.quantum_optimizer import QuantumOptimizer
+            _quantum = QuantumOptimizer()
+        except Exception:
+            pass
+    return _quantum
+
 class KnowledgeGraph:
     def __init__(self):
         self.entity_to_docs: dict[str, set] = defaultdict(set)
@@ -132,6 +144,13 @@ class HippoRAG:
                     except Exception: pass
                 results.sort(key=lambda x: x["score"], reverse=True)
                 metrics.increment("memory_retrievals")
+                # ── Quantum re-ranking: surface the most relevant chunk first
+                qopt = _get_quantum()
+                if qopt and len(results) > 1:
+                    try:
+                        results = qopt.rank_memory_chunks(results, query=query)
+                    except Exception:
+                        pass   # keep classical ordering on any quantum error
                 return results[:top_k]
         except Exception as e: logger.error(f"Retrieve failed: {e}")
         return []
