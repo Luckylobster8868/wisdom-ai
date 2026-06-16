@@ -43,6 +43,7 @@ from backend.cognition.tone_adapter import ToneAdapter
 from backend.cognition.conversation_tracker import ConversationTracker
 from backend.cognition.deep_engine import DeepEngine
 from backend.cognition.quantum_optimizer import QuantumOptimizer
+from backend.cognition.quantum_tasks import QuantumTaskEngine
 from backend.utils.smart_cache import SmartSemanticCache
 from backend.utils.session_memory import SessionMemoryStore
 from backend.utils.auto_titler import generate_title
@@ -260,6 +261,115 @@ def _needs_search(message: str) -> bool:
     )
 
 
+
+
+def _detect_quantum_task(message: str) -> dict | None:
+    """
+    Detect if the user wants to run a quantum experiment.
+    Returns a task dict {task_type, params, shots} or None.
+
+    Trigger phrases → mapped task type:
+      "run bell state / entanglement demo"       → bell_state
+      "grover search for item X in N qubits"     → grover_search
+      "generate quantum random numbers / QRNG"   → qrng
+      "quantum fourier transform / QFT"          → quantum_fourier_transform
+      "simulate hydrogen molecule / VQE"         → vqe_hydrogen
+      "qaoa / max-cut / graph optimization"      → qaoa_maxcut
+      "phase estimation"                         → phase_estimation
+      "superdense coding / send 2 bits"          → superdense_coding
+      "run my quantum circuit / custom qasm"     → custom (needs qasm param)
+    """
+    import re
+    msg = message.lower().strip()
+
+    # Must contain a quantum trigger word to avoid false positives
+    quantum_triggers = [
+        "quantum", "qubit", "qrng", "qft", "qaoa", "vqe",
+        "grover", "bell state", "entanglement", "superposition",
+        "run quantum", "quantum experiment", "quantum circuit",
+        "quantum computer", "ibm quantum", "superdense"
+    ]
+    if not any(t in msg for t in quantum_triggers):
+        return None
+
+    # Also must have an action verb or explicit run intent
+    action_triggers = [
+        "run", "execute", "simulate", "perform", "demo", "show",
+        "generate", "compute", "calculate", "try", "test", "do"
+    ]
+    if not any(t in msg for t in action_triggers):
+        # Allow pure noun phrases for these known task keywords
+        if not any(t in msg for t in ["qft", "qaoa", "vqe", "bell state",
+                                       "grover", "qrng", "superdense"]):
+            return None
+
+    # ── Match specific task types ──────────────────────────────────────────
+
+    # Bell state / entanglement
+    if any(p in msg for p in ["bell state", "bell pair", "entanglement demo",
+                                "entangled qubits", "quantum entanglement"]):
+        return {"task_type": "bell_state", "params": {}, "shots": 1024}
+
+    # Grover search
+    if any(p in msg for p in ["grover", "quantum search", "amplitude amplification"]):
+        params = {}
+        m = re.search(r"(\d+)\s*qubits?", msg)
+        if m: params["n_qubits"] = min(int(m.group(1)), 5)
+        m = re.search(r"(?:target|item|find|search for)\s*[:\s]\s*(\d+)", msg)
+        if m: params["target"] = int(m.group(1))
+        return {"task_type": "grover_search", "params": params, "shots": 1024}
+
+    # QRNG
+    if any(p in msg for p in ["qrng", "quantum random", "random number",
+                                "true random", "quantum rng"]):
+        params = {}
+        m = re.search(r"(\d+)\s*bits?", msg)
+        if m: params["n_bits"] = min(int(m.group(1)), 20)
+        return {"task_type": "qrng", "params": params, "shots": 1}
+
+    # QFT
+    if any(p in msg for p in ["qft", "quantum fourier", "fourier transform"]):
+        params = {}
+        m = re.search(r"(\d+)\s*qubits?", msg)
+        if m: params["n_qubits"] = min(int(m.group(1)), 5)
+        return {"task_type": "quantum_fourier_transform", "params": params, "shots": 1024}
+
+    # VQE hydrogen
+    if any(p in msg for p in ["vqe", "hydrogen", "h2 molecule", "variational quantum",
+                                "quantum chemistry", "molecular simulation"]):
+        return {"task_type": "vqe_hydrogen", "params": {}, "shots": 1024}
+
+    # QAOA max-cut
+    if any(p in msg for p in ["qaoa", "max-cut", "maxcut", "graph optimization",
+                                "graph optimisation", "graph partition"]):
+        params = {}
+        m = re.search(r"(\d+)\s*nodes?", msg)
+        if m: params["n_nodes"] = min(int(m.group(1)), 6)
+        return {"task_type": "qaoa_maxcut", "params": params, "shots": 1024}
+
+    # Phase estimation
+    if any(p in msg for p in ["phase estimation", "quantum phase", "eigenvalue"]):
+        params = {}
+        m = re.search(r"(\d+)\s*(?:counting\s*)?qubits?", msg)
+        if m: params["n_counting"] = min(int(m.group(1)), 4)
+        return {"task_type": "phase_estimation", "params": params, "shots": 1024}
+
+    # Superdense coding
+    if any(p in msg for p in ["superdense", "dense coding", "send 2 bits",
+                                "two bits", "quantum communication"]):
+        params = {}
+        bits = re.findall(r"\b([01])\b", msg)
+        if len(bits) >= 2:
+            params["bit1"] = int(bits[0])
+            params["bit2"] = int(bits[1])
+        return {"task_type": "superdense_coding", "params": params, "shots": 1024}
+
+    # Generic quantum experiment — run bell state as default demo
+    if any(p in msg for p in ["quantum experiment", "run quantum", "quantum demo",
+                                "try quantum", "quantum computer do"]):
+        return {"task_type": "bell_state", "params": {}, "shots": 1024}
+
+    return None
 
 
 def _needs_device_action(message: str) -> bool:
@@ -940,6 +1050,7 @@ class SentientPipelineV2:
         self.conv_tracker    = ConversationTracker()
         self.router          = get_router()
         self.deep_engine     = DeepEngine(self.router)
+        self.quantum_tasks   = QuantumTaskEngine()
         self.smart_cache     = SmartSemanticCache()
         self.session_store   = SessionMemoryStore()
         self.parallel        = RefinementPipeline(self.router)
@@ -1070,6 +1181,54 @@ class SentientPipelineV2:
 
         timings["multimodal"] = int((time.time() - t0) * 1000)
 
+
+        # ── QUANTUM TASK INTENT ────────────────────────────────────────────
+        # Detect when the user wants to run a quantum experiment and
+        # execute it directly, returning results inline in the chat.
+        _qt = _detect_quantum_task(request.message)
+        if _qt:
+            t0 = time.time()
+            logger.info(f"Quantum task intent: {_qt['task_type']}")
+            try:
+                job = self.quantum_tasks.run_task_sync(
+                    task_type = _qt["task_type"],
+                    params    = _qt["params"],
+                    shots     = _qt.get("shots", 1024),
+                    timeout   = 90,
+                )
+                if job.status == "COMPLETED" and job.interpretation:
+                    resp = (
+                        f"⚛️ **Quantum Job Complete** — `{job.task_type}` "
+                        f"on `{job.backend}`\n\n"
+                        f"{job.interpretation}\n\n"
+                        f"**Job ID:** `{job.job_id}`  |  "
+                        f"**Qubits:** {job.n_qubits}  |  "
+                        f"**Shots:** {job.shots}  |  "
+                        f"**Time:** {round((job.completed_at or t0) - job.submitted_at, 1)}s\n\n"
+                        f"You can check full results any time at `/quantum/result/{job.job_id}`"
+                    )
+                else:
+                    resp = (
+                        f"⚛️ Quantum job submitted: `{job.job_id}`\n"
+                        f"Status: `{job.status}`\n"
+                        f"Poll `/quantum/status/{job.job_id}` for updates."
+                    )
+                timings["quantum_task"] = int((time.time() - t0) * 1000)
+                metrics.increment("requests_successful")
+                return ChatResponse(
+                    status        = ResponseStatus.OK,
+                    response      = resp,
+                    response_id   = rid,
+                    verified      = True,
+                    latency_ms    = ms(),
+                    layer_timings = timings,
+                    domain        = "science",
+                    provider_used = job.backend,
+                    chat_title    = f"Quantum: {job.task_type.replace('_',' ').title()}",
+                )
+            except Exception as e:
+                logger.error(f"Quantum task failed inline: {e}")
+                # Fall through to standard pipeline
 
         # ── SMART SEMANTIC CACHE ───────────────────────────────────────────
         # Check before any API call. Skipped for deep_mode and agent_mode
