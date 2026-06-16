@@ -1895,28 +1895,13 @@ function _contSend(text){
 
 // ── Agent voice mode — direct action dispatch ─────────────
 const _AV_PATTERNS=[
-  {re:/open (.+)/i,                      act:"open_app",        p:m=>({app:m[1].trim()})},
-  {re:/close (.+)/i,                     act:"close_window",    p:m=>({app:m[1].trim()})},
-  {re:/(?:search|find) (.+?) (?:on|in) (.+)/i, act:"browser_task", p:m=>({url:"https://"+m[2].trim()+".com",goal:"search for "+m[1].trim()})},
-  {re:/(?:go to|navigate to|open) (https?:\/\/.+)/i, act:"browser_task", p:m=>({url:m[1].trim(),goal:"open page"})},
-  {re:/(?:play|put on|start playing) (.+)/i, act:"browser_continue", p:m=>({goal:"play "+m[1].trim()})},
-  {re:/(?:pause|stop) (?:the )?(?:video|music|song|playback)/i, act:"media_control", p:()=>({cmd:"play_pause"})},
-  {re:/(?:next|skip) (?:song|track|video)/i, act:"media_control", p:()=>({cmd:"next_track"})},
-  {re:/(?:previous|last) (?:song|track)/i, act:"media_control",  p:()=>({cmd:"prev_track"})},
-  {re:/volume up/i,                      act:"system_volume",   p:()=>({cmd:"up",steps:3})},
-  {re:/volume down/i,                    act:"system_volume",   p:()=>({cmd:"down",steps:3})},
-  {re:/mute/i,                           act:"system_volume",   p:()=>({cmd:"mute"})},
-  {re:/fullscreen/i,                     act:"fullscreen",      p:()=>({mode:"toggle"})},
-  {re:/minimize/i,                       act:"minimize_window", p:()=>({})},
-  {re:/scroll down(?: (.+))?/i,          act:"scroll",          p:m=>({direction:"down",amount:m[1]||"medium"})},
-  {re:/scroll up(?: (.+))?/i,            act:"scroll",          p:m=>({direction:"up",  amount:m[1]||"medium"})},
-  {re:/(?:take|capture) (?:a )?screenshot/i, act:"screenshot",  p:()=>({})},
-  {re:/type (.+)/i,                      act:"type_text",       p:m=>({text:m[1].trim()})},
-  {re:/(?:press|hit) (.+)/i,             act:"press_key",       p:m=>({key:m[1].trim()})},
-  {re:/click (?:on )?(.+)/i,             act:"browser_continue",p:m=>({goal:"click on "+m[1].trim()})},
-  {re:/(?:fast forward|skip ahead)(?: (\d+) seconds?)?/i, act:"media_control", p:m=>({cmd:"seek_forward",seconds:parseInt(m[1]||10)})},
-  {re:/(?:rewind|go back)(?: (\d+) seconds?)?/i, act:"media_control", p:m=>({cmd:"seek_back",seconds:parseInt(m[1]||10)})},
+  {re:/episode (\d+)/i, act:"browser_continue", p:function(m){return {goal:"click episode "+m[1]+" in the episode list, then play it"};}},
+  {re:/next episode/i, act:"browser_continue", p:function(){return {goal:"click the Next button or next episode in the episode list, play it"};}},
+  {re:/(?:change|try|switch)(?: to)?(?:\s+(?:another|different|next))?\s+server/i, act:"browser_continue", p:function(){return {goal:"click a different server button from the one currently highlighted"};}},
+  {re:/^sub(?:titles?)?$/i, act:"browser_continue", p:function(){return {goal:"click the SUB tab in the server selection area"};}},
+  {re:/^(?:dub|dubbed)$/i, act:"browser_continue", p:function(){return {goal:"click the DUB tab in the server selection area"};}},
 ];
+
 
 async function _agentVoiceExecute(text){
   showToast("🎙 "+text.slice(0,50));
@@ -2224,7 +2209,7 @@ function jAddAI(text){
   _ttsSpeak(text);
 }
 
-unction jShowTyping(){
+function jShowTyping(){
   const msgs = document.getElementById("jMsgs");
   const d = document.createElement("div"); d.className = "jp-typing";
   d.innerHTML = "<span></span><span></span><span></span>";
