@@ -1559,21 +1559,417 @@ async function sendFeedback(rid,rating,up,dn){
 function scrollBot(){const m=document.getElementById("msgs");m.scrollTop=m.scrollHeight;}
 function showToast(msg){const t=document.getElementById("toast");t.textContent=msg;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),3000);}
 
+
+// ── TTS — Humanised voice layer ─────────────────────────────────────
+// Two-tier approach:
+//   Tier 1: ElevenLabs neural TTS (if API key set) — genuinely human
+//   Tier 2: Web Speech Synthesis with deep humanisation pass
+//            (prosody shaping, breath pauses, emotion markers, natural
+//             filler removal, sentence rhythm) — dramatically better
+//            than raw SpeechSynthesis output
+
+let _ttsEnabled  = true;
+let _ttsSpeaking = false;
+let _ttsQueue    = [];
+let _ttsVoice    = null;
+let _ttsRate     = 1.0;
+let _ttsPitch    = 1.0;
+let _ttsElevenKey = localStorage.getItem('wisdom_eleven_key') || '';
+let _ttsElevenVoice = localStorage.getItem('wisdom_eleven_voice') || 'Rachel'; // natural female
+
+// ── Voice init — pick best available browser voice ────────────────
+function _ttsInit(){
+  if(!('speechSynthesis' in window)) return;
+  const pick = () => {
+    const voices = speechSynthesis.getVoices();
+    // Ranked by naturalness — Google Neural > Microsoft Neural > Apple > generic
+    const pref = [
+      'Google UK English Female','Google US English Female',
+      'Microsoft Aria Online (Natural)','Microsoft Jenny Online (Natural)',
+      'Microsoft Sonia Online (Natural)','Microsoft Zira',
+      'Samantha','Karen','Moira','Tessa','Fiona'
+    ];
+    for(const name of pref){
+      const v = voices.find(v => v.name === name);
+      if(v){ _ttsVoice = v; return; }
+    }
+    // Fallback — any English voice
+    _ttsVoice = voices.find(v => v.lang.startsWith('en-GB'))
+             || voices.find(v => v.lang.startsWith('en-US'))
+             || voices.find(v => v.lang.startsWith('en'))
+             || voices[0] || null;
+  };
+  speechSynthesis.onvoiceschanged = pick;
+  pick();
+}
+_ttsInit();
+
+// ── Humanisation pass — transform raw AI text into natural speech ──
+// This is the core of the "human feel":
+// 1. Detect emotional tone → adjust rate/pitch
+// 2. Add natural micro-pauses (commas, dashes, brackets)
+// 3. Expand contractions (AI avoids them, humans use them)
+// 4. Remove hollow AI phrases that sound robotic when spoken
+// 5. Insert breath markers (long sentences get a mid-break)
+// 6. Convert lists to natural spoken form
+// 7. Strip markdown/code/URLs
+function _humanise(text){
+  let t = text;
+
+  // Strip markdown / code / URLs
+  t = t.replace(/```[\s\S]*?```/g, 'code block');
+  t = t.replace(/`([^`]+)`/g, '$1');
+  t = t.replace(/\*\*(.+?)\*\*/g, '$1');
+  t = t.replace(/\*(.+?)\*/g, '$1');
+  t = t.replace(/#{1,4} /g, '');
+  t = t.replace(/https?:\/\/\S+/g, 'the link');
+  t = t.replace(/<[^>]+>/g, '');
+
+  // Remove hollow AI openers (they sound terrible spoken)
+  t = t.replace(/^(Certainly!|Absolutely!|Of course!|Sure!|Great question!|That's a great question!|I'd be happy to|I'm glad you asked|As an AI,?|As a language model,?)\s*/i, '');
+
+  // Expand contractions — humans say "it's", "don't", "I'm"
+  const contractions = [
+    [/\bI am\b/g,"I'm"],[/\bI have\b/g,"I've"],[/\bI will\b/g,"I'll"],
+    [/\bI would\b/g,"I'd"],[/\bdo not\b/g,"don't"],[/\bdoes not\b/g,"doesn't"],
+    [/\bdid not\b/g,"didn't"],[/\bcannot\b/g,"can't"],[/\bcould not\b/g,"couldn't"],
+    [/\bwould not\b/g,"wouldn't"],[/\bshould not\b/g,"shouldn't"],
+    [/\bwill not\b/g,"won't"],[/\bit is\b/g,"it's"],[/\bthat is\b/g,"that's"],
+    [/\bthere is\b/g,"there's"],[/\bthey are\b/g,"they're"],[/\bwe are\b/g,"we're"],
+    [/\byou are\b/g,"you're"],[/\bhe is\b/g,"he's"],[/\bshe is\b/g,"she's"],
+  ];
+  for(const [re,rep] of contractions) t = t.replace(re, rep);
+
+  // Convert numbered/bullet lists to natural spoken form
+  t = t.replace(/^\s*[\*\-•]\s+/gm, '— ');
+  t = t.replace(/^\s*\d+\.\s+/gm, '');
+
+  // Long dash / em-dash → natural pause
+  t = t.replace(/—/g, ', ');
+  t = t.replace(/\s*--\s*/g, ', ');
+
+  // Brackets/parentheses → brief asides (comma pause)
+  t = t.replace(/\(([^)]+)\)/g, ', $1,');
+
+  // Sentence breath: if a sentence > 20 words, split at a natural comma
+  t = t.replace(/([^.!?]*[,;][^.!?]{15,}[.!?])/g, (m) => {
+    // Insert a soft pause signal we'll use in utterance splitting
+    return m.replace(/;/g, '.');
+  });
+
+  // Clean up extra spaces/punctuation artifacts
+  t = t.replace(/,\s*,/g, ',');
+  t = t.replace(/\s{2,}/g, ' ');
+  t = t.trim();
+
+  return t;
+}
+
+// ── Emotional tone detection → voice adjustment ──────────────────
+// Changes pitch/rate subtly to match the content's mood.
+function _detectTone(text){
+  const lower = text.toLowerCase();
+  if(/sorry|apologise|unfortunately|sad|regret/.test(lower))
+    return {rate:0.92, pitch:0.93};  // softer, slower
+  if(/exciting|amazing|great|fantastic|love|brilliant|incredible/.test(lower))
+    return {rate:1.08, pitch:1.05};  // brighter, slightly faster
+  if(/careful|warning|important|critical|danger/.test(lower))
+    return {rate:0.97, pitch:0.97};  // measured, serious
+  if(/funny|haha|joke|lol|hilarious/.test(lower))
+    return {rate:1.05, pitch:1.03};  // lighter
+  return {rate:_ttsRate, pitch:_ttsPitch}; // neutral
+}
+
+// ── ElevenLabs neural TTS (Tier 1) ───────────────────────────────
+async function _ttsElevenSpeak(text){
+  if(!_ttsElevenKey) return false;
+  try{
+    const voiceMap = {
+      'Rachel':'21m00Tcm4TlvDq8ikWAM',
+      'Bella':'EXAVITQu4vr4xnSDxMaL',
+      'Antoni':'ErXwobaYiN019PkySvjV',
+      'Josh':'TxGEqnHWrfWFTfGW9XjX',
+    };
+    const voiceId = voiceMap[_ttsElevenVoice] || voiceMap['Rachel'];
+    const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}/stream`,{
+      method:'POST',
+      headers:{'xi-api-key':_ttsElevenKey,'Content-Type':'application/json'},
+      body:JSON.stringify({
+        text: _humanise(text),
+        model_id:'eleven_turbo_v2',
+        voice_settings:{stability:0.45, similarity_boost:0.82, style:0.35, use_speaker_boost:true}
+      })
+    });
+    if(!r.ok) return false;
+    const blob = await r.blob();
+    const url  = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    _ttsSpeaking = true; _updateTTSUI();
+    audio.onended = () => {
+      URL.revokeObjectURL(url);
+      _ttsSpeaking = false; _updateTTSUI();
+      if(_continuousMode && !_contActive) setTimeout(startContinuousListening, 200);
+    };
+    audio.onerror = () => { _ttsSpeaking = false; _updateTTSUI(); };
+    // Store ref so we can stop it
+    _ttsCurrentAudio = audio;
+    await audio.play();
+    return true;
+  }catch(e){ return false; }
+}
+let _ttsCurrentAudio = null;
+
+// ── Web Speech fallback (Tier 2) with humanisation ───────────────
+function _ttsBrowserSpeak(text){
+  const clean   = _humanise(text);
+  const tone    = _detectTone(clean);
+  if(!clean) return;
+
+  // Split into natural breath-groups (sentences + long clauses)
+  const chunks = clean
+    .replace(/([.!?])\s+/g, '$1|')
+    .split('|')
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  _ttsQueue = [...chunks];
+
+  const playNext = () => {
+    if(!_ttsQueue.length){ _ttsSpeaking=false; _updateTTSUI(); return; }
+    const chunk = _ttsQueue.shift();
+    const utt   = new SpeechSynthesisUtterance(chunk);
+    utt.voice   = _ttsVoice;
+    utt.rate    = tone.rate;
+    utt.pitch   = tone.pitch;
+    utt.volume  = 1.0;
+    // Vary rate very slightly per chunk — humans aren't perfectly consistent
+    utt.rate += (Math.random() - 0.5) * 0.04;
+    utt.onstart = () => { _ttsSpeaking=true; _updateTTSUI(); };
+    utt.onend   = () => { setTimeout(playNext, 60 + Math.random()*80); }; // natural gap
+    utt.onerror = () => { _ttsSpeaking=false; _ttsQueue=[]; _updateTTSUI(); };
+    speechSynthesis.speak(utt);
+  };
+  playNext();
+}
+
+// ── Main speak entry point ────────────────────────────────────────
+async function _ttsSpeak(text){
+  if(!_ttsEnabled || !text) return;
+  if(!(_continuousMode || _agentVoiceMode)) return;
+  _ttsStop();
+  // Try ElevenLabs first — fall back to browser TTS
+  const usedEleven = await _ttsElevenSpeak(text);
+  if(!usedEleven) _ttsBrowserSpeak(text);
+}
+
+function _ttsStop(){
+  speechSynthesis.cancel();
+  if(_ttsCurrentAudio){ try{_ttsCurrentAudio.pause();}catch{} _ttsCurrentAudio=null; }
+  _ttsQueue=[]; _ttsSpeaking=false; _updateTTSUI();
+}
+
+function _updateTTSUI(){
+  const indicator = document.getElementById('ttsIndicator');
+  if(indicator) indicator.style.display = _ttsSpeaking ? 'flex' : 'none';
+  const btn = document.getElementById('jTtsToggleBtn');
+  if(btn) btn.textContent = _ttsEnabled ? '🔊' : '🔇';
+  if(_ttsSpeaking && _contActive && _contRec){
+    try{_contRec.stop();}catch{} _contActive=false;
+  } else if(!_ttsSpeaking && _continuousMode && !_contActive){
+    setTimeout(startContinuousListening, 200);
+  }
+}
+
+function toggleTTS(){
+  _ttsEnabled = !_ttsEnabled;
+  if(!_ttsEnabled) _ttsStop();
+  const btn  = document.getElementById('ttsToggleBtn');
+  const jbtn = document.getElementById('jTtsToggleBtn');
+  if(btn){ btn.textContent=_ttsEnabled?'ON':'OFF'; btn.style.background=_ttsEnabled?'var(--green)':''; btn.style.color=_ttsEnabled?'#000':''; }
+  if(jbtn) jbtn.textContent = _ttsEnabled ? '🔊' : '🔇';
+  showToast(_ttsEnabled ? '🔊 Wisdom will speak replies' : '🔇 Voice replies off');
+}
+
+// ElevenLabs key setup (called from settings)
+function setElevenLabsKey(key){ _ttsElevenKey=key; localStorage.setItem('wisdom_eleven_key',key); showToast('ElevenLabs key saved'); }
+function setElevenLabsVoice(v){ _ttsElevenVoice=v; localStorage.setItem('wisdom_eleven_voice',v); }
+
+// ── Voice control commands — intercept before sending to model ───────
+// These never go to the LLM — handled instantly client-side.
+const _VOICE_CONTROL_CMDS = [
+  { re: /^(stop|be quiet|shut up|silence|quiet)(\.?)$/i,      fn: ()=>{ _ttsStop(); showToast("Stopped"); } },
+  { re: /^(stop listening|pause mic|mic off)(\.?)$/i,          fn: ()=>{ stopContinuousListening(); showToast("Mic paused"); } },
+  { re: /^(start listening|mic on|resume listening)(\.?)$/i,   fn: ()=>{ _continuousMode=true; startContinuousListening(); showToast("Mic on"); } },
+  { re: /^(agent mode on|agent voice on)(\.?)$/i,              fn: ()=>{ toggleAgentVoiceMode(); } },
+  { re: /^(agent mode off|agent voice off|chat mode)(\.?)$/i,  fn: ()=>{ if(_agentVoiceMode){ toggleAgentVoiceMode(); } } },
+  { re: /^(voice on|speak)(\.?)$/i,                            fn: ()=>{ if(!_ttsEnabled) toggleTTS(); } },
+  { re: /^(voice off|don't speak|no voice)(\.?)$/i,           fn: ()=>{ if(_ttsEnabled) toggleTTS(); } },
+  { re: /^(faster)(\.?)$/i,                                    fn: ()=>{ _ttsRate = Math.min(1.8, _ttsRate+0.1); showToast("Faster ("+_ttsRate.toFixed(1)+"x)"); } },
+  { re: /^(slower)(\.?)$/i,                                    fn: ()=>{ _ttsRate = Math.max(0.7, _ttsRate-0.1); showToast("Slower ("+_ttsRate.toFixed(1)+"x)"); } },
+];
+
+function _checkVoiceControl(text){
+  for(const cmd of _VOICE_CONTROL_CMDS){
+    if(cmd.re.test(text.trim())){
+      cmd.fn();
+      return true; // consumed — don't send to model
+    }
+  }
+  return false;
+}
+
 // ── VOICE ─────────────────────────────────────────────────
-let rec=null,isRec=false;
+// Three modes:
+//   1. Standard (tap mic) — one-shot, sends on release
+//   2. Continuous — always on, auto-sends after ~1.5s silence
+//   3. Agent voice — continuous + bypasses chat LLM, dispatches
+//      directly as agent actions (open/click/type/play etc.)
+
+let rec=null, isRec=false;
+let _continuousMode=false, _agentVoiceMode=false;
+let _contRec=null, _contActive=false, _silenceTimer=null;
+
+// ── Standard one-shot voice ───────────────────────────────
 function toggleVoice(){
   const btn=document.getElementById("voiceBtn"),box=document.getElementById("inp");
-  if(!("webkitSpeechRecognition"in window)&&!("SpeechRecognition"in window)){showToast("Use Chrome for voice");return;}
+  if(!("webkitSpeechRecognition"in window)&&!("SpeechRecognition"in window)){showToast("Use Chrome/Brave for voice");return;}
   if(isRec){rec&&rec.stop();isRec=false;btn.classList.remove("rec");return;}
+  if(_contActive) stopContinuousListening();
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   rec=new SR();rec.continuous=false;rec.interimResults=true;rec.lang="en-US";
   rec.onstart=()=>{isRec=true;btn.classList.add("rec");};
   rec.onresult=e=>{box.value=Array.from(e.results).map(r=>r[0].transcript).join("");autoResize(box);};
-  rec.onend=()=>{isRec=false;btn.classList.remove("rec");if(box.value.trim())setTimeout(()=>sendMessage(),300);};
+  rec.onend=()=>{
+    isRec=false;btn.classList.remove("rec");
+    if(box.value.trim()) setTimeout(()=>sendMessage(),300);
+    if(_continuousMode) startContinuousListening();
+  };
   rec.onerror=()=>{isRec=false;btn.classList.remove("rec");};
   rec.start();
 }
-if("speechSynthesis"in window)speechSynthesis.onvoiceschanged=()=>speechSynthesis.getVoices();
+
+// ── Continuous always-on mic ──────────────────────────────
+function startContinuousListening(){
+  if(_contActive) return;
+  if(!("webkitSpeechRecognition"in window)&&!("SpeechRecognition"in window)){showToast("Use Chrome/Brave for voice");return;}
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  _contRec=new SR(); _contRec.continuous=true; _contRec.interimResults=true; _contRec.lang="en-US";
+
+  _contRec.onresult=e=>{
+    const all=Array.from(e.results);
+    const final=all.filter(r=>r.isFinal).map(r=>r[0].transcript).join(" ").trim();
+    const interim=all.filter(r=>!r.isFinal).map(r=>r[0].transcript).join(" ").trim();
+    const display=(final+" "+interim).trim();
+    const box=document.getElementById("inp"); if(box) box.value=display;
+    const jbox=document.getElementById("jInp"); if(jbox) jbox.value=display;
+    clearTimeout(_silenceTimer);
+    if(final) _silenceTimer=setTimeout(()=>_contSend(final), 1500);
+  };
+  _contRec.onerror=(e)=>{ if(e.error!=="no-speech") _contActive=false; };
+  _contRec.onend=()=>{ _contActive=false; if(_continuousMode) setTimeout(startContinuousListening,400); };
+  try{_contRec.start();_contActive=true;}catch(e){}
+  _updateMicUI();
+}
+
+function stopContinuousListening(){
+  clearTimeout(_silenceTimer);
+  if(_contRec){try{_contRec.stop();}catch{}}
+  _contActive=false; _continuousMode=false; _agentVoiceMode=false;
+  const box=document.getElementById("inp"); if(box) box.value="";
+  const jbox=document.getElementById("jInp"); if(jbox) jbox.value="";
+  _updateMicUI();
+}
+
+function _contSend(text){
+  if(!text.trim()) return;
+  const box=document.getElementById("inp"); if(box) box.value="";
+  const jbox=document.getElementById("jInp"); if(jbox) jbox.value="";
+  // Check voice control commands first (stop/mute/agent mode etc.)
+  if(_checkVoiceControl(text)) return;
+  // Stop any current TTS when user speaks
+  if(_ttsSpeaking) _ttsStop();
+  if(_agentVoiceMode){ _agentVoiceExecute(text); }
+  else if(jOpen && jbox){ jbox.value=text; jSend(); }
+  else if(box){ box.value=text; sendMessage(); }
+}
+
+// ── Agent voice mode — direct action dispatch ─────────────
+const _AV_PATTERNS=[
+  {re:/open (.+)/i,                      act:"open_app",        p:m=>({app:m[1].trim()})},
+  {re:/close (.+)/i,                     act:"close_window",    p:m=>({app:m[1].trim()})},
+  {re:/(?:search|find) (.+?) (?:on|in) (.+)/i, act:"browser_task", p:m=>({url:"https://"+m[2].trim()+".com",goal:"search for "+m[1].trim()})},
+  {re:/(?:go to|navigate to|open) (https?:\/\/.+)/i, act:"browser_task", p:m=>({url:m[1].trim(),goal:"open page"})},
+  {re:/(?:play|put on|start playing) (.+)/i, act:"browser_continue", p:m=>({goal:"play "+m[1].trim()})},
+  {re:/(?:pause|stop) (?:the )?(?:video|music|song|playback)/i, act:"media_control", p:()=>({cmd:"play_pause"})},
+  {re:/(?:next|skip) (?:song|track|video)/i, act:"media_control", p:()=>({cmd:"next_track"})},
+  {re:/(?:previous|last) (?:song|track)/i, act:"media_control",  p:()=>({cmd:"prev_track"})},
+  {re:/volume up/i,                      act:"system_volume",   p:()=>({cmd:"up",steps:3})},
+  {re:/volume down/i,                    act:"system_volume",   p:()=>({cmd:"down",steps:3})},
+  {re:/mute/i,                           act:"system_volume",   p:()=>({cmd:"mute"})},
+  {re:/fullscreen/i,                     act:"fullscreen",      p:()=>({mode:"toggle"})},
+  {re:/minimize/i,                       act:"minimize_window", p:()=>({})},
+  {re:/scroll down(?: (.+))?/i,          act:"scroll",          p:m=>({direction:"down",amount:m[1]||"medium"})},
+  {re:/scroll up(?: (.+))?/i,            act:"scroll",          p:m=>({direction:"up",  amount:m[1]||"medium"})},
+  {re:/(?:take|capture) (?:a )?screenshot/i, act:"screenshot",  p:()=>({})},
+  {re:/type (.+)/i,                      act:"type_text",       p:m=>({text:m[1].trim()})},
+  {re:/(?:press|hit) (.+)/i,             act:"press_key",       p:m=>({key:m[1].trim()})},
+  {re:/click (?:on )?(.+)/i,             act:"browser_continue",p:m=>({goal:"click on "+m[1].trim()})},
+  {re:/(?:fast forward|skip ahead)(?: (\d+) seconds?)?/i, act:"media_control", p:m=>({cmd:"seek_forward",seconds:parseInt(m[1]||10)})},
+  {re:/(?:rewind|go back)(?: (\d+) seconds?)?/i, act:"media_control", p:m=>({cmd:"seek_back",seconds:parseInt(m[1]||10)})},
+];
+
+async function _agentVoiceExecute(text){
+  showToast("🎙 "+text.slice(0,50));
+  for(const p of _AV_PATTERNS){
+    const m=text.match(p.re);
+    if(m){
+      _agentVoiceStatus("⚡ Executing: "+p.act);
+      await _callAgentAction(p.act, p.p(m));
+      _agentVoiceStatus("✅ Done");
+      return;
+    }
+  }
+  // Fallback — route through chat
+  const box=document.getElementById("inp"); if(box){ box.value=text; sendMessage(); }
+}
+
+async function _callAgentAction(action, params){
+  try{
+    const r=await fetch(`${API}/agent/action`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,params})});
+    return await r.json();
+  }catch(e){ console.error("Agent action failed:",e); }
+}
+
+function _agentVoiceStatus(msg){
+  const el=document.getElementById("agentVoiceStatus");
+  if(el){el.textContent=msg;el.style.display="block";setTimeout(()=>el.style.display="none",3000);}
+}
+
+// ── Mic mode toggles ──────────────────────────────────────
+function toggleContinuousMic(){
+  if(_continuousMode&&!_agentVoiceMode){ stopContinuousListening(); showToast("Continuous mic OFF"); }
+  else{ _continuousMode=true;_agentVoiceMode=false; startContinuousListening(); showToast("Continuous mic ON — speaks auto-send after silence"); }
+  _updateMicUI();
+}
+
+function toggleAgentVoiceMode(){
+  if(_agentVoiceMode){ stopContinuousListening(); showToast("Agent voice mode OFF"); }
+  else{ _continuousMode=true;_agentVoiceMode=true; startContinuousListening(); showToast("Agent voice mode ON — commands go straight to agent"); }
+  _updateMicUI();
+}
+
+function _updateMicUI(){
+  const _setToggleBtn=(id,on)=>{const b=document.getElementById(id);if(b){b.textContent=on?"ON":"OFF";b.style.background=on?"var(--green)":"";b.style.color=on?"#000":"";}};
+  _setToggleBtn("contMicBtn",_continuousMode&&!_agentVoiceMode);
+  _setToggleBtn("agentVoiceModeBtn",_agentVoiceMode);
+  const cb=document.getElementById("contMicBtn"); if(cb) cb.classList.toggle("active",_continuousMode&&!_agentVoiceMode);
+  const ab=document.getElementById("agentVoiceModeBtn"); if(ab) ab.classList.toggle("active",_agentVoiceMode);
+  const jab=document.getElementById("jAgentVoiceModeBtn"); if(jab) jab.classList.toggle("active",_agentVoiceMode);
+  const vb=document.getElementById("voiceBtn"); if(vb) vb.classList.toggle("cont-active",_contActive);
+  const jvb=document.getElementById("jVoiceBtn"); if(jvb) jvb.classList.toggle("cont-active",_contActive);
+}
+
+if("speechSynthesis"in window) speechSynthesis.onvoiceschanged=()=>speechSynthesis.getVoices();
 
 // ── WAKE WORD ─────────────────────────────────────────────
 let _wr=null,_wa=false,_we=false;
@@ -1728,8 +2124,9 @@ function jToggle(){
   if(jOpen){
     setTimeout(()=>document.getElementById("jInp").focus(), 350);
     jSetStatus("ready");
-    // Auto-launch agent if not running
     autoLaunchAgent();
+    // Sync recent chat history into panel so context is visible
+    _jSyncHistory();
   }
 }
 
@@ -1757,6 +2154,48 @@ function jAddUser(txt){
   msgs.appendChild(d); jScrollBot();
 }
 
+
+// Load recent messages from main chat into the orb panel on open
+// so conversation context is visible without opening the full app.
+function _jSyncHistory(){
+  const msgs = document.getElementById("jMsgs");
+  if(!msgs) return;
+  // Only sync if panel is fresh (no messages yet from this session)
+  if(msgs.querySelectorAll(".jp-msg-u,.jp-msg-a").length > 0) return;
+  // Pull from jHistory (already maintained in sync with main chat)
+  const recent = jHistory.slice(-16); // last 8 exchanges
+  if(!recent.length){
+    // Show welcome only if truly no history
+    return;
+  }
+  for(const msg of recent){
+    if(msg.role === "user"){
+      const d = document.createElement("div");
+      d.className = "jp-msg-u";
+      d.textContent = msg.content.slice(0, 200) + (msg.content.length > 200 ? "..." : "");
+      d.style.opacity = "0.7";
+      msgs.appendChild(d);
+    } else {
+      const d = document.createElement("div");
+      d.className = "jp-msg-a";
+      d.style.opacity = "0.7";
+      const clean = (msg.content || "")
+        .replace(/```[\s\S]*?```/g, "[code]")
+        .replace(/\*\*(.+?)\*\*/g, "$1")
+        .replace(/\n/g, "<br>")
+        .slice(0, 300);
+      d.innerHTML = clean + (msg.content.length > 300 ? "..." : "");
+      msgs.appendChild(d);
+    }
+  }
+  // Divider to separate history from new messages
+  const divider = document.createElement("div");
+  divider.style.cssText = "text-align:center;font-size:10px;color:var(--text3);padding:6px 0;border-top:1px solid rgba(255,255,255,.06);margin:4px 0";
+  divider.textContent = "── continuing conversation ──";
+  msgs.appendChild(divider);
+  jScrollBot();
+}
+
 function jAddAI(text){
   const msgs = document.getElementById("jMsgs");
   const rmTyping = msgs.querySelector(".jp-typing");
@@ -1781,9 +2220,11 @@ function jAddAI(text){
     msgs.appendChild(nudge);
   }
   jScrollBot();
+  // Speak the response when continuous/agent voice mode is active
+  _ttsSpeak(text);
 }
 
-function jShowTyping(){
+unction jShowTyping(){
   const msgs = document.getElementById("jMsgs");
   const d = document.createElement("div"); d.className = "jp-typing";
   d.innerHTML = "<span></span><span></span><span></span>";
@@ -3206,6 +3647,94 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
   </div>
 
 </div>
+
+<script>
+// ── Draggable Wisdom Orb ──────────────────────────────────────────────
+// Lets the user reposition the floating orb anywhere on screen so it
+// never sits on top of content they're working with. Position persists
+// across sessions via localStorage.
+(function(){
+  const orb = document.getElementById('jOrb');
+  if(!orb) return;
+
+  const STORAGE_KEY = 'wisdom_orb_pos';
+  const DRAG_THRESHOLD = 6; // px — below this, treat as a click not a drag
+
+  // Restore saved position (overrides default bottom/right CSS placement)
+  try{
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    if(saved && typeof saved.left === 'number' && typeof saved.top === 'number'){
+      applyPosition(saved.left, saved.top);
+    }
+  }catch(e){}
+
+  function applyPosition(left, top){
+    const w = orb.offsetWidth || 52;
+    const h = orb.offsetHeight || 52;
+    const maxLeft = window.innerWidth  - w - 4;
+    const maxTop  = window.innerHeight - h - 4;
+    left = Math.max(4, Math.min(left, maxLeft));
+    top  = Math.max(4, Math.min(top,  maxTop));
+    orb.style.left   = left + 'px';
+    orb.style.top    = top  + 'px';
+    orb.style.right  = 'auto';
+    orb.style.bottom = 'auto';
+  }
+
+  let startX, startY, startLeft, startTop, dragging = false, moved = false;
+
+  function pointerDown(e){
+    const p = e.touches ? e.touches[0] : e;
+    const rect = orb.getBoundingClientRect();
+    startX = p.clientX; startY = p.clientY;
+    startLeft = rect.left; startTop = rect.top;
+    dragging = true; moved = false;
+    orb.classList.add('dragging');
+    document.addEventListener('mousemove', pointerMove);
+    document.addEventListener('mouseup', pointerUp);
+    document.addEventListener('touchmove', pointerMove, {passive:false});
+    document.addEventListener('touchend', pointerUp);
+  }
+
+  function pointerMove(e){
+    if(!dragging) return;
+    const p = e.touches ? e.touches[0] : e;
+    const dx = p.clientX - startX;
+    const dy = p.clientY - startY;
+    if(Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD) moved = true;
+    if(moved){
+      e.preventDefault && e.preventDefault();
+      applyPosition(startLeft + dx, startTop + dy);
+    }
+  }
+
+  function pointerUp(){
+    dragging = false;
+    orb.classList.remove('dragging');
+    document.removeEventListener('mousemove', pointerMove);
+    document.removeEventListener('mouseup', pointerUp);
+    document.removeEventListener('touchmove', pointerMove);
+    document.removeEventListener('touchend', pointerUp);
+    if(moved){
+      _orbWasDragged = true; // suppresses the click->jToggle that follows
+      const rect = orb.getBoundingClientRect();
+      try{ localStorage.setItem(STORAGE_KEY, JSON.stringify({left: rect.left, top: rect.top})); }catch(e){}
+    }
+  }
+
+  orb.addEventListener('mousedown', pointerDown);
+  orb.addEventListener('touchstart', pointerDown, {passive:true});
+
+  // Keep orb on-screen if window is resized after being dragged
+  window.addEventListener('resize', () => {
+    try{
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      if(saved) applyPosition(saved.left, saved.top);
+    }catch(e){}
+  });
+})();
+</script>
+
 
 <script>
 // ── Draggable Wisdom Orb ──────────────────────────────────────────────
