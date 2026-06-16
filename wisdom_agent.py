@@ -2370,7 +2370,7 @@ sys.exit(1)
         url       = params.get("url", "").strip()
         goal      = params.get("goal", "").strip()
         browser   = params.get("browser", "").lower().strip()
-        max_steps = int(params.get("max_steps", 16))
+        max_steps = int(params.get("max_steps", 28))
         wait_secs = float(params.get("wait", 2.5))
 
         if not url:
@@ -2418,6 +2418,7 @@ sys.exit(1)
         vision_result = vision_act_loop(
             goal=f"On the website {url}: {goal}",
             max_steps=max_steps,
+            run_id=params.get("run_id"),
         )
 
         steps_summary = " → ".join(
@@ -2445,7 +2446,7 @@ sys.exit(1)
     # vision loop directly on whatever is currently on screen.
     elif action == "browser_continue":
         goal      = params.get("goal", "").strip()
-        max_steps = int(params.get("max_steps", 14))
+        max_steps = int(params.get("max_steps", 24))
         if not goal:
             return ActionResult(success=False, error="'goal' required")
         if not PYAUTOGUI_OK:
@@ -2458,7 +2459,7 @@ sys.exit(1)
         time.sleep(0.5)
 
         _LAST_CONTEXT["kind"] = "browser"
-        vision_result = vision_act_loop(goal=goal, max_steps=max_steps)
+        vision_result = vision_act_loop(goal=goal, max_steps=max_steps, run_id=params.get("run_id"))
 
         steps_summary = " → ".join(
             (s.get("action", "?") + (f"({s.get('executed','')})" if s.get("executed") else "")
@@ -2482,7 +2483,7 @@ sys.exit(1)
     # app's window to front (if known) and runs the vision loop on it.
     elif action == "app_continue":
         goal      = params.get("goal", "").strip()
-        max_steps = int(params.get("max_steps", 12))
+        max_steps = int(params.get("max_steps", 20))
         if not goal:
             return ActionResult(success=False, error="'goal' required")
         if not PYAUTOGUI_OK:
@@ -2530,7 +2531,7 @@ sys.exit(1)
     elif action == "app_task":
         app_name  = params.get("app", "").strip()
         goal      = params.get("goal", "").strip()
-        max_steps = int(params.get("max_steps", 12))
+        max_steps = int(params.get("max_steps", 20))
         launch    = params.get("launch", True)   # open the app first if not running?
 
         if not goal:
@@ -3915,132 +3916,120 @@ def phone_action(action: str, params: dict) -> ActionResult:
 # VISION PERCEPTION LOOP — See → Think → Act
 # ══════════════════════════════════════════════════════════════
 
-def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
+def vision_act_loop(goal: str, max_steps: int = 5,
+                    ask_user_fn=None, run_id: str | None = None) -> dict:
     """
-    Perception-action loop driven by Groq vision.
-    Each iteration:
-      1. Take a screenshot (1280×720 JPEG)
-      2. Send to llama-3.2-11b-vision-preview with a structured prompt
-      3. Parse the returned JSON for action + coordinates
-      4. Execute: click / type / press_key / wait
-      5. Repeat until done=true or max_steps reached
+    Perception-action loop — driven by Groq vision (llama-4-scout).
 
-    Returns a dict with success, steps_taken, steps (log), screenshot.
+    Improvements over v1:
+    - Step memory: each step receives a running history of observations
+      so the model knows what it already tried (no infinite loops)
+    - Video-play detection: checks if a dark/blank player changed to
+      showing actual content (determines "did this server work?")
+    - Retry / alternative actions: on repeated failed observations the
+      model is explicitly told to try something different
+    - Pause-and-ask: action="ask_user" triggers ask_user_fn(question)
+      and inserts the answer into the next step's context
+    - Adaptive rules: massively expanded prompt covering any site,
+      any task type, any UI pattern
+
+    Returns: {success, message, steps_taken, steps, screenshot, pending_question}
     """
     import urllib.request as _ur, json as _j, re as _r
 
     groq_key = os.getenv("GROQ_API_KEY", "")
     if not groq_key:
-        return {"success": False, "error": "GROQ_API_KEY not set on device agent", "steps_taken": 0, "steps": []}
-
+        return {"success": False, "error": "GROQ_API_KEY not set", "steps": []}
     if not PYAUTOGUI_OK:
-        return {"success": False, "error": "pyautogui not installed — pip install pyautogui", "steps_taken": 0, "steps": []}
+        return {"success": False, "error": "pyautogui not installed", "steps": []}
 
-    steps_log: List[dict] = []
+    steps_log: list[dict] = []
+    history_summary: list[str] = []   # running observations for context
+    pending_answer: str | None = None  # answer to a mid-task ask_user
+    _report_progress(run_id, f"🎯 Goal: {goal}", step="vision_loop")
 
-    VISION_PROMPT = (
-        f'You are a precise computer-use agent. Your goal: "{goal}"\n\n'
-        "Look at the screenshot (1280×720 pixels) and decide the NEXT single action.\n\n"
-        "RESPOND ONLY with this JSON object — no other text:\n"
-        '{\n'
-        '  "observation": "what you see on screen in 1 sentence",\n'
-        '  "action": "click" | "double_click" | "type" | "press_key" | "scroll" | "wait" | "done",\n'
-        '  "x": <integer 0-1280 — centre of target element>,\n'
-        '  "y": <integer 0-720 — centre of target element>,\n'
-        '  "text": "<text to type if action=type>",\n'
-        '  "key": "<key name if action=press_key, e.g. enter tab escape f5>",\n'
-        '  "scroll_dir": "up" | "down",\n'
-        '  "scroll_amount": "tiny" | "little" | "medium" | "large" | "page",\n'
-        '  "done": true | false,\n'
-        '  "reason": "1-sentence reason"\n'
-        "}\n\n"
-        "Rules:\n"
-        "- Set done=true if the goal is already achieved or cannot be completed.\n"
-        "- For YouTube: the first video result title/thumbnail is in the left content column, ~y=280-380 range.\n"
-        "- Coordinates must be the CENTER of the clickable element.\n"
-        "- Prefer clicking hyperlinks/titles over thumbnails when possible.\n"
-        "- If the page hasn't loaded yet, use action=wait.\n"
-        "- For scroll actions, set scroll_amount based on the user's wording: 'a little'/'a bit'/"
-        "'slightly' → 'little'; no qualifier → 'medium'; 'a lot'/'far'/'keep scrolling' → 'large'; "
-        "'to the bottom'/'all the way down' → use press_key key='end' instead (and key='home' for "
-        "'to the top'). Default to 'medium' if unspecified.\n"
-        "- If the goal uses a short form, abbreviation, or slang title (e.g. 'jjk' = 'Jujutsu Kaisen', "
-        "'oppenheimer' = 'Oppenheimer (2023)'), search using the full real name of the thing — type the "
-        "expanded/correct title into the site's search box, not the abbreviation.\n"
-        "- If the goal mentions a specific season, episode, or part (e.g. 'season 3 episode 1'), after "
-        "opening the show's page, find and click the matching season/part tab FIRST, then click the "
-        "matching episode number — do not click 'Episode 1' on the wrong season.\n"
-        "- If the goal says 'latest video' from a channel/creator: search for the channel, open its "
-        "channel page, go to the 'Videos' tab, ensure sort is 'Newest' (click it if not already), then "
-        "click the first (topmost) video.\n"
-        "- If the goal mentions fullscreen or maximizing playback: after the video/content is playing, "
-        "use action=press_key with key='f' (most video players use 'f' for fullscreen) or key='f11' "
-        "(browser fullscreen) as appropriate, then set done=true.\n"
-        "- If the goal mentions minimizing the window: use action=press_key with key='win+down' "
-        "(Windows) to minimize the current window, then set done=true.\n"
-        "- If a popup, ad, cookie-consent banner, or overlay is blocking the page, close/dismiss it "
-        "first (look for an 'X', 'Close', 'Skip', or 'Accept' button) before continuing toward the goal. "
-        "If it's a new tab/window opened by an ad, use action=press_key with key='ctrl+w' to close it.\n"
-        "- If a download is requested: locate the most prominent 'Download' button/link matching the "
-        "requested item, click it, and if a quality/server/mirror choice appears, prefer options "
-        "labeled HD, 1080p, or the first/default option, then set done=true once the download begins "
-        "(a download bar/dialog appears) — you don't need to wait for it to finish.\n"
-        "- If the goal asks to refresh/reload the page: use action=press_key with key='f5' "
-        "(or 'ctrl+r'), then set done=true.\n"
-        "- If the goal asks to change/switch the server, source, or mirror (e.g. 'change server to "
-        "HD-2', 'try a different server'): find the server/source selector buttons (often labeled "
-        "'VidPlay', 'HD-1', 'HD-2', 'Server 1' etc.), click the requested one — or if none specified, "
-        "click a different one than is currently highlighted/active — then set done=true.\n"
-        "- If the goal asks to change/go to a specific episode or part number (e.g. 'go to episode 5', "
-        "'next episode', 'previous episode'): find the episode number buttons/list, click the matching "
-        "one (or the next/previous relative to the currently highlighted episode), then set done=true.\n"
-        "- PLAYBACK CONTROL on video/audio players (YouTube, Brave media player, etc.):\n"
-        "  * 'pause' / 'play' / 'resume' / 'stop the video' (without closing it) → press_key key='k' "
-        "(YouTube) or key='space' (most players) to toggle play/pause.\n"
-        "  * 'fast forward' / 'skip ahead' / 'seek forward' / 'go forward N seconds' → press_key "
-        "key='right' once per ~5 seconds on YouTube (each press = 5s); for a specific large jump, "
-        "you may also click directly on the progress/seek bar at the proportional position.\n"
-        "  * 'rewind' / 'seek backward' / 'reverse N seconds' / 'go back N seconds' → press_key "
-        "key='left' (each press = 5s on YouTube), similarly.\n"
-        "  * 'jump to/go to time/timestamp X' (e.g. 'go to 1:30') → click the proportional position "
-        "on the seek/progress bar corresponding to that timestamp relative to the video's total "
-        "duration shown.\n"
-        "  * 'increase/decrease volume' → press_key key='up'/'down' (YouTube volume), or 'm' to "
-        "mute/unmute.\n"
-        "  * 'speed up' / 'slow down' / 'play at 1.5x/2x speed' → on YouTube use press_key "
-        "key='shift+.' to increase speed or key='shift+,' to decrease, or open the settings/gear "
-        "icon on the player and select the requested speed from the Playback speed menu.\n"
-        "- NATURAL LANGUAGE / SYNONYM UNDERSTANDING: treat phrasings with the same intent identically. "
-        "Examples of equivalent phrasings you must recognize:\n"
-        "  * 'play X', 'start playing X', 'put on X', 'I want to listen to X' → search for X and "
-        "open/play the first matching result.\n"
-        "  * 'next X', 'now play X', 'switch to X', 'play X instead' (said while something is already "
-        "playing) → go back to the search box (or press a 'search' / back icon if the player covers "
-        "it), search for X, and play the new top result — replacing the current playback.\n"
-        "  * 'pause it', 'hold on', 'wait stop' → pause.\n"
-        "  * 'continue', 'resume it', 'keep going' → play/resume.\n"
-        "  * 'turn it up/down' → volume up/down.\n"
-        "  * 'go fullscreen', 'make it bigger', 'expand the video' → fullscreen.\n"
-        "  * 'minimize this', 'shrink the window', 'put this away' → minimize.\n"
-        "  * 'close this tab/ad/popup' → press_key key='ctrl+w' or click the X/close on the overlay.\n"
-        "- If the requested item (song/video/episode) is genuinely not findable after searching, "
-        "try a slightly different/expanded search term once before giving up.\n"
-        "- If a 'Skip Ad' or 'Skip' button is visible on a video ad, click it.\n"
-        "- 'change quality/resolution to X' (e.g. '1080p', '720p', 'highest'): click the player's "
-        "settings/gear icon, find the Quality submenu, and select the matching option (or the "
-        "highest available if 'highest'/'best' was requested).\n"
-        "- 'switch to dub/sub', 'change audio track', 'switch language to X': look for DUB/SUB "
-        "tabs or an audio-track selector near the player and click the requested one.\n"
-        "- 'like this video', 'subscribe', 'add to watch later/playlist': click the corresponding "
-        "button below/near the video (thumbs-up icon, Subscribe button, Save/+ icon) — only do this "
-        "if explicitly requested.\n"
-        "- 'go back' (ambiguous): if a video/audio player with a visible progress bar/timestamp is "
-        "currently on screen and playing, treat 'go back' as REWIND (press_key key='left', ~5s). "
-        "If no media player is active (e.g. browsing a list/search page), treat 'go back' as "
-        "PAGE NAVIGATION (press_key key='alt+left'). 'go forward'/'next page' similarly: seek "
-        "forward if a player is active, else key='alt+right'.\n"
-        "- 'open in a new tab' → press_key key='ctrl+t' first, then proceed with the goal in the "
-        "new tab."
+    # ── System-level adaptive rules ──────────────────────────────
+    RULES = (
+        "CORE RULES:\n"
+        "- Set done=true ONLY when the goal is fully achieved AND visible on screen.\n"
+        "- Coordinates must be the CENTER of the clickable element (not edge).\n"
+        "- After each action wait for page/content to load before acting again.\n"
+        "- If you've already tried something and it didn't work, try a DIFFERENT approach.\n"
+        "- If a popup, cookie banner, ad overlay, or 'Install app' prompt is visible, "
+        "  close/dismiss it FIRST before doing anything else (click X / Close / Accept / Skip).\n"
+        "- If a new tab or popup window opened (ad/redirect), close it with press_key key='ctrl+w'.\n"
+        "\nNAVIGATION:\n"
+        "- To open a URL: click the browser address bar (~y=55), clear it (ctrl+a), type URL, press Enter.\n"
+        "- To search on a site: click the site's search box, clear existing text (ctrl+a), "
+        "  type the search query, press Enter or click the search/filter button.\n"
+        "- Short forms / abbreviations: always expand to full real name before typing in search "
+        "  (e.g. 'jjk' → 'Jujutsu Kaisen', 'aot' → 'Attack on Titan', 'op' → 'One Piece').\n"
+        "- 'latest video' from a creator: search the channel → open channel → Videos tab → "
+        "  click 'Newest' sort → click the first (top) video.\n"
+        "- After searching, click the MOST RELEVANT result — not just the first one; "
+        "  match title/season/year to what the user asked for.\n"
+        "\nVIDEO / ANIME STREAMING SITES (animesogo, gogoanime, zoro.to, crunchyroll, etc.):\n"
+        "- Season selection: look for season/part tabs or a dropdown near the episode list; "
+        "  click the matching season BEFORE selecting an episode number.\n"
+        "- Episode selection: find the episode number buttons (usually numbered 1-N at the bottom "
+        "  of the player section); click the matching episode number.\n"
+        "- Sub/Dub: look for SUB / DUB tabs above the server list; click the requested one. "
+        "  If the user didn't specify, use 'ask_user' action: {\"action\":\"ask_user\", "
+        "  \"question\":\"Sub or Dub?\"}.\n"
+        "- Server selection: after clicking SUB or DUB, click the FIRST server button shown "
+        "  (VidPlay-1, HD-1, etc.). Wait 3-5 seconds for the video to load.\n"
+        "- Video-play check: after clicking a server, observe whether the player shows actual "
+        "  video content (frames visible) vs a dark/blank screen. "
+        "  If the player is still dark/black after waiting, the server failed — click a DIFFERENT "
+        "  server button. Try all available servers in sequence until one shows actual video.\n"
+        "- After video starts playing, use press_key key='f' for fullscreen (most embedded players) "
+        "  or click the fullscreen icon (usually bottom-right of the player). Then set done=true.\n"
+        "- 'next episode': click the Next button near the player, or find and click the next "
+        "  episode number in the episode list.\n"
+        "- 'change server': click a different server button from the currently highlighted one.\n"
+        "\nYOUTUBE-SPECIFIC:\n"
+        "- Search results: first video is at ~y=280-380 in the left column.\n"
+        "- Settings (gear icon): click it → find Quality / Playback speed / Subtitles submenus.\n"
+        "- Quality: Settings → Quality → choose the option matching the request.\n"
+        "- Speed: Settings → Playback speed → choose rate.\n"
+        "- Captions/CC: press 'c' key or click the CC button in the player controls.\n"
+        "- Theater mode: press 't'. Miniplayer: press 'i'. Fullscreen: press 'f'.\n"
+        "- Like: click thumbs-up. Subscribe: click Subscribe. Save: click Save / + icon.\n"
+        "\nPLAYBACK CONTROLS (universal):\n"
+        "- Play/Pause: press 'k' (YouTube) or Space (most players).\n"
+        "- Seek forward ~5s: press Right arrow. Seek back ~5s: press Left arrow.\n"
+        "- Seek forward ~10s: press 'l'. Seek back ~10s: press 'j'.\n"
+        "- Jump to timestamp: click proportionally on the progress/seek bar.\n"
+        "- Volume up/down: press Up/Down arrow (YouTube) or scroll on player.\n"
+        "- Mute: press 'm'.\n"
+        "- Speed up: shift+. (YouTube). Slow down: shift+,\n"
+        "- Fullscreen: 'f'. Exit fullscreen: 'f' or Escape.\n"
+        "- 'go back' while video is playing and visible = seek back (Left arrow).\n"
+        "- 'go back' while on a list/search/homepage = page back (alt+left).\n"
+        "\nGENERAL SITE INTERACTIONS:\n"
+        "- Downloads: find the most relevant Download button/link → click → if quality/mirror "
+        "  selector appears, choose HD/1080p/first option → done when download dialog appears.\n"
+        "- Settings menus: look for gear ⚙, hamburger ☰, or three-dot ⋮ icons.\n"
+        "- Dropdowns: click the dropdown label to open, then click the option.\n"
+        "- Checkboxes/toggles: click directly on the checkbox/toggle element.\n"
+        "- Forms: click each field, type value, Tab to next field, Enter or click Submit.\n"
+        "- Infinite scroll: scroll down (action='scroll', scroll_dir='down') to load more content.\n"
+        "- Tabs within a page (not browser tabs): click the tab label/button to switch.\n"
+        "- Modal/overlay: interact with it if it's intentional; close with Escape or X if it's "
+        "  unwanted (popup/ad/notification request).\n"
+        "\nSCROLL:\n"
+        "- tiny=1 unit, little=2, medium=5, large=10, page=15 units.\n"
+        "- 'scroll to top' → press_key key='home'. 'scroll to bottom' → key='end'.\n"
+        "\nKEYBOARD SHORTCUTS (universal browser):\n"
+        "- New tab: ctrl+t. Close tab: ctrl+w. Reopen closed tab: ctrl+shift+t.\n"
+        "- Refresh: f5 or ctrl+r. Hard refresh: ctrl+shift+r.\n"
+        "- Zoom in: ctrl++. Zoom out: ctrl+-. Reset zoom: ctrl+0.\n"
+        "- Find on page: ctrl+f. Address bar: ctrl+l.\n"
+        "- Previous tab: ctrl+shift+tab. Next tab: ctrl+tab.\n"
+        "- Back: alt+left. Forward: alt+right.\n"
+        "\nif action=ask_user, set JSON like:\n"
+        "{\"action\":\"ask_user\",\"question\":\"Your question here\",\"done\":false}\n"
+        "The question will be asked and the answer inserted into the next step.\n"
     )
 
     screen_w, screen_h = pyautogui.size()
@@ -4049,20 +4038,61 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
         # 1. Screenshot
         b64 = take_screenshot_b64(resize=(1280, 720))
         if not b64:
-            steps_log.append({"step": step_num + 1, "error": "Screenshot failed"})
+            steps_log.append({"step": step_num+1, "error": "Screenshot failed"})
             break
+
+        # Build context from history (last 6 steps, not all — avoid token bloat)
+        history_ctx = ""
+        if history_summary:
+            recent = history_summary[-6:]
+            history_ctx = (
+                "\n\nSTEPS ALREADY TAKEN (do NOT repeat these exact actions):\n"
+                + "\n".join(f"  Step {i+1}: {s}" for i, s in
+                            enumerate(range(len(history_summary)-len(recent), len(history_summary)),
+                                      len(history_summary)-len(recent)))
+            )
+            history_ctx = (
+                "\n\nSTEPS ALREADY TAKEN (do NOT repeat these exact actions):\n"
+                + "\n".join(f"  {i+1}. {s}" for i, s in enumerate(recent, 1))
+            )
+
+        # Include pending answer from ask_user if present
+        answer_ctx = ""
+        if pending_answer is not None:
+            answer_ctx = f"\n\nUSER ANSWERED: {pending_answer!r}\nNow continue toward the goal using this answer.\n"
+            pending_answer = None
+
+        VISION_PROMPT = (
+            f'You are a precise computer-use agent. Current goal: "{goal}"\n\n'
+            "Look at the screenshot (1280×720 pixels) and decide the NEXT SINGLE action.\n\n"
+            "RESPOND ONLY with this exact JSON — no other text, no markdown:\n"
+            "{\n"
+            '  "observation": "what you see on screen right now (1-2 sentences)",\n'
+            '  "action": "click" | "double_click" | "right_click" | "type" | "press_key" | '
+            '"scroll" | "wait" | "ask_user" | "done",\n'
+            '  "x": <integer 0-1280>,\n'
+            '  "y": <integer 0-720>,\n'
+            '  "text": "<text to type>",\n'
+            '  "key": "<key name, e.g. enter, f5, ctrl+a, alt+left>",\n'
+            '  "scroll_dir": "up" | "down",\n'
+            '  "scroll_amount": "tiny" | "little" | "medium" | "large" | "page",\n'
+            '  "question": "<question to ask user if action=ask_user>",\n'
+            '  "done": true | false,\n'
+            '  "reason": "why this action"\n'
+            "}\n\n"
+            + RULES
+            + history_ctx
+            + answer_ctx
+        )
 
         # 2. Call Groq vision
         payload = _j.dumps({
             "model": "meta-llama/llama-4-scout-17b-16e-instruct",
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                    {"type": "text", "text": VISION_PROMPT},
-                ]
-            }],
-            "max_tokens": 256,
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                {"type": "text", "text": VISION_PROMPT},
+            ]}],
+            "max_tokens": 320,
             "temperature": 0.05,
         }).encode("utf-8")
 
@@ -4070,34 +4100,33 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
             req = _ur.Request(
                 "https://api.groq.com/openai/v1/chat/completions",
                 data=payload,
-                headers={
-                    "Authorization": f"Bearer {groq_key}",
-                    "Content-Type": "application/json",
-                },
+                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
                 method="POST",
             )
-            with _ur.urlopen(req, timeout=18) as resp:
+            with _ur.urlopen(req, timeout=22) as resp:
                 raw_json = _j.loads(resp.read())
             raw_text = raw_json["choices"][0]["message"]["content"].strip()
         except Exception as e:
-            steps_log.append({"step": step_num + 1, "error": f"Vision API: {e}"})
+            steps_log.append({"step": step_num+1, "error": f"Vision API: {e}"})
+            history_summary.append(f"[API error: {e}]")
             continue
 
-        # 3. Parse
+        # 3. Parse JSON
         match = _r.search(r"\{.*\}", raw_text, _r.DOTALL)
         if not match:
-            steps_log.append({"step": step_num + 1, "error": f"No JSON in vision response: {raw_text[:120]}"})
+            steps_log.append({"step": step_num+1, "error": f"No JSON: {raw_text[:120]}"})
+            history_summary.append("[No valid JSON in response]")
             continue
         try:
             cmd = _j.loads(match.group(0))
         except _j.JSONDecodeError as e:
-            steps_log.append({"step": step_num + 1, "error": f"JSON parse: {e}"})
+            steps_log.append({"step": step_num+1, "error": f"JSON parse: {e}"})
             continue
 
-        action     = cmd.get("action", "wait")
-        done       = cmd.get("done", False)
-        reason     = cmd.get("reason", "")
-        observation= cmd.get("observation", "")
+        action      = cmd.get("action", "wait")
+        done        = cmd.get("done", False)
+        reason      = cmd.get("reason", "")
+        observation = cmd.get("observation", "")
 
         log_entry = {
             "step":        step_num + 1,
@@ -4106,6 +4135,11 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
             "reason":      reason,
         }
 
+        # Update history for next step
+        history_summary.append(f"{action}: {reason or observation}")
+        _report_progress(run_id, f"Step {step_num+1}: {action} — {reason or observation}", step="vision")
+
+        # 4a. Done
         if done or action == "done":
             log_entry["executed"] = "goal achieved"
             steps_log.append(log_entry)
@@ -4117,8 +4151,28 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
                 "screenshot":  b64,
             }
 
-        # 4. Execute
-        # Scale 1280×720 coords → actual screen resolution
+        # 4b. ask_user — pause and ask
+        if action == "ask_user":
+            question = cmd.get("question", "Do you want to continue?")
+            log_entry["executed"] = f"ask_user: {question}"
+            steps_log.append(log_entry)
+            if ask_user_fn:
+                answer = ask_user_fn(question)
+                pending_answer = str(answer)
+                history_summary.append(f"[Asked user: '{question}' — Answer: '{answer}']")
+            else:
+                # No callback — return with pending question for caller to handle
+                return {
+                    "success":          False,
+                    "pending_question": question,
+                    "steps_taken":      step_num + 1,
+                    "steps":            steps_log,
+                    "screenshot":       b64,
+                    "resume_hint":      "Call again with ask_user_fn set or pass answer in goal context",
+                }
+            continue
+
+        # 4c. Execute action
         x_raw = int(cmd.get("x", 640))
         y_raw = int(cmd.get("y", 360))
         ax    = int(x_raw * screen_w / 1280)
@@ -4126,71 +4180,81 @@ def vision_act_loop(goal: str, max_steps: int = 5) -> dict:
 
         try:
             if action == "click":
-                pyautogui.moveTo(ax, ay, duration=0.15)
+                pyautogui.moveTo(ax, ay, duration=0.12)
                 pyautogui.click()
-                log_entry["executed"] = f"click({ax}, {ay})"
-                time.sleep(0.6)
+                log_entry["executed"] = f"click({ax},{ay})"
+                time.sleep(0.7)
 
             elif action == "double_click":
-                pyautogui.moveTo(ax, ay, duration=0.15)
+                pyautogui.moveTo(ax, ay, duration=0.12)
                 pyautogui.doubleClick()
-                log_entry["executed"] = f"double_click({ax}, {ay})"
-                time.sleep(0.6)
+                log_entry["executed"] = f"double_click({ax},{ay})"
+                time.sleep(0.7)
+
+            elif action == "right_click":
+                pyautogui.moveTo(ax, ay, duration=0.12)
+                pyautogui.rightClick()
+                log_entry["executed"] = f"right_click({ax},{ay})"
+                time.sleep(0.5)
 
             elif action == "type":
                 text = cmd.get("text", "")
-                pyautogui.typewrite(text, interval=0.04)
+                # Click target first to ensure focus
+                pyautogui.moveTo(ax, ay, duration=0.12)
+                pyautogui.click()
+                time.sleep(0.2)
+                pyautogui.hotkey("ctrl", "a")  # select-all in field before typing
+                time.sleep(0.1)
+                pyautogui.typewrite(text, interval=0.035)
                 log_entry["executed"] = f"type({text!r})"
                 time.sleep(0.3)
 
             elif action == "press_key":
-                key = cmd.get("key", "enter").lower()
+                key = cmd.get("key", "enter").lower().strip()
                 if "+" in key:
                     pyautogui.hotkey(*[k.strip() for k in key.split("+")])
                 else:
                     pyautogui.press(key)
                 log_entry["executed"] = f"press({key})"
-                time.sleep(0.4)
+                time.sleep(0.5)
 
             elif action == "scroll":
-                direction = cmd.get("scroll_dir", "down")
-                amt_word  = str(cmd.get("scroll_amount", "medium")).strip().lower()
-                SCROLL_UNITS = {
-                    "tiny": 1, "little": 2, "small": 2, "bit": 2,
-                    "medium": 5, "normal": 5,
-                    "large": 10, "big": 10, "lot": 10,
-                    "page": 15,
-                }
-                units  = SCROLL_UNITS.get(amt_word, 5)
-                amount = units if direction == "down" else -units
+                direction  = cmd.get("scroll_dir", "down")
+                amt_word   = str(cmd.get("scroll_amount", "medium")).lower()
+                UNITS      = {"tiny":1,"little":2,"small":2,"medium":5,"large":10,"big":10,"page":15}
+                units      = UNITS.get(amt_word, 5)
+                amount     = units if direction == "down" else -units
                 pyautogui.scroll(amount, x=ax, y=ay)
-                log_entry["executed"] = f"scroll_{direction}_{amt_word}({ax},{ay})"
-                time.sleep(0.4)
+                log_entry["executed"] = f"scroll_{direction}_{amt_word}"
+                time.sleep(0.5)
 
             elif action == "wait":
-                time.sleep(1.5)
-                log_entry["executed"] = "wait(1.5s)"
+                time.sleep(2.5)
+                log_entry["executed"] = "wait(2.5s)"
 
             else:
-                log_entry["error"] = f"Unknown action: {action}"
+                log_entry["executed"] = f"unknown_action:{action}"
 
         except Exception as e:
-            log_entry["error"] = f"Execution error: {e}"
+            log_entry["error"] = str(e)
 
         steps_log.append(log_entry)
-        time.sleep(0.3)   # brief pause between iterations
 
+    # Max steps reached
+    steps_summary = " → ".join(
+        (s.get("action","?") + (f"({s.get('executed','')})" if s.get("executed") else "")
+         + (f"[ERR:{s['error']}]" if s.get("error") else ""))
+        for s in steps_log
+    )
     return {
         "success":     False,
-        "message":     f"Goal not achieved in {max_steps} steps",
+        "error":       f"Max steps ({max_steps}) reached without completing goal.",
         "steps_taken": max_steps,
         "steps":       steps_log,
+        "steps_summary": steps_summary,
+        "screenshot":  b64 if "b64" in dir() else None,
     }
 
-
-# ══════════════════════════════════════════════════════════════
-# MULTI-STEP TASK EXECUTOR (Jarvis mode)
-# ══════════════════════════════════════════════════════════════
 
 def execute_task(task_req: TaskRequest) -> dict:
     """
