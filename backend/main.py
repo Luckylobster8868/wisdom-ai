@@ -13,6 +13,7 @@ from backend.routers.admin     import router as admin_router
 from backend.routers.documents import router as docs_router
 from backend.routers.generate  import router as generate_router
 from backend.routers.stream    import router as stream_router
+from backend.routers.quantum   import router as quantum_router
 from backend.connectors        import router as connectors_router
 from backend.routers.agent_progress import router as agent_progress_router
 from monitoring.logger import get_logger, metrics
@@ -54,6 +55,7 @@ async def global_handler(request: Request, exc: Exception):
 
 app.include_router(chat_router)
 app.include_router(stream_router)
+app.include_router(quantum_router)
 app.include_router(health_router)
 app.include_router(admin_router,  prefix="/admin")
 app.include_router(docs_router)
