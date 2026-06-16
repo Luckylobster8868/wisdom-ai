@@ -65,9 +65,12 @@ app.include_router(agent_progress_router)
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
 @app.api_route("/", methods=["GET","HEAD"], include_in_schema=False)
-async def root():
-    from fastapi.responses import RedirectResponse, Response
-    return RedirectResponse(url="/static/index.html", status_code=302)
+async def root(request: Request):
+    from fastapi.responses import RedirectResponse
+    # Preserve query params (e.g. ?widget=1) so they reach index.html
+    qs = request.url.query
+    target = "/static/index.html" + (f"?{qs}" if qs else "")
+    return RedirectResponse(url=target, status_code=302)
 
 @app.get("/app", include_in_schema=False)
 async def app_redirect():
