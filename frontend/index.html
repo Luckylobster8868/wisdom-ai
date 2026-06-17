@@ -1818,6 +1818,79 @@ function _checkVoiceControl(text){
   return false;
 }
 
+// ── Microphone Permission ─────────────────────────────────
+// Explicitly request getUserMedia first — forces Brave/Chrome to show
+// the native "Allow microphone" dialog. Without this, SpeechRecognition
+// fails silently in Brave due to its privacy shields.
+let _micPermGranted = false;
+
+async function _requestMicPermission(){
+  if(_micPermGranted) return true;
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    // Stop all tracks immediately — we just needed the permission dialog
+    stream.getTracks().forEach(t => t.stop());
+    _micPermGranted = true;
+    return true;
+  }catch(e){
+    if(e.name === "NotAllowedError" || e.name === "PermissionDeniedError"){
+      showToast("⚠ Microphone blocked. Click the 🔒 padlock in the address bar → Site settings → Microphone → Allow");
+    } else if(e.name === "NotFoundError"){
+      showToast("⚠ No microphone found. Plug in a mic or check earphone settings.");
+    } else {
+      showToast("⚠ Mic error: " + e.message);
+    }
+    return false;
+  }
+}
+
+// Check and display current mic permission state
+async function _checkMicStatus(){
+  try{
+    const result = await navigator.permissions.query({name:"microphone"});
+    if(result.state === "granted"){ _micPermGranted = true; return "granted"; }
+    if(result.state === "denied"){
+      showToast("🎙 Mic is blocked — go to browser settings and allow microphone for this site");
+      return "denied";
+    }
+    return "prompt"; // will ask when needed
+  }catch(e){ return "unknown"; }
+}
+
+
+function testMic(){
+  const desc = document.getElementById("micStatusDesc");
+  if(!("webkitSpeechRecognition"in window)&&!("SpeechRecognition"in window)){
+    if(desc) desc.textContent = "❌ SpeechRecognition not supported — use Brave or Chrome";
+    showToast("Use Brave or Chrome for voice");
+    return;
+  }
+  navigator.permissions.query({name:"microphone"}).then(function(result){
+    if(result.state==="granted"){
+      if(desc) desc.textContent = "✅ Mic allowed — ready to use";
+      showToast("✅ Microphone is allowed and ready");
+      _micPermGranted = true;
+    } else if(result.state==="denied"){
+      if(desc) desc.textContent = "❌ Mic blocked — allow in browser settings";
+      showToast("❌ Mic blocked. Click 🔒 in address bar → Microphone → Allow");
+    } else {
+      if(desc) desc.textContent = "⏳ Requesting permission...";
+      _requestMicPermission().then(function(ok){
+        if(ok){
+          if(desc) desc.textContent = "✅ Mic allowed — ready to use";
+          showToast("✅ Microphone permission granted");
+        }
+      });
+    }
+  }).catch(function(){
+    // permissions API not available — just try getUserMedia
+    if(desc) desc.textContent = "⏳ Requesting permission...";
+    _requestMicPermission().then(function(ok){
+      if(ok && desc) desc.textContent = "✅ Mic allowed — ready to use";
+    });
+  });
+}
+
 // ── VOICE ─────────────────────────────────────────────────
 // Three modes:
 //   1. Standard (tap mic) — one-shot, sends on release
@@ -1830,10 +1903,12 @@ let _continuousMode=false, _agentVoiceMode=false;
 let _contRec=null, _contActive=false, _silenceTimer=null;
 
 // ── Standard one-shot voice ───────────────────────────────
-function toggleVoice(){
+async function toggleVoice(){
   const btn=document.getElementById("voiceBtn"),box=document.getElementById("inp");
   if(!("webkitSpeechRecognition"in window)&&!("SpeechRecognition"in window)){showToast("Use Chrome/Brave for voice");return;}
   if(isRec){rec&&rec.stop();isRec=false;if(btn)btn.classList.remove("rec");return;}
+  // Request mic permission explicitly before starting recognition
+  if(!_micPermGranted){ const ok = await _requestMicPermission(); if(!ok) return; }
   if(_contActive) stopContinuousListening();
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   rec=new SR();rec.continuous=false;rec.interimResults=true;rec.lang="en-US";
@@ -1855,9 +1930,10 @@ function toggleVoice(){
 }
 
 // ── Continuous always-on mic ──────────────────────────────
-function startContinuousListening(){
+async function startContinuousListening(){
   if(_contActive) return;
   if(!("webkitSpeechRecognition"in window)&&!("SpeechRecognition"in window)){showToast("Use Chrome/Brave for voice");return;}
+  if(!_micPermGranted){ const ok = await _requestMicPermission(); if(!ok) return; }
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   _contRec=new SR(); _contRec.continuous=true; _contRec.interimResults=true; _contRec.lang="en-US";
 
@@ -2294,7 +2370,7 @@ function jKey(e){ if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();jSend();} 
 function jResize(el){ el.style.height="auto"; el.style.height=Math.min(el.scrollHeight,90)+"px"; }
 
 // ── Voice in Jarvis panel ─────────────────────────
-function jToggleVoice(){
+async function jToggleVoice(){
   // Unified with the main voice system — same recognition engine,
   // works in the orb panel, widget mode, and main app equally.
   // If continuous mode is on, this just stops it; otherwise one-shot.
@@ -2311,6 +2387,7 @@ function jToggleVoice(){
     showToast("Use Chrome/Brave for voice"); return;
   }
   if(isRec){ rec&&rec.stop(); isRec=false; if(btn)btn.classList.remove("rec"); return; }
+  if(!_micPermGranted){ const ok = await _requestMicPermission(); if(!ok) return; }
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   rec=new SR(); rec.continuous=false; rec.interimResults=true; rec.lang="en-US";
   rec.onstart=()=>{
