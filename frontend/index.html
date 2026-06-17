@@ -1512,6 +1512,53 @@ function buildBody(txt){
 async function sendMessage(){
   const box=document.getElementById("inp"),btn=document.getElementById("sendBtn");
   const txt=box.value.trim();if(!txt||loading)return;
+
+  // ── Client-side command interceptor ──────────────────────────
+  // Certain commands should go directly to the laptop agent or UI,
+  // not to the LLM — prevents the model giving generic text
+  // explanations instead of actually doing the action.
+  const txtL = txt.toLowerCase().trim();
+
+  // Floating orb commands
+  if(/show(?:ing)?(?:\s+the)?\s+(?:floating\s+)?(?:wisdom\s+)?orb|enable\s+orb|orb\s+on/i.test(txt)){
+    addMessage(txt,"user"); addAI("Showing the floating Wisdom orb on your desktop...");
+    agentToggleFloatingOrb && agentToggleFloatingOrb();
+    return;
+  }
+  if(/hide(?:ing)?(?:\s+the)?\s+(?:floating\s+)?(?:wisdom\s+)?orb|disable\s+orb|orb\s+off/i.test(txt)){
+    addMessage(txt,"user"); addAI("Hiding the floating orb...");
+    agentToggleFloatingOrb && agentToggleFloatingOrb();
+    return;
+  }
+
+  // Continuous mic / agent voice mode commands
+  if(/^(?:start|enable|turn on)\s+(?:continuous\s+)?(?:mic|microphone|listening)/i.test(txt)){
+    addMessage(txt,"user"); addAI("Turning on continuous mic — I'll auto-send after you pause speaking.");
+    toggleContinuousMic(); return;
+  }
+  if(/^(?:stop|disable|turn off)\s+(?:continuous\s+)?(?:mic|microphone|listening)/i.test(txt)){
+    addMessage(txt,"user"); addAI("Continuous mic off.");
+    if(_continuousMode) toggleContinuousMic(); return;
+  }
+  if(/^(?:start|enable|turn on)\s+(?:agent\s+)?voice\s+(?:mode|commands?)/i.test(txt)){
+    addMessage(txt,"user"); addAI("Agent voice mode on — speak commands and I'll execute them directly.");
+    toggleAgentVoiceMode(); return;
+  }
+  if(/^(?:stop|disable|turn off)\s+(?:agent\s+)?voice\s+(?:mode|commands?)/i.test(txt)){
+    addMessage(txt,"user"); addAI("Agent voice mode off — back to normal chat.");
+    if(_agentVoiceMode) toggleAgentVoiceMode(); return;
+  }
+
+  // TTS voice reply commands
+  if(/^(?:enable|turn on)\s+(?:voice\s+(?:replies?|tts)|tts|speak(?:ing)?)/i.test(txt)){
+    addMessage(txt,"user"); addAI("Voice replies on — I'll speak my responses.");
+    if(!_ttsEnabled) toggleTTS(); return;
+  }
+  if(/^(?:disable|turn off|mute)\s+(?:voice\s+(?:replies?|tts)|tts|speak(?:ing)?)/i.test(txt)){
+    addMessage(txt,"user"); addAI("Voice replies off.");
+    if(_ttsEnabled) toggleTTS(); return;
+  }
+
   loading=true;btn.disabled=true;box.value="";box.style.height="auto";
   const _needsSearch = /latest|news|today|current|trending|weather|price|stock|who is|what happened|recent/i.test(txt);
   addUser(txt);showTyping(_needsSearch);
