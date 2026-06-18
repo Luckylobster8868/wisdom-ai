@@ -1519,44 +1519,50 @@ async function sendMessage(){
   // explanations instead of actually doing the action.
   const txtL = txt.toLowerCase().trim();
 
+  // Helper: intercept a command — show it in chat, clear the box, reply with canned text, run action
+  function _intercept(replyText, action){
+    box.value = "";
+    addUser(txt);
+    addAI({response: replyText, verified:true, verification_score:1, revision_count:0, latency_ms:0, memory_hits:0, layer_timings:{}});
+    if(action) action();
+  }
+
   // Floating orb commands
   if(/show(?:ing)?(?:\s+the)?\s+(?:floating\s+)?(?:wisdom\s+)?orb|enable\s+orb|orb\s+on/i.test(txt)){
-    addMessage(txt,"user"); addAI("Showing the floating Wisdom orb on your desktop...");
-    agentToggleFloatingOrb && agentToggleFloatingOrb();
+    _intercept("Showing the floating Wisdom orb on your desktop...", () => agentToggleFloatingOrb(true));
     return;
   }
   if(/hide(?:ing)?(?:\s+the)?\s+(?:floating\s+)?(?:wisdom\s+)?orb|disable\s+orb|orb\s+off/i.test(txt)){
-    addMessage(txt,"user"); addAI("Hiding the floating orb...");
-    agentToggleFloatingOrb && agentToggleFloatingOrb();
+    _intercept("Hiding the floating Wisdom orb...", () => agentToggleFloatingOrb(false));
     return;
   }
 
   // Continuous mic / agent voice mode commands
   if(/^(?:start|enable|turn on)\s+(?:continuous\s+)?(?:mic|microphone|listening)/i.test(txt)){
-    addMessage(txt,"user"); addAI("Turning on continuous mic — I'll auto-send after you pause speaking.");
-    toggleContinuousMic(); return;
+    _intercept("Turning on continuous mic — I'll auto-send after you pause speaking.", toggleContinuousMic);
+    return;
   }
   if(/^(?:stop|disable|turn off)\s+(?:continuous\s+)?(?:mic|microphone|listening)/i.test(txt)){
-    addMessage(txt,"user"); addAI("Continuous mic off.");
-    if(_continuousMode) toggleContinuousMic(); return;
+    _intercept("Continuous mic off.", () => { if(_continuousMode) toggleContinuousMic(); });
+    return;
   }
   if(/^(?:start|enable|turn on)\s+(?:agent\s+)?voice\s+(?:mode|commands?)/i.test(txt)){
-    addMessage(txt,"user"); addAI("Agent voice mode on — speak commands and I'll execute them directly.");
-    toggleAgentVoiceMode(); return;
+    _intercept("Agent voice mode on — speak commands and I'll execute them directly.", toggleAgentVoiceMode);
+    return;
   }
   if(/^(?:stop|disable|turn off)\s+(?:agent\s+)?voice\s+(?:mode|commands?)/i.test(txt)){
-    addMessage(txt,"user"); addAI("Agent voice mode off — back to normal chat.");
-    if(_agentVoiceMode) toggleAgentVoiceMode(); return;
+    _intercept("Agent voice mode off — back to normal chat.", () => { if(_agentVoiceMode) toggleAgentVoiceMode(); });
+    return;
   }
 
   // TTS voice reply commands
   if(/^(?:enable|turn on)\s+(?:voice\s+(?:replies?|tts)|tts|speak(?:ing)?)/i.test(txt)){
-    addMessage(txt,"user"); addAI("Voice replies on — I'll speak my responses.");
-    if(!_ttsEnabled) toggleTTS(); return;
+    _intercept("Voice replies on — I'll speak my responses.", () => { if(!_ttsEnabled) toggleTTS(); });
+    return;
   }
   if(/^(?:disable|turn off|mute)\s+(?:voice\s+(?:replies?|tts)|tts|speak(?:ing)?)/i.test(txt)){
-    addMessage(txt,"user"); addAI("Voice replies off.");
-    if(_ttsEnabled) toggleTTS(); return;
+    _intercept("Voice replies off.", () => { if(_ttsEnabled) toggleTTS(); });
+    return;
   }
 
   loading=true;btn.disabled=true;box.value="";box.style.height="auto";
@@ -2831,17 +2837,20 @@ function _applyOrbVisibility(){
     orb.style.display = '';
   }
 }
-function agentToggleFloatingOrb(){
-  _floatingOrbState = !_floatingOrbState;
+function agentToggleFloatingOrb(forceState){
+  // forceState: true = show, false = hide, undefined = toggle
+  if(typeof forceState === 'boolean'){
+    _floatingOrbState = forceState;
+  } else {
+    _floatingOrbState = !_floatingOrbState;
+  }
   localStorage.setItem('wisdom_floating_orb', _floatingOrbState ? '1' : '0');
-  const icon = document.getElementById('floatingOrbIcon');
-  if(icon) icon.style.color = _floatingOrbState ? 'var(--green)' : 'var(--text3)';
   _applyOrbVisibility();
   agentPopupClose();
-  document.getElementById('inp').value = (_floatingOrbState
-    ? 'Show the floating Wisdom orb on my desktop'
-    : 'Hide the floating Wisdom orb on my desktop');
-  sendMessage();
+  // Tell the desktop agent (Tkinter orb) to actually show/hide if it's connected
+  if(_agentOnline){
+    _callAgentAction('floating_orb', {cmd: _floatingOrbState ? 'show' : 'hide'}).catch(()=>{});
+  }
 }
 // Widget mode: detect ASAP so nothing else can override it
 (function(){
