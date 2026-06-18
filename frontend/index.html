@@ -2113,13 +2113,14 @@ async function startWake(){
     if(!ok){ showToast("Mic permission needed for wake word"); _we=false; const b=document.getElementById("wakeBtn"); if(b)b.classList.remove("on"); localStorage.setItem("wisdom_wake_enabled","0"); return; }
   }
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  _wr=new SR();_wr.continuous=true;_wr.interimResults=true;_wr.lang="en-US";
+  _wr=new SR();_wr.continuous=true;_wr.interimResults=true;_wr.lang="en-IN";_wr.maxAlternatives=3;
   _wr.onresult=e=>{
-    // Only check the LATEST result — not the full accumulated transcript blob
-    const latest = e.results[e.results.length-1][0].transcript.toLowerCase().trim();
-    // Also build a short rolling window (last 3 results) to catch split-word recognition
-    const recent = Array.from(e.results).slice(-3).map(r=>r[0].transcript).join(" ").toLowerCase();
-    const WAKE_PHRASES = ["hey wisdom","hi wisdom","okay wisdom","ok wisdom","a wisdom","hey veedom","hey wiz","wisdoms","hey vis"];
+    // Check all alternatives (maxAlternatives=3) for better accent matching
+    const lastResult = e.results[e.results.length-1];
+    const allAlts = Array.from({length:lastResult.length}, (_,i)=>lastResult[i].transcript.toLowerCase());
+    const latest = allAlts.join(" ");
+    const recent = Array.from(e.results).slice(-3).map(r=>Array.from({length:r.length},(_,i)=>r[i].transcript).join(" ")).join(" ").toLowerCase();
+    const WAKE_PHRASES = ["hey wisdom","hi wisdom","okay wisdom","ok wisdom","a wisdom","hey veedom","hey wiz","wisdoms","hey vis","wisdom","wisd"];
     if(WAKE_PHRASES.some(w=>latest.includes(w)) || WAKE_PHRASES.some(w=>recent.includes(w))){
       _wr.stop();_wa=false;_we=false;document.getElementById("wakeBtn").classList.remove("on");
       localStorage.setItem("wisdom_wake_enabled","0");
@@ -2522,12 +2523,14 @@ function jStartWake(){
   if(!("webkitSpeechRecognition"in window)) return;
   if(jWakeActive) return;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  jWakeRec = new SR(); jWakeRec.continuous=true; jWakeRec.interimResults=true; jWakeRec.lang="en-US";
+  jWakeRec = new SR(); jWakeRec.continuous=true; jWakeRec.interimResults=true; jWakeRec.lang="en-IN"; jWakeRec.maxAlternatives=3;
   jWakeRec.onresult=e=>{
     // Only check the LATEST result — not the full accumulated transcript blob
-    const latest = e.results[e.results.length-1][0].transcript.toLowerCase().trim();
-    const recent = Array.from(e.results).slice(-3).map(r=>r[0].transcript).join(" ").toLowerCase();
-    const WAKE_PHRASES = ["hey wisdom","hi wisdom","okay wisdom","ok wisdom","a wisdom","hey veedom","hey wiz","wisdoms","hey vis"];
+    const lastResult = e.results[e.results.length-1];
+    const allAlts = Array.from({length:lastResult.length}, (_,i)=>lastResult[i].transcript.toLowerCase());
+    const latest = allAlts.join(" ");
+    const recent = Array.from(e.results).slice(-3).map(r=>Array.from({length:r.length},(_,i)=>r[i].transcript).join(" ")).join(" ").toLowerCase();
+    const WAKE_PHRASES = ["hey wisdom","hi wisdom","okay wisdom","ok wisdom","a wisdom","hey veedom","hey wiz","wisdoms","hey vis","wisdom","wisd"];
     if(WAKE_PHRASES.some(w=>latest.includes(w)) || WAKE_PHRASES.some(w=>recent.includes(w))){
       jWakeRec.stop(); jWakeActive=false;
       // Open panel if closed
