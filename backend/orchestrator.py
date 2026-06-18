@@ -2421,27 +2421,153 @@ PROJECT: {message}
             "in detail","in depth","deeply","thoroughly","comprehensive","technical",
             "advanced","step by step","every step","full explanation","complete guide",
         ])
+
+        # ══════════════════════════════════════════════════════════════════
+        # ── SMART TOPIC CLASSIFIER ────────────────────────────────────────
+        # Determines the NATURE of the topic so we never give code for
+        # news, people, history, pop-culture, geography, food, etc.
+        # This runs before mode selection and gates the code/technical path.
+        # ══════════════════════════════════════════════════════════════════
+
+        # Topics that are NEVER technical — code should never appear here
+        _HUMAN_TOPICS = [
+            # People & pop culture
+            "tony stark","iron man","avengers","marvel","dc comics","batman","spider-man",
+            "actor","actress","celebrity","singer","musician","artist","director","producer",
+            "politician","president","prime minister","minister","leader","cricketer","player",
+            "footballer","athlete","sportsman","sportswoman","hero","villain","character",
+            # News & current events
+            "news","latest news","breaking","today's","current","recently","happened",
+            "incident","accident","attack","war","conflict","crisis","protest","election",
+            "result","verdict","arrest","death","killed","injured","disaster","flood",
+            "earthquake","cyclone","storm","fire","explosion","shoot","shooting",
+            # Places & geography
+            "rajasthan","nagaur","jaipur","delhi","mumbai","india","pakistan","china",
+            "america","usa","uk","russia","ukraine","israel","gaza","iran","france",
+            "city","town","village","state","country","nation","capital","district",
+            "region","area","place","location","temple","mosque","church","monument",
+            # History & culture
+            "history","historical","ancient","medieval","war of","battle of","empire",
+            "dynasty","king","queen","ruler","independence","partition","revolution",
+            "freedom fighter","mythology","religion","festival","tradition","culture",
+            "custom","ritual","ceremony","celebration","heritage",
+            # Entertainment & media
+            "movie","film","series","show","episode","season","song","album","track",
+            "concert","award","oscar","grammy","bollywood","hollywood","tollywood",
+            "review","rating","cast","plot","story","character","scene","trailer",
+            "book","novel","author","chapter","literature","poem","poetry",
+            # Sports
+            "cricket","football","soccer","tennis","hockey","basketball","ipl","world cup",
+            "match","game","score","wicket","goal","tournament","league","team","player",
+            "captain","coach","stadium","championship","trophy","medal","olympics",
+            # Food & lifestyle
+            "recipe","food","dish","restaurant","cuisine","ingredient","cooking","baking",
+            "health","fitness","exercise","yoga","diet","nutrition","vitamin","medicine",
+            "hospital","doctor","disease","symptom","treatment","cure","vaccine",
+            # Business & economy (narrative, not technical)
+            "company","startup","brand","ceo","founder","billionaire","rich","wealth",
+            "economy","market","price","inflation","rate","gdp","budget","tax","policy",
+            "law","court","judge","justice","constitution","parliament","government",
+            # General knowledge & facts
+            "who is","who was","who are","what happened","when did","where is","where was",
+            "how old","how tall","how much","biography","life of","story of","history of",
+        ]
+
+        # Topics that ARE genuinely technical → code/formulas are appropriate
+        _TECH_TOPICS = [
+            "algorithm","data structure","machine learning","neural network","deep learning",
+            "api","backend","frontend","database","sql","python","javascript","react","node",
+            "docker","kubernetes","microservice","architecture","system design","compiler",
+            "operating system","networking","tcp","http","rest","graphql","cloud","aws",
+            "sorting","searching","recursion","dynamic programming","complexity","big o",
+            "linear regression","logistic regression","gradient descent","backpropagation",
+            "circuit","electronics","signal processing","fourier","calculus","matrix",
+            "eigen","integral","derivative","physics formula","chemistry equation",
+        ]
+
+        # Determine topic nature
+        _topic_is_human   = any(t in msg_lower for t in _HUMAN_TOPICS)
+        _topic_is_tech    = any(t in msg_lower for t in _TECH_TOPICS)
+        # If ambiguous, lean non-technical (safer — user can always ask for code)
+        _topic_is_nontechnical = _topic_is_human or (not _topic_is_tech and not is_deep)
+
+        # Block code generation entirely for non-technical topics
+        # (is_deep on a non-tech topic = detailed prose, not technical deep-dive)
+        if _topic_is_nontechnical:
+            _FORCE_NO_CODE = True
+        else:
+            _FORCE_NO_CODE = False
+
         # Preliminary code detection (without is_writing, which isn't defined yet)
         _is_code_raw = (
             any(w in msg_lower for w in [
                 "write code","write a","create a","build a","make a","script",
                 "function that","class that","implement","program that",
             ]) and not is_explain
+            and not _FORCE_NO_CODE  # never code for human/news topics
         )
-        is_writing  = (
-            not _is_code_raw and not is_explain and not is_deep and
-            any(w in msg_lower for w in [
-                "write a letter","write an email","write a report","write an essay",
-                "write an application","write a cover letter","write a resignation",
-                "write a complaint","write an apology","write a message","write an article",
-                "write a bio","write a proposal","write a memo","write a notice",
-                "draft a","draft an","compose a","compose an",
-                "write me a","write me an","help me write","help me draft",
-                "application for job","application for leave","application for admission",
-                "cover letter for","resignation letter","complaint letter",
-                "formal letter","business email","professional email",
-                "write to ","write about","write an introduction","write a conclusion",
-            ])
+        # ── WRITING DETECTION — catches every form of "write me something" ──────
+        _WRITING_TRIGGERS = [
+            # Direct write commands
+            "write a","write an","write me","write the","write my",
+            "draft a","draft an","draft me","draft the",
+            "compose a","compose an","compose me",
+            "create a","create an",  # when paired with a doc type below
+            "make a","make an",      # when paired with a doc type below
+            "prepare a","prepare an",
+            "help me write","help me draft","help me compose",
+            "can you write","can you draft","can you make",
+            # Document types (standalone trigger — "essay on X", "paragraph on X")
+            "essay","essays","paragraph","paragraphs","para on",
+            "article","articles","blog post","blog","post on",
+            "report","reports","write report",
+            "letter","letters","formal letter","informal letter",
+            "email","e-mail","mail to",
+            "application","application for","leave application",
+            "cover letter","resignation letter","complaint letter","apology letter",
+            "recommendation letter","reference letter","offer letter","joining letter",
+            "memo","memorandum","notice","circular","announcement",
+            "proposal","proposals","project proposal","business proposal",
+            "summary","summaries","executive summary","abstract",
+            "review","reviews","critique","critical analysis",
+            "speech","speeches","script","dialogue","monologue",
+            "story","short story","fiction","narrative","tale",
+            "poem","poetry","sonnet","haiku","rhyme","lyrics","song lyrics",
+            "journal","journal entry","diary","diary entry","log entry",
+            "biography","autobiography","profile","obituary","tribute",
+            "introduction","conclusion","thesis","thesis statement",
+            "assignment","homework","coursework","project write",
+            "description","description of","product description",
+            "caption","tagline","slogan","advertisement copy","ad copy",
+            "press release","press note","news release",
+            "minutes","meeting minutes","agenda",
+            "cv","resume","curriculum vitae",
+            "testimonial","feedback","review for",
+            "foreword","preface","acknowledgement","dedication",
+            "disclaimer","terms","privacy policy","about us",
+            # Hinglish
+            "likhna","likho","likh do","likh de","likh ke do",
+            "bana do","bana de","banao","ek letter","ek application",
+            "ek essay","ek paragraph","nibandh","patra",
+        ]
+        _WRITING_DOC_TYPES = [
+            "essay","paragraph","report","letter","email","application","proposal",
+            "article","blog","story","poem","journal","diary","speech","memo",
+            "summary","review","biography","introduction","conclusion","assignment",
+            "description","caption","press release","minutes","resume","cv",
+        ]
+        # is_writing = any trigger word present AND topic is not purely code/tech
+        is_writing = (
+            not _is_code_raw and
+            (
+                any(t in msg_lower for t in _WRITING_TRIGGERS) or
+                # Standalone doc type with "on", "about", "for", "regarding" = writing request
+                any(
+                    re.search(rf"\b{re.escape(dt)}\b.{{0,40}}(on|about|for|regarding|of|titled|called|named|topic)", msg_lower) or
+                    re.search(rf"(on|about|for|regarding|write|draft|make|create|prepare)\b.{{0,30}}\b{re.escape(dt)}\b", msg_lower)
+                    for dt in _WRITING_DOC_TYPES
+                )
+            )
         )
         is_document = any(w in msg_lower for w in [
             "make a pdf","create a pdf","save as pdf","generate pdf","export pdf",
@@ -2463,14 +2589,224 @@ PROJECT: {message}
             if any(any(sig in pm for sig in prev_joke_sigs) for pm in prev_user_msgs[-2:]):
                 is_joke = True
 
-        # User feedback from history
+        # ══════════════════════════════════════════════════════════════════
+        # ── ADAPTIVE STYLE ENGINE ─────────────────────────────────────────
+        # Detects user preferences from: current message, history, and
+        # implicit signals. Explicit commands always win over auto-inference.
+        # ══════════════════════════════════════════════════════════════════
+
+        style_overrides = []
+
+        # ── 1. EXPLICIT COMMAND DETECTION (current message) ───────────────
+        # We match on INTENT not exact phrases — catches natural language variants
+
+        # LENGTH: shorter
+        _want_short = any(w in msg_lower for w in [
+            "short","shorter","brief","briefly","concise","concisely","quick","quickly",
+            "tldr","tl;dr","summarize","summarise","summary","in a nutshell","nutshell",
+            "less words","fewer words","don't go on","don't ramble","cut it short",
+            "keep it simple","keep it short","just the key","just the main","just tell me",
+            "one line","two lines","few lines","in short","in brief","no long",
+            "chhota","chota","short mein","short me","mukhtasar","sankshep",
+        ])
+        # LENGTH: longer / deeper
+        _want_long = any(w in msg_lower for w in [
+            "long","longer","detail","detailed","in detail","more detail","full detail",
+            "elaborate","elaboration","expand","expanded","depth","in depth","deep","deeper",
+            "comprehensive","thorough","thoroughly","complete","completely","full",
+            "explain everything","tell everything","step by step","every step",
+            "all about","everything about","cover everything","cover all",
+            "poora","puri","detail mein","detail me","vistaar","vistar se",
+        ])
+        # FORMAT: no code
+        _want_no_code = any(w in msg_lower for w in [
+            "no code","without code","remove code","skip code","hide code","exclude code",
+            "don't add code","dont add code","don't include code","dont include code",
+            "no programming","no script","no snippet","plain explanation","just explain",
+            "explain without","text only","words only","no technical","not technical",
+            "code mat","code nahi","bina code","bina coding",
+        ])
+        # FORMAT: add code
+        _want_code = any(w in msg_lower for w in [
+            "with code","add code","include code","show code","give code","write code",
+            "code example","code snippet","code demo","show me code","add example",
+            "code bhi","code bhi dena","example code",
+        ])
+        # TONE: more human / casual
+        _want_human = any(w in msg_lower for w in [
+            "human","humanise","humanize","humanized","humanised","casual","casually",
+            "conversational","like a friend","like a person","natural","naturally",
+            "talk to me","chat with me","less formal","informal","friendly","warmly",
+            "bhai jaisa","yaar jaisa","dost jaisa","normal baat","normal way",
+            "don't sound like ai","not like an ai","not like a robot","real person",
+            "chill","relaxed","easy tone",
+        ])
+        # TONE: more formal / professional
+        _want_formal = any(w in msg_lower for w in [
+            "formal","formally","professional","professionally","official","officially",
+            "serious","seriously","academic","academically","proper","properly",
+            "polished","refined","precise","structured","business","corporate",
+            "seedha","seedhe","saf","sahi tarike se",
+        ])
+        # FORMAT: use bullets / list
+        _want_bullets = any(w in msg_lower for w in [
+            "bullet","bullets","bullet point","bullet points","list","listed","listing",
+            "numbered","numbered list","number it","number them","points","point wise",
+            "point by point","itemize","itemise","break it down","break down","split it",
+            "bindu","bind mein","points mein","list mein","list me",
+        ])
+        # FORMAT: no bullets / flowing
+        _want_no_bullets = any(w in msg_lower for w in [
+            "no bullet","no bullets","no list","no lists","no points","no numbering",
+            "no headers","no structure","flowing","flow","paragraph","paragraphs",
+            "prose","narrative","story form","essay style","plain text","plain",
+            "without list","without bullets","remove bullets","remove headers",
+            "bina list","bina points","bina bullet",
+        ])
+        # LANGUAGE: simpler
+        _want_simple = any(w in msg_lower for w in [
+            "simple","simpler","simplify","simplified","easy","easier","basic","basics",
+            "layman","layperson","beginner","beginners","novice","non-technical",
+            "easy language","easy words","simple words","plain words","plain language",
+            "like i'm 5","like a child","dumb it down","no jargon","without jargon",
+            "aasaan","simple bhasha","simple language mein","seedhi bhasha",
+        ])
+        # LANGUAGE: more technical
+        _want_technical = any(w in msg_lower for w in [
+            "technical","technically","advanced","expert","expertise","deep technical",
+            "in-depth technical","under the hood","internals","implementation detail",
+            "low level","high level","architecture","engineering","precise","exact",
+            "technical terms","use jargon","professional terms","be specific",
+            "technical mein","technical way","proper technical",
+        ])
+        # FORMAT: table
+        _want_table = any(w in msg_lower for w in [
+            "table","tabular","in a table","as a table","comparison table","grid",
+            "side by side","compare in table","show table","table format",
+            "row","column","matrix","spreadsheet style",
+        ])
+        # FORMAT: examples
+        _want_examples = any(w in msg_lower for w in [
+            "example","examples","with example","give example","show example",
+            "real example","practical example","use case","use cases","scenario",
+            "illustrate","illustration","demonstrate","demo","instance","for instance",
+            "udaharan","misal","misaal","example do","example dena",
+        ])
+        # FORMAT: no examples
+        _want_no_examples = any(w in msg_lower for w in [
+            "no example","without example","skip example","remove example","no illustration",
+            "just facts","facts only","no demo","no scenario",
+        ])
+        # CONTENT: no intro / get to the point
+        _want_no_intro = any(w in msg_lower for w in [
+            "no intro","skip intro","no introduction","no preamble","no preface",
+            "get to the point","straight to point","directly","direct answer",
+            "just answer","answer directly","no filler","no fluff","no padding",
+            "cut the fluff","skip the fluff","without introduction","without intro",
+            "seedha batao","direct batao","seedha jawab","point pe aao",
+        ])
+        # CONTENT: translate / language switch
+        _want_hindi = any(w in msg_lower for w in [
+            "hindi mein","hindi me","in hindi","translate to hindi","hindi translation",
+            "hindi mein batao","hindi me samjhao","hindi mein samjhao",
+        ])
+        _want_english = any(w in msg_lower for w in [
+            "in english","english mein","translate to english","english me batao",
+            "english mein batao","respond in english","answer in english",
+        ])
+        # REPEAT / REGENERATE
+        _want_regen = any(w in msg_lower for w in [
+            "try again","redo","redo it","regenerate","rewrite","rewrite it","do it again",
+            "give another","different response","different answer","another version",
+            "not good","not helpful","bad response","wrong","incorrect","that's wrong",
+            "dobara","phir se","alag jawab","alag se","different way",
+        ])
+
+        # ── 0. AUTO-INJECT from topic classifier (runs before explicit commands) ──
+        if _FORCE_NO_CODE and not _want_code:
+            style_overrides.append("FORMAT: This is a NON-TECHNICAL topic (news/people/culture/sports/history/entertainment). DO NOT include any code blocks, programming examples, formulas, or technical syntax. Respond in natural prose only.")
+
+        # ── 2. APPLY OVERRIDES (explicit commands) ─────────────────────────
+        if _want_short:
+            style_overrides.append("LENGTH: concise — 3-5 sentences max. Cut all padding, filler, and repetition. Stop the moment the point is made.")
+            is_deep = False; is_explain = False
+        if _want_long:
+            style_overrides.append("LENGTH: comprehensive — go deep and wide. Cover all angles, examples, edge cases. Minimum 600 words unless topic doesn't warrant it.")
+        if _want_no_code:
+            style_overrides.append("FORMAT: NO code blocks whatsoever. Explain every concept in plain English/text only. If you would normally show code, describe the logic in words instead.")
+        if _want_code and not _want_no_code:
+            style_overrides.append("FORMAT: Include clear, well-commented code examples. Every code block must be runnable.")
+        if _want_human:
+            style_overrides.append("TONE: Very human and conversational — no headers, no bullets, no structure. Write like a brilliant friend texting, not an AI generating a document. Contractions, warmth, personality.")
+            is_deep = False; is_explain = False
+        if _want_formal and not _want_human:
+            style_overrides.append("TONE: Professional and polished. Structured, precise, authoritative. Appropriate for a business or academic context.")
+        if _want_bullets and not _want_no_bullets:
+            style_overrides.append("FORMAT: Use clear bullet points or numbered lists. Each point self-contained and substantive (2+ sentences per point).")
+        if _want_no_bullets:
+            style_overrides.append("FORMAT: Flowing prose only — zero bullets, zero numbered lists, zero headers. Paragraphs only.")
+        if _want_simple:
+            style_overrides.append("LANGUAGE: Plain and simple. No jargon. No technical terms without immediate explanation. Write as if the reader is intelligent but brand new to this topic. Use analogies from daily life.")
+        if _want_technical and not _want_simple:
+            style_overrides.append("LANGUAGE: Technical depth. Assume expert-level reader. Use precise terminology. Cover implementation details, edge cases, and internals.")
+        if _want_table:
+            style_overrides.append("FORMAT: Present key information as a markdown table where appropriate. Clear headers, aligned columns.")
+        if _want_examples:
+            style_overrides.append("FORMAT: Include concrete, real-world examples. Every major point must be grounded in an example.")
+        if _want_no_examples:
+            style_overrides.append("FORMAT: No examples or scenarios. Facts and explanation only.")
+        if _want_no_intro:
+            style_overrides.append("FORMAT: Zero preamble. Start with the answer/content immediately. No 'Sure!', no setup, no restating the question.")
+        if _want_hindi:
+            style_overrides.append("LANGUAGE: Respond entirely in Hindi (Devanagari script). Natural, fluent Hindi — not a word-for-word translation.")
+        if _want_english:
+            style_overrides.append("LANGUAGE: Respond entirely in English.")
+        if _want_regen:
+            style_overrides.append("REGENERATION: The user was not satisfied with the previous response. Approach this completely differently — different structure, different angle, different examples.")
+
+        # ── 3. AUTOMATIC INFERENCE FROM CONTEXT ───────────────────────────
+        # When user gives NO explicit style command, infer from conversation patterns
+        if not style_overrides and history and len(history) >= 2:
+            hist_user_msgs = [m.content.lower() for m in history[-8:] if m.role == "user"]
+            hist_asst_msgs = [m.content.lower() for m in history[-6:] if m.role == "assistant"]
+            combined_hist  = " ".join(hist_user_msgs)
+
+            # Infer: user repeatedly asking follow-up questions → they want shorter answers
+            followup_signals = ["ok","okay","and","so","then","what about","how about","but","wait","really","what else","anything else","more","go on","continue","next"]
+            recent_short_msgs = sum(1 for m in hist_user_msgs[-4:] if len(m.split()) <= 6)
+            if recent_short_msgs >= 3:
+                style_overrides.append("LENGTH: keep this concise — user is in a back-and-forth dialogue, not asking for an essay")
+
+            # Infer: user complained about length
+            if any(w in combined_hist for w in ["too long","too much","that's a lot","thats a lot","overwhelmed","simplify","just tell me","summarize","too detailed","over complicated","overload"]):
+                style_overrides.append("LENGTH: noticeably shorter than your last response — user found it too long")
+
+            # Infer: user asked for more last time
+            if any(w in combined_hist for w in ["not enough","too short","more please","tell me more","expand","elaborate","missing","incomplete","what else","anything more"]):
+                style_overrides.append("LENGTH: more detailed than your last response — user wanted more depth")
+
+            # Infer: user complained about robotic/formal tone
+            if any(w in combined_hist for w in ["robotic","too formal","stiff","boring","sounds like ai","like a robot","not natural","generic","template","corporate","bland"]):
+                style_overrides.append("TONE: much more human and natural — user found previous responses too stiff or AI-sounding")
+
+            # Infer: user complained about code appearing unexpectedly
+            if any(w in combined_hist for w in ["why code","no need for code","what's this code","what is this code","i didn't ask for code","didn't ask code","unnecessary code"]):
+                style_overrides.append("FORMAT: NO code — user has previously complained about unexpected code blocks")
+
+            # Infer: conversation is casual/Hinglish → keep tone relaxed
+            hinglish_hist_count = sum(1 for w in ["bhai","yaar","kya","toh","nahi","hai","acha","chal","mat","bol","bata","kar"] if f" {w} " in f" {combined_hist} ")
+            if hinglish_hist_count >= 3 and not _want_formal:
+                style_overrides.append("TONE: casual and friendly — conversation has been informal/Hinglish throughout")
+
+        # ── 4. BUILD FINAL ADJUSTMENT BLOCK ───────────────────────────────
         length_adjustment = ""
-        if history:
-            last_user = " ".join(m.content.lower() for m in history[-4:] if m.role == "user")
-            if any(w in last_user for w in ["too long","shorter","brief","concise","tldr"]):
-                length_adjustment = "\n[USER PREFERENCE: keep this response shorter than usual]"
-            elif any(w in last_user for w in ["more detail","elaborate","expand","deeper"]):
-                length_adjustment = "\n[USER PREFERENCE: go deeper than usual]"
+        if style_overrides:
+            length_adjustment = (
+                "\n\n╔══ ADAPTIVE STYLE INSTRUCTIONS — FOLLOW THESE STRICTLY ══╗\n"
+                + "\n".join(f"  ▸ {s}" for s in style_overrides)
+                + "\n╚════════════════════════════════════════════════════════╝\n"
+                "These override the default mode format where they conflict. The user explicitly requested or clearly implied these. Do not ignore them."
+            )
 
         # ── EMOTIONAL CONTEXT NOTE ─────────────────────────────────────────
         emotion_note = ""
@@ -2549,67 +2885,200 @@ PROJECT: {message}
                 "  'Say \"save as PDF\" or \"save as Word\" to save this to your device.'\n"
             )
         elif is_writing:
+            # ── Detect the specific writing sub-type for format guidance ──
+            _is_formal_doc = any(w in msg_lower for w in [
+                "letter","application","cover letter","resignation","complaint","apology",
+                "recommendation","offer letter","joining letter","memo","notice","circular",
+                "proposal","press release","minutes","agenda","formal","official",
+                "patra","avedan",
+            ])
+            _is_essay = any(w in msg_lower for w in [
+                "essay","paragraph","para","article","blog","composition","nibandh",
+                "write on","write about","opinion","argument","discuss","analyse","analyze",
+            ])
+            _is_creative = any(w in msg_lower for w in [
+                "story","short story","fiction","narrative","tale","poem","poetry",
+                "sonnet","haiku","rhyme","lyrics","song","creative","dialogue","monologue","script",
+            ])
+            _is_academic = any(w in msg_lower for w in [
+                "report","research","assignment","thesis","abstract","introduction",
+                "conclusion","literature review","case study","coursework","homework",
+                "academic","scholarly","critical analysis","review paper",
+            ])
+            _is_personal = any(w in msg_lower for w in [
+                "journal","diary","diary entry","journal entry","log","personal",
+                "biography","autobiography","memoir","tribute","obituary","speech",
+                "testimonial","about me","profile","self introduction",
+            ])
+
+            _fmt_specific = (
+                "FORMAL DOCUMENT (letter/application/memo/proposal):\n"
+                "- Proper header: sender info, date, recipient, subject line\n"
+                "- Salutation, body paragraphs, closing, signature block\n"
+                "- Tone: direct and professional, never stiff or archaic\n"
+                "- Specific to context: use every detail the user provided\n"
+                "- Length: as long as the content demands, never padded\n"
+                if _is_formal_doc else
+                "ESSAY / ARTICLE / PARAGRAPH:\n"
+                "- No template headers ('Introduction', 'Body', 'Conclusion') EVER\n"
+                "- Open with a line that immediately makes the reader lean in\n"
+                "- Build the argument organically: one idea leads naturally to the next\n"
+                "- Include a real example, statistic, or anecdote at least once\n"
+                "- End with something that lingers: a question, a contradiction, a realization\n"
+                "- Length: paragraph = 150-300 words; essay = 500-1200 words unless specified\n"
+                if _is_essay else
+                "CREATIVE WRITING (story/poem/dialogue):\n"
+                "- Show, don't tell. Sensory details. Specific images.\n"
+                "- Characters think and feel in real, contradictory ways\n"
+                "- Dialogue sounds like actual speech, not scripted lines\n"
+                "- The story earns its ending: do not rush it\n"
+                "- Poems: rhythm matters more than rhyme; break lines where breath breaks\n"
+                if _is_creative else
+                "ACADEMIC / REPORT:\n"
+                "- Formal but not robotic: academic does not mean boring\n"
+                "- Thesis or objective stated clearly in opening paragraph\n"
+                "- Evidence-based: cite examples, data, or logical reasoning\n"
+                "- Each paragraph has a single clear purpose\n"
+                "- Conclusion synthesizes and adds insight: it does NOT just restate the intro\n"
+                "- Minimum 400 words unless user specifies otherwise\n"
+                if _is_academic else
+                "PERSONAL / JOURNAL / SPEECH / BIOGRAPHY:\n"
+                "- First person, authentic voice: write as the person, not about them\n"
+                "- Emotional honesty: not theatrical, genuinely felt\n"
+                "- Specific moments or memories, not vague summaries\n"
+                "- Conversational warmth, not formal distance\n"
+                if _is_personal else
+                "GENERAL WRITING:\n"
+                "- Identify the type from context and apply the right format naturally\n"
+                "- Default to flowing, well-structured prose\n"
+                "- Match the formality level implied by the user's request\n"
+            )
+
             mode_instruction = (
-                "MODE: PROFESSIONAL WRITING\n"
-                "Write the ACTUAL document — the complete letter/email/essay/report itself.\n"
+                "MODE: HUMAN WRITING\n"
+                "Write this so it passes every AI detector as human-authored.\n"
+                "GPTZero, Turnitin, Originality.ai, Winston AI: all must classify this as human.\n"
                 "\n"
-                "CRITICAL RULES:\n"
-                "1. Write it NOW — start immediately with the actual content\n"
-                "2. NO meta-commentary: never say 'Here is your letter' or 'I've written this for you'\n"
-                "3. Sound like a skilled human wrote it — not an AI generating text\n"
-                "4. Appropriate format: proper salutation + body + closing for letters; title + sections for reports\n"
-                "5. Specific and contextual — use details from the user's request, not generic filler\n"
-                "6. Natural sentence rhythm — vary length, active voice, purposeful word choice\n"
-                "7. ZERO markdown headers inside the document body — flowing paragraphs only\n"
-                "8. Professional = clear, warm, and direct — not stiff corporate-speak\n"
+                "WHAT MAKES AI WRITING DETECTABLE (NEVER DO THESE):\n"
+                "x Symmetrical paragraph lengths\n"
+                "x Every paragraph starting with a topic sentence\n"
+                "x Filler transitions: 'Furthermore', 'Moreover', 'In conclusion', 'It is worth noting'\n"
+                "x Perfectly balanced 3-point structure\n"
+                "x Opening with: 'Throughout history...', 'In today's world...', 'In the realm of...'\n"
+                "x Summary conclusions that just repeat the intro\n"
+                "x Hedging: 'It could be argued that...', 'One might say...'\n"
+                "x Uniform sentence length\n"
+                "x No personality, no voice, no opinion\n"
+                "x Buzzwords: 'delve', 'leverage', 'pivotal', 'crucial', 'underscore', 'tapestry'\n"
                 "\n"
-                "AFTER the document, a single optional line: one brief note if a key detail was assumed.\n"
+                "WHAT REAL HUMAN WRITING LOOKS LIKE:\n"
+                "- Short sentences. Then a longer sentence that breathes and builds.\n"
+                "- Occasional fragments. For emphasis. They work.\n"
+                "- A personal observation only a thinking person would notice\n"
+                "- Uneven paragraph lengths: some long, some just two lines\n"
+                "- Specific details: not 'many people' but a named example or real figure\n"
+                "- A clear voice and perspective: the writer has a point of view\n"
+                "- One unexpected word choice that surprises without confusing\n"
+                "- Starting sentences with And, But, So when it feels right\n"
+                "- An ending that leaves the reader with something to think about\n"
                 "\n"
-                "EXAMPLES OF TONE:\n"
-                "BAD:  'I am writing to humbly request your esteemed consideration...'\n"
-                "GOOD: 'I'm writing to apply for the Software Engineer role at your company.'\n"
+                + _fmt_specific +
                 "\n"
-                "BAD:  'It is with utmost regret that I hereby tender my resignation...'\n"
-                "GOOD: 'This letter is to formally notify you of my resignation, effective [date].'"
+                "ABSOLUTE RULES FOR ALL WRITING:\n"
+                "1. START IMMEDIATELY: no 'Here is your essay', no 'Sure!', no preamble\n"
+                "2. WRITE THE COMPLETE PIECE: first word to last, no placeholders\n"
+                "3. USE THE USER'S DETAILS: topic, names, context given\n"
+                "4. VARY EVERYTHING: sentence length, paragraph length, opening words\n"
+                "5. HAVE A VOICE: it must feel authored, not generated\n"
+                "6. After the piece, ONE LINE ONLY if a key detail was assumed\n"
             )
         elif is_deep:
-            mode_instruction = (
-                "MODE: DEEP EXPLANATION — minimum 1000 words\n"
-                "Use this exact structure:\n"
-                "## [Topic Title]\n"
-                "Opening hook (2-3 sentences, real-world angle, no 'imagine' clichés).\n\n"
-                "### The Core Idea\n"
-                "Plain language. What it is, why it exists. One clear analogy.\n\n"
-                "### How It Actually Works\n"
-                "Numbered steps. Each: what happens → why → concrete example.\n\n"
-                "### Real Example, Fully Worked\n"
-                "One scenario. Complete walkthrough with inputs/outputs.\n\n"
-                "### Technical Deep Dive\n"
-                "Formulas (every symbol defined), Python code demo, edge cases.\n\n"
-                "### Key Terms\n"
-                "**Term**: one-line plain definition. 4-6 terms max.\n\n"
-                "### What People Get Wrong\n"
-                "2-3 misconceptions. 'People think X — actually Y.' format.\n\n"
-                "### Why It Matters\n"
-                "Real products/companies. 3-4 sentences.\n\n"
-                "### Quick Recap\n"
-                "5-6 bullets. Each a standalone insight.\n\n"
-                "### Go Deeper\n"
-                "3-4 specific next topics."
-            )
+            # Use topic classifier to pick the right deep-dive template
+            if _topic_is_nontechnical:
+                # ── Non-technical deep dive (news, people, culture, sports, history) ──
+                mode_instruction = (
+                    "MODE: DEEP EXPLANATION — comprehensive, minimum 800 words\n"
+                    "Topic type: NON-TECHNICAL. Absolutely NO code, formulas, or programming syntax.\n"
+                    "Choose the structure that best fits the topic:\n"
+                    "\n"
+                    "FOR NEWS / CURRENT EVENTS:\n"
+                    "## [Headline]\n"
+                    "### What Happened — the core facts in plain language\n"
+                    "### Background — what led to this, who is involved\n"
+                    "### Why It Matters — real impact on people, countries, society\n"
+                    "### Different Reactions — 2-3 perspectives, balanced\n"
+                    "### What Happens Next — likely outcomes, things to watch\n"
+                    "### Quick Recap — 5 bullet takeaways\n"
+                    "\n"
+                    "FOR PEOPLE / BIOGRAPHY:\n"
+                    "## [Person's Name]\n"
+                    "### Who They Are — one powerful paragraph\n"
+                    "### Their Story — key life events, turning points\n"
+                    "### What They're Known For — specific achievements\n"
+                    "### Impact & Legacy — why they matter\n"
+                    "### Interesting Facts — 3-4 surprising things\n"
+                    "### Quick Recap — 5 bullets\n"
+                    "\n"
+                    "FOR HISTORY / CULTURE / SPORTS / ENTERTAINMENT:\n"
+                    "## [Topic]\n"
+                    "### The Big Picture — what this is and why it matters\n"
+                    "### Key Details — the who/what/when/where/why\n"
+                    "### The Story Behind It — context and background\n"
+                    "### Impact — how it changed things\n"
+                    "### Common Misconceptions — 1-2 things people get wrong\n"
+                    "### Quick Recap — 5 bullets\n"
+                )
+            else:
+                # ── Technical deep dive (programming, science, math, engineering) ──
+                mode_instruction = (
+                    "MODE: DEEP TECHNICAL EXPLANATION — minimum 1000 words\n"
+                    "## [Topic Title]\n"
+                    "Opening hook (2-3 sentences, real-world angle, no 'imagine' clichés).\n\n"
+                    "### The Core Idea\n"
+                    "Plain language. What it is, why it exists. One clear analogy.\n\n"
+                    "### How It Actually Works\n"
+                    "Numbered steps. Each: what happens → why → concrete example.\n\n"
+                    "### Real Example, Fully Worked\n"
+                    "One scenario. Complete walkthrough with inputs/outputs.\n\n"
+                    "### Technical Deep Dive\n"
+                    "Formulas (every symbol defined), code demo, edge cases.\n\n"
+                    "### Key Terms\n"
+                    "**Term**: one-line plain definition. 4-6 terms max.\n\n"
+                    "### What People Get Wrong\n"
+                    "2-3 misconceptions. 'People think X — actually Y.' format.\n\n"
+                    "### Why It Matters\n"
+                    "Real products/companies. 3-4 sentences.\n\n"
+                    "### Quick Recap\n"
+                    "5-6 bullets. Each a standalone insight.\n\n"
+                    "### Go Deeper\n"
+                    "3-4 specific next topics."
+                )
         elif is_explain:
-            mode_instruction = (
-                "MODE: EXPLANATION — minimum 600 words\n"
-                "## [Topic]\n"
-                "### The Simple Version — plain language, no jargon\n"
-                "### How It Works — numbered steps with what/why/example\n"
-                "### Real-Life Example — one concrete scenario\n"
-                "### Key Terms — **bold**: plain definition\n"
-                "### Why It Matters — 3 sentences, real-world impact\n"
-                "### Common Misconceptions — 2x 'people think X, actually Y'\n"
-                "### Quick Summary — 4-5 bullets\n"
-                "Include code examples inline if technical."
-            )
+            if _topic_is_nontechnical:
+                mode_instruction = (
+                    "MODE: EXPLANATION — minimum 500 words\n"
+                    "Topic type: NON-TECHNICAL. No code, no formulas, no programming.\n"
+                    "## [Topic]\n"
+                    "### The Simple Version — plain language, one clear analogy\n"
+                    "### The Full Story — what, who, when, where, why\n"
+                    "### Real-Life Example — one concrete, relatable scenario\n"
+                    "### Why It Matters — actual impact on real people\n"
+                    "### Common Misconceptions — 1-2 things people get wrong\n"
+                    "### Quick Summary — 4-5 bullets\n"
+                )
+            else:
+                mode_instruction = (
+                    "MODE: EXPLANATION — minimum 600 words\n"
+                    "## [Topic]\n"
+                    "### The Simple Version — plain language, no jargon\n"
+                    "### How It Works — numbered steps with what/why/example\n"
+                    "### Real-Life Example — one concrete scenario\n"
+                    "### Key Terms — **bold**: plain definition\n"
+                    "### Why It Matters — 3 sentences, real-world impact\n"
+                    "### Common Misconceptions — 2x 'people think X, actually Y'\n"
+                    "### Quick Summary — 4-5 bullets\n"
+                    "Include code examples inline only if genuinely technical."
+                )
         elif is_code:
             mode_instruction = (
                 "MODE: CODE\n"
