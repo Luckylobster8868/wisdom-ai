@@ -3269,6 +3269,16 @@ function settClose(){
 }
 
 function settRefresh(){
+  const inp=document.getElementById('elevenKeyInput');
+  if(inp && _ttsElevenKey) inp.value=_ttsElevenKey;
+  const vs=document.getElementById('elevenVoiceSelect');
+  if(vs && _ttsElevenVoice) vs.value=_ttsElevenVoice;
+  const tb=document.getElementById('ttsToggleBtn');
+  if(tb){tb.textContent=_ttsEnabled?'ON':'OFF';tb.style.background=_ttsEnabled?'var(--green)':'';tb.style.color=_ttsEnabled?'#000':'';}
+  const cb=document.getElementById('contMicBtn');
+  if(cb){cb.textContent=_continuousMode&&!_agentVoiceMode?'ON':'OFF';cb.style.background=_continuousMode&&!_agentVoiceMode?'var(--green)':'';cb.style.color=_continuousMode&&!_agentVoiceMode?'#000':'';}
+  const ab=document.getElementById('agentVoiceModeBtn');
+  if(ab){ab.textContent=_agentVoiceMode?'ON':'OFF';ab.style.background=_agentVoiceMode?'var(--green)':'';ab.style.color=_agentVoiceMode?'#000':'';}
   // Chat count
   const all = getAllChats();
   const count = Object.keys(all).length;
@@ -3730,7 +3740,63 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
     </div>
   </div>
 
-  <!-- JARVIS AGENT -->
+    <!-- TTS / VOICE REPLIES -->
+  <div class="sett-section">
+    <div class="sett-section-lbl">Voice Replies</div>
+    <div class="sett-row">
+      <div class="sett-row-left">
+        <div class="sett-row-name">Voice Replies (TTS)</div>
+        <div class="sett-row-desc">Wisdom speaks responses when mic is active</div>
+      </div>
+      <button id="ttsToggleBtn" class="sett-toggle active" onclick="toggleTTS()" style="min-width:60px">ON</button>
+    </div>
+    <div class="sett-row" style="margin-top:8px">
+      <div class="sett-row-left">
+        <div class="sett-row-name">Continuous Mic</div>
+        <div class="sett-row-desc">Always listening — auto-sends after 1.5s silence</div>
+      </div>
+      <button id="contMicBtn" class="sett-toggle" onclick="toggleContinuousMic()" style="min-width:60px">OFF</button>
+    </div>
+    <div class="sett-row" style="margin-top:8px">
+      <div class="sett-row-left">
+        <div class="sett-row-name">Agent Voice Mode</div>
+        <div class="sett-row-desc">Continuous mic → commands go directly to agent actions</div>
+      </div>
+      <button id="agentVoiceModeBtn" class="sett-toggle" onclick="toggleAgentVoiceMode()" style="min-width:60px">OFF</button>
+    </div>
+    <div class="sett-row" style="margin-top:8px">
+      <div class="sett-row-left">
+        <div class="sett-row-name">Microphone Status</div>
+        <div class="sett-row-desc" id="micStatusDesc">Click Test to check permissions</div>
+      </div>
+      <button class="sett-toggle" onclick="testMic()" style="min-width:60px;background:var(--surface2)">Test</button>
+    </div>
+    <div class="sett-row" style="margin-top:8px;flex-direction:column;align-items:flex-start;gap:6px">
+      <div>
+        <div class="sett-row-name">ElevenLabs API Key</div>
+        <div class="sett-row-desc">Human-sounding neural TTS — free tier at elevenlabs.io</div>
+      </div>
+      <div style="display:flex;gap:6px;width:100%">
+        <input id="elevenKeyInput" type="password" placeholder="Enter API key..."
+          style="flex:1;background:var(--surface2);border:1px solid var(--border2);border-radius:6px;padding:7px 10px;color:var(--text);font-size:12px;outline:none"
+          oninput="this.style.borderColor=this.value?'var(--green)':'var(--border2)'"/>
+        <button onclick="_saveElevenKey()"
+          style="background:var(--green);border:none;color:#000;font-weight:700;font-size:12px;padding:7px 14px;border-radius:6px;cursor:pointer">Save</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span style="font-size:11px;color:var(--text3)">Voice:</span>
+        <select id="elevenVoiceSelect" onchange="setElevenLabsVoice(this.value)"
+          style="background:var(--surface2);border:1px solid var(--border2);border-radius:6px;padding:5px 8px;color:var(--text);font-size:12px;outline:none">
+          <option value="Rachel">Rachel (female, natural)</option>
+          <option value="Bella">Bella (female, warm)</option>
+          <option value="Antoni">Antoni (male, calm)</option>
+          <option value="Josh">Josh (male, deep)</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+<!-- JARVIS AGENT -->
   <div class="sett-section">
     <div class="sett-section-lbl">Jarvis Agent</div>
     <div class="sett-row">
