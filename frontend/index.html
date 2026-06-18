@@ -2115,8 +2115,12 @@ async function startWake(){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   _wr=new SR();_wr.continuous=true;_wr.interimResults=true;_wr.lang="en-US";
   _wr.onresult=e=>{
-    const t=Array.from(e.results).map(r=>r[0].transcript).join("").toLowerCase();
-    if(["hey wisdom","hi wisdom","okay wisdom","ok wisdom"].some(w=>t.includes(w))){
+    // Only check the LATEST result — not the full accumulated transcript blob
+    const latest = e.results[e.results.length-1][0].transcript.toLowerCase().trim();
+    // Also build a short rolling window (last 3 results) to catch split-word recognition
+    const recent = Array.from(e.results).slice(-3).map(r=>r[0].transcript).join(" ").toLowerCase();
+    const WAKE_PHRASES = ["hey wisdom","hi wisdom","okay wisdom","ok wisdom","a wisdom","hey veedom","hey wiz","wisdoms","hey vis"];
+    if(WAKE_PHRASES.some(w=>latest.includes(w)) || WAKE_PHRASES.some(w=>recent.includes(w))){
       _wr.stop();_wa=false;_we=false;document.getElementById("wakeBtn").classList.remove("on");
       localStorage.setItem("wisdom_wake_enabled","0");
       showToast("Listening...");setTimeout(()=>toggleVoice(),400);
@@ -2520,8 +2524,11 @@ function jStartWake(){
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   jWakeRec = new SR(); jWakeRec.continuous=true; jWakeRec.interimResults=true; jWakeRec.lang="en-US";
   jWakeRec.onresult=e=>{
-    const t = Array.from(e.results).map(r=>r[0].transcript).join("").toLowerCase();
-    if(["hey wisdom","hi wisdom","okay wisdom","wisdom"].some(w=>t.includes(w))){
+    // Only check the LATEST result — not the full accumulated transcript blob
+    const latest = e.results[e.results.length-1][0].transcript.toLowerCase().trim();
+    const recent = Array.from(e.results).slice(-3).map(r=>r[0].transcript).join(" ").toLowerCase();
+    const WAKE_PHRASES = ["hey wisdom","hi wisdom","okay wisdom","ok wisdom","a wisdom","hey veedom","hey wiz","wisdoms","hey vis"];
+    if(WAKE_PHRASES.some(w=>latest.includes(w)) || WAKE_PHRASES.some(w=>recent.includes(w))){
       jWakeRec.stop(); jWakeActive=false;
       // Open panel if closed
       if(!jOpen) jToggle();
