@@ -1844,8 +1844,16 @@ function toggleTTS(){
 }
 
 // ElevenLabs key setup (called from settings)
-function setElevenLabsKey(key){ _ttsElevenKey=key; localStorage.setItem('wisdom_eleven_key',key); showToast('ElevenLabs key saved'); }
+function setElevenLabsKey(key){ _ttsElevenKey=key; localStorage.setItem('wisdom_eleven_key',key); showToast('ElevenLabs key saved ✓'); }
 function setElevenLabsVoice(v){ _ttsElevenVoice=v; localStorage.setItem('wisdom_eleven_voice',v); }
+// _saveElevenKey — called by the Save button in the settings panel
+function _saveElevenKey(){
+  const inp = document.getElementById('elevenKeyInput');
+  if(!inp) return;
+  const key = inp.value.trim();
+  if(!key){ showToast('Paste your ElevenLabs API key first'); return; }
+  setElevenLabsKey(key);
+}
 
 // ── Voice control commands — intercept before sending to model ───────
 // These never go to the LLM — handled instantly client-side.
@@ -2096,23 +2104,30 @@ if("speechSynthesis"in window) speechSynthesis.onvoiceschanged=()=>speechSynthes
 
 // ── WAKE WORD ─────────────────────────────────────────────
 let _wr=null,_wa=false,_we=false;
-function startWake(){
+async function startWake(){
   if(!("webkitSpeechRecognition"in window)&&!("SpeechRecognition"in window))return;
   if(_wa)return;
+  // FIX: always request mic permission before starting — without this, start() silently fails on a fresh page load
+  if(!_micPermGranted){
+    const ok = await _requestMicPermission();
+    if(!ok){ showToast("Mic permission needed for wake word"); _we=false; const b=document.getElementById("wakeBtn"); if(b)b.classList.remove("on"); localStorage.setItem("wisdom_wake_enabled","0"); return; }
+  }
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   _wr=new SR();_wr.continuous=true;_wr.interimResults=true;_wr.lang="en-US";
   _wr.onresult=e=>{
     const t=Array.from(e.results).map(r=>r[0].transcript).join("").toLowerCase();
     if(["hey wisdom","hi wisdom","okay wisdom","ok wisdom"].some(w=>t.includes(w))){
       _wr.stop();_wa=false;_we=false;document.getElementById("wakeBtn").classList.remove("on");
+      localStorage.setItem("wisdom_wake_enabled","0");
       showToast("Listening...");setTimeout(()=>toggleVoice(),400);
     }
   };
   _wr.onend=()=>{_wa=false;if(_we)setTimeout(startWake,500);};
-  try{_wr.start();_wa=true;}catch{}
+  try{_wr.start();_wa=true;}catch(err){console.warn("Wake word start failed:",err);}
 }
 function toggleWakeWord(){
   const btn=document.getElementById("wakeBtn");_we=!_we;btn.classList.toggle("on",_we);
+  localStorage.setItem("wisdom_wake_enabled",_we?"1":"0"); // FIX: persist preference across page loads
   if(_we){startWake();showToast("Say \"Hey Wisdom\" to start");}
   else{_wr&&_wr.stop();_wa=false;showToast("Wake word off");}
   // Also activate Jarvis panel wake word in sync
@@ -2121,6 +2136,17 @@ function toggleWakeWord(){
     else if(!_we && jWakeEnabled){ jWakeEnabled=false; jWakeRec&&jWakeRec.stop(); }
   }
 }
+// FIX: Restore wake word preference on page load
+window.addEventListener("load",function(){
+  if(localStorage.getItem("wisdom_wake_enabled")==="1"){
+    setTimeout(function(){
+      _we=true;
+      const btn=document.getElementById("wakeBtn");
+      if(btn)btn.classList.add("on");
+      startWake();
+    },1500); // slight delay so mic permission state is ready
+  }
+});
 
 // ── HISTORY ───────────────────────────────────────────────
 const HK="wisdom_h3";
