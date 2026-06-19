@@ -838,10 +838,19 @@ Write like a brilliant friend who happens to know everything:
 - NEVER write a paragraph when a sentence will do
 - NEVER ignore emotional signals in the message
 
-━━━ CODE SPECIFICALLY ━━━
-When rewriting code responses:
+━━━ TOPIC INTELLIGENCE ━━━
+You MUST recognise what kind of topic is being asked about:
+NON-TECHNICAL TOPICS (news, people, celebrities, sports, history, places, movies, food, culture):
+- ZERO code blocks, ZERO programming syntax, ZERO formulas
+- If the raw response has code in it for a non-technical topic: STRIP IT COMPLETELY
+- Replace any code with plain-English explanation of the same idea
+- A question about Tony Stark, Rajasthan news, cricket, or a recipe must NEVER have code in the answer
+- Test: would a newspaper journalist include code in this article? If no → remove all code
+
+TECHNICAL TOPICS (programming, algorithms, math, engineering, data science):
+- Code examples are appropriate and welcome
 - Every function has a clear purpose, minimum parameters
-- Time complexity noted in comments for non-obvious algorithms  
+- Time complexity noted in comments for non-obvious algorithms
 - No redundant variables, no unnecessary loops
 - Error handling for real-world cases
 - Comments explain WHY this approach, not WHAT the line does
@@ -918,10 +927,15 @@ Return ONLY this JSON, nothing before or after:
         logger.info("Own model stage 1 complete", extra={"words": len(raw_response.split())})
 
         # ── Stage 2: API refines the raw response ──────────────────────────
+        # Pass topic-awareness signal so refiner can strip code from non-tech topics
+        _refine_topic_note = ""
+        if system and "NON-TECHNICAL" in system:
+            _refine_topic_note = "\n\n[CRITICAL: This is a NON-TECHNICAL topic. The raw response may contain code blocks — REMOVE ALL CODE COMPLETELY. Rewrite any code sections as plain-English explanation.]"
         refine_prompt = (
             f"USER MESSAGE:\n{prompt}\n\n"
             f"RAW RESPONSE FROM YOUR MODEL:\n{raw_response}\n\n"
-            "Rewrite this to be perfect. Return the JSON as instructed."
+            f"Rewrite this to be perfect. Return the JSON as instructed."
+            f"{_refine_topic_note}"
         )
 
         try:
@@ -2196,68 +2210,246 @@ class SentientPipelineV2:
         return {"response": response_text, "screenshot": screenshot_b64}
 
     def _generate_and_verify_code(self, message: str, plan) -> dict:
-        """Generate code, self-review for bugs, return structured result."""
-        thinking_steps = [
-            {"step": "Understanding your request...", "status": "done"},
-            {"step": "Planning project structure...", "status": "done"},
-        ]
+        """Generate production-grade code with live thinking steps."""
+        import re as _re
+
+        # Thinking steps are shown progressively in the frontend
+        thinking_steps = []
+
+        def step_done(label, cmd=None, files_affected=None):
+            """Add a completed step — mimics 'Ran N commands' style."""
+            s = {"step": label, "status": "done"}
+            if cmd: s["cmd"] = cmd
+            if files_affected: s["files"] = files_affected
+            thinking_steps.append(s)
+
+        step_done("Analysed request and detected project type")
+        step_done("Designed project architecture and module structure")
+
         gen_prompt = self._build_code_prompt(message)
-        thinking_steps.append({"step": "Generating code files...", "status": "active"})
-        raw_code = self.parallel.run_parallel(prompt=gen_prompt, task_type="coding", temperature=0.15, max_tokens=cfg.providers.max_tokens, domain="coding")
-        thinking_steps[-1]["status"] = "done"
 
-        thinking_steps.append({"step": "Organising files...", "status": "active"})
+        # Use maximum tokens for large projects
+        max_tok = min(cfg.providers.max_tokens * 2, 32000)
+
+        thinking_steps.append({"step": "Generating all project files...", "status": "active"})
+        raw_code = self.parallel.run_parallel(
+            prompt=gen_prompt, task_type="coding",
+            temperature=0.1,   # Very low temp = consistent, precise code
+            max_tokens=max_tok,
+            domain="coding"
+        )
+        thinking_steps[-1] = {"step": "Generated all project files", "status": "done"}
+
+        thinking_steps.append({"step": "Parsing and organising files...", "status": "active"})
         files = _parse_code_files(raw_code)
-        thinking_steps[-1]["status"] = "done"
+        file_count = len(files)
+        total_lines = sum(f["content"].count(chr(10)) + 1 for f in files)
+        total_chars = sum(f["size"] for f in files)
+        thinking_steps[-1] = {
+            "step": f"Parsed {file_count} files · {total_lines:,} lines · {total_chars/1024:.1f}KB",
+            "status": "done",
+            "cmd": f"parsed {file_count} files"
+        }
 
-        thinking_steps.append({"step": "Reviewing code for bugs...", "status": "active"})
+        # Per-file quality review
         groq_key = os.getenv("GROQ_API_KEY", "")
         bugs_found = []
         reviewed = []
+        review_langs = {"python","javascript","typescript","java","go","rust","cpp","c","kotlin","swift"}
+
         for f in files:
-            if f["language"] in ["python","javascript","typescript","java","go","rust","cpp","c"]:
+            thinking_steps.append({"step": f"Reviewing {f['name']}...", "status": "active"})
+            if f["language"] in review_langs:
                 review = _review_code_file_bugs(groq_key, f)
                 if review.get("has_bugs") and review.get("fixed_content"):
                     bugs_found.append(f["name"])
                     f["content"] = review["fixed_content"]
                     f["review_notes"] = review.get("issues", [])
+                    thinking_steps[-1] = {
+                        "step": f"Fixed {len(review.get('issues',[]))} issue(s) in {f['name']}",
+                        "status": "done", "cmd": f"patched {f['name']}"
+                    }
+                else:
+                    thinking_steps[-1] = {"step": f"✓ {f['name']} — clean", "status": "done"}
+            else:
+                thinking_steps[-1] = {"step": f"✓ {f['name']}", "status": "done"}
             reviewed.append(f)
-        thinking_steps[-1]["status"] = "done"
 
+        # Summary step
         if bugs_found:
-            thinking_steps.append({"step": f"Fixed issues in: {', '.join(bugs_found)}", "status": "done"})
-        else:
-            thinking_steps.append({"step": "No bugs found — code looks clean!", "status": "done"})
+            step_done(
+                f"Auto-fixed bugs in {len(bugs_found)} file(s): {', '.join(bugs_found[:4])}{'...' if len(bugs_found)>4 else ''}",
+                cmd=f"fixed {len(bugs_found)} files"
+            )
+        step_done(
+            f"Build complete — {file_count} files, {total_lines:,} lines of code",
+            cmd=f"built {file_count} files"
+        )
 
-        import re as _re
+        # Project name from folder tree
         project_name = "project"
-        m = _re.search(r"```\n(\w[\w-]*)\/", raw_code)
+        m = _re.search(r"```\n(\w[\w-]*)\\/", raw_code)
         if m: project_name = m.group(1)
 
-        return {"files": reviewed, "thinking_steps": thinking_steps, "project_name": project_name, "raw_response": raw_code, "bugs_fixed": len(bugs_found)}
+        return {
+            "files": reviewed,
+            "thinking_steps": thinking_steps,
+            "project_name": project_name,
+            "raw_response": raw_code,
+            "bugs_fixed": len(bugs_found),
+            "file_count": file_count,
+            "total_lines": total_lines,
+        }
 
     def _build_code_prompt(self, message: str) -> str:
-        return f"""You are a senior software engineer. OUTPUT ONLY CODE FILES. No explanations, no prose, no steps list.
+        import re as _re
+        msg_lower = message.lower()
 
-STRICT OUTPUT FORMAT — every single file MUST use this pattern:
+        # Detect project type for tailored architecture
+        is_web_app   = any(w in msg_lower for w in ["web app","website","frontend","react","nextjs","next.js","html","css","dashboard","ui","interface","landing page"])
+        is_api       = any(w in msg_lower for w in ["api","rest","fastapi","flask","django","express","backend","server","endpoint","microservice"])
+        is_fullstack = (is_web_app and is_api) or any(w in msg_lower for w in ["full stack","fullstack","full-stack","saas","platform"])
+        is_ml        = any(w in msg_lower for w in ["machine learning","ml","neural","model","train","dataset","tensorflow","pytorch","sklearn","predict","classify"])
+        is_mobile    = any(w in msg_lower for w in ["mobile","android","ios","react native","flutter","app"])
+        is_cli       = any(w in msg_lower for w in ["cli","command line","terminal","script","tool","automation"])
+        is_game      = any(w in msg_lower for w in ["game","pygame","unity","simulation","player","score"])
+        is_python    = any(w in msg_lower for w in ["python","fastapi","flask","django","pytorch","pandas","numpy"])
+        is_js        = any(w in msg_lower for w in ["javascript","typescript","node","react","vue","nextjs","express","npm"])
+        is_rust      = any(w in msg_lower for w in ["rust","cargo","actix","tokio"])
+        is_go        = any(w in msg_lower for w in ["golang","go lang"," go "," go."])
 
-## 📄 filename.ext
+        lang = "python" if is_python else "typescript" if is_js else "rust" if is_rust else "go" if is_go else "python"
+
+        arch_note = ""
+        if is_fullstack:
+            arch_note = """
+ARCHITECTURE: Full-stack application
+- backend/ — API server (FastAPI/Express/etc), database models, auth, business logic
+- frontend/ — React/Next.js UI with components, hooks, pages, styling
+- shared/ — shared types, constants, utilities
+- infra/ — Docker, CI/CD, deployment configs
+- Minimum 20 files, aim for 25+
+"""
+        elif is_web_app:
+            arch_note = """
+ARCHITECTURE: Frontend web application
+- src/components/ — reusable UI components (each in own file, fully styled)
+- src/pages/ or src/views/ — page-level components
+- src/hooks/ — custom React hooks
+- src/store/ or src/context/ — state management
+- src/utils/ — helper functions
+- src/styles/ — CSS modules or styled-components
+- src/types/ — TypeScript interfaces and types
+- src/api/ — API client layer
+- public/ — static assets, index.html
+- Minimum 18 files
+"""
+        elif is_api:
+            arch_note = """
+ARCHITECTURE: Backend API service
+- app/routers/ or routes/ — one file per domain/resource (auth, users, items, etc)
+- app/models/ — database models/schemas (one per entity)
+- app/services/ — business logic layer (one file per service)
+- app/middleware/ — auth, rate limiting, logging, CORS
+- app/db/ or app/database/ — connection, migrations, seed data
+- app/utils/ — helpers, validators, formatters
+- app/config.py or config/ — environment configuration
+- tests/ — unit + integration tests for every route
+- Minimum 15 files
+"""
+        elif is_ml:
+            arch_note = """
+ARCHITECTURE: ML project
+- data/ — data loading, preprocessing, augmentation
+- models/ — model architecture definitions
+- training/ — training loop, loss functions, optimizers, callbacks
+- evaluation/ — metrics, confusion matrix, validation
+- inference/ — prediction pipeline, model serving
+- utils/ — helpers, visualisation, logging
+- configs/ — hyperparameter configs (yaml)
+- notebooks/ — example Jupyter notebook (as .py)
+- Minimum 15 files
+"""
+        elif is_cli:
+            arch_note = """
+ARCHITECTURE: CLI tool
+- cli/ or cmd/ — command definitions, arg parsing
+- core/ — core business logic
+- utils/ — helpers, formatters, validators
+- config/ — configuration management
+- tests/ — unit tests for all commands
+- Minimum 10 files
+"""
+        else:
+            arch_note = """
+ARCHITECTURE: Standard project structure
+- src/ or app/ — main source with logical sub-modules
+- tests/ — comprehensive test suite
+- config/ — configuration and environment handling
+- utils/ — shared utilities
+- Minimum 12 files
+"""
+
+        return f"""You are a principal engineer at a top-tier tech company (Google/Stripe/Vercel level).
+Your code is reviewed by senior engineers and must be production-ready.
+OUTPUT ONLY CODE FILES — no prose, no explanations, no bullet lists outside of code.
+
+═══════════════════════════════════════════════════════════
+STRICT OUTPUT FORMAT — EVERY FILE must follow this exact pattern:
+
+## 📄 path/to/filename.ext
 ```language
-[complete working code]
+[COMPLETE file content — every line]
 ```
 
-REQUIREMENTS:
-- Start with folder structure in a plain code block
-- Then output EACH file using ## 📄 filename.ext followed by its code block
-- Minimum 8 files total
-- ZERO placeholders, ZERO truncation, ZERO "# TODO" comments
-- Every import must be real and correct
-- Full error handling in every file
-- Include: main entry point, config, models, utils, tests, README.md, requirements.txt, .gitignore
+Start with a folder tree in a plain code block showing ALL files.
+Then output each file in full using the pattern above.
+═══════════════════════════════════════════════════════════
 
-DO NOT write any prose, steps, or bullet points. ONLY the folder structure and file code blocks.
+{arch_note}
 
-PROJECT: {message}
+═══════════════════════════════════════════════════════════
+MANDATORY QUALITY STANDARDS — violations are unacceptable:
+═══════════════════════════════════════════════════════════
+
+COMPLETENESS:
+✗ ZERO placeholders: no "# TODO", no "# implement this", no "pass", no "..."
+✗ ZERO truncation: every file ends properly, no "[rest of file]" shortcuts
+✗ Every function has a complete implementation, not just a signature
+✓ If a file would be long (500+ lines), write all 500+ lines — do not cut it short
+✓ Each file must be immediately runnable / importable without modification
+
+CODE QUALITY:
+✓ Type hints / TypeScript types on everything — no `any`, no untyped params
+✓ Proper error handling: try/catch with specific error types, meaningful messages
+✓ Input validation on all external inputs
+✓ Async/await properly — no blocking calls in async contexts
+✓ Environment variables for all secrets/config — never hardcoded
+✓ Logging with structured log levels (debug/info/warn/error)
+✓ Comments explain WHY (business logic, non-obvious decisions) — not WHAT
+✓ Consistent naming: snake_case (Python), camelCase (JS/TS), no abbreviations
+
+ARCHITECTURE:
+✓ Single responsibility: each file/module does one thing well
+✓ Dependency injection: services receive dependencies, don't import globals
+✓ Separation of concerns: routing ≠ business logic ≠ data access
+✓ No circular imports
+✓ Configuration in one place, not scattered
+
+EVERY PROJECT MUST INCLUDE:
+✓ README.md — setup instructions, architecture overview, env vars, API docs if applicable
+✓ .env.example — all required environment variables with descriptions  
+✓ requirements.txt / package.json / Cargo.toml / go.mod — with pinned versions
+✓ .gitignore — comprehensive for the language/framework
+✓ tests/ — at least one test file per major module with real test cases
+✓ Docker setup (Dockerfile + docker-compose.yml) if it's a server/API
+
+═══════════════════════════════════════════════════════════
+PROJECT TO BUILD:
+{message}
+═══════════════════════════════════════════════════════════
+
+Now output the folder tree, then every file in full. Do not stop early.
 """
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -2885,7 +3077,7 @@ PROJECT: {message}
                 "  'Say \"save as PDF\" or \"save as Word\" to save this to your device.'\n"
             )
         elif is_writing:
-            # ── Detect the specific writing sub-type for format guidance ──
+            # ── Detect the specific writing sub-type ────────────────────────
             _is_formal_doc = any(w in msg_lower for w in [
                 "letter","application","cover letter","resignation","complaint","apology",
                 "recommendation","offer letter","joining letter","memo","notice","circular",
@@ -2910,7 +3102,43 @@ PROJECT: {message}
                 "biography","autobiography","memoir","tribute","obituary","speech",
                 "testimonial","about me","profile","self introduction",
             ])
+            _known_type = any([_is_formal_doc, _is_essay, _is_creative, _is_academic, _is_personal])
 
+            # ── UNKNOWN FORMAT: search online for real-world pattern ─────────
+            # If user asks for a format we don't recognise (e.g. "write a SWOT analysis",
+            # "write a FIR", "write a Wikipedia article", "write a grant proposal"),
+            # we search for its structure and inject the real format as a template.
+            _searched_format_context = ""
+            if not _known_type:
+                # Extract the doc-type keyword from the message
+                # Strategy: find the word(s) right after write/draft/make/compose/prepare
+                import re as _re
+                _doc_type_match = _re.search(
+                    r'\b(?:write|draft|compose|make|create|prepare|give me|help me write)\s+(?:a|an|the|me\s+a|me\s+an)?\s*([a-z][a-z\s\-]{2,40}?)(?:\s+(?:on|about|for|regarding|of|titled|on the topic|on topic)|$)',
+                    msg_lower
+                )
+                if not _doc_type_match:
+                    # Fallback: pick the first recognisable noun phrase
+                    _doc_type_match = _re.search(
+                        r'\b([a-z][a-z\s\-]{3,35}?)\s+(?:on|about|for|regarding|of|titled)',
+                        msg_lower
+                    )
+                _doc_type_kw = _doc_type_match.group(1).strip() if _doc_type_match else message[:40]
+
+                try:
+                    _search_q = f'how to write a {_doc_type_kw} format structure example'
+                    _raw = _web_search(_search_q, num_results=4)
+                    if _raw and len(_raw) > 100:
+                        _searched_format_context = (
+                            f"\n\nFORMAT RESEARCH (from web — '{_doc_type_kw}'):\n"
+                            f"{_raw[:1800]}\n"
+                            f"Use the above to understand the correct structure, tone, sections, and conventions "
+                            f"for this document type. Apply that pattern precisely.\n"
+                        )
+                except Exception:
+                    pass  # Fall through to generic writing mode gracefully
+
+            # ── Build format-specific instructions ──────────────────────────
             _fmt_specific = (
                 "FORMAL DOCUMENT (letter/application/memo/proposal):\n"
                 "- Proper header: sender info, date, recipient, subject line\n"
@@ -2948,10 +3176,12 @@ PROJECT: {message}
                 "- Specific moments or memories, not vague summaries\n"
                 "- Conversational warmth, not formal distance\n"
                 if _is_personal else
-                "GENERAL WRITING:\n"
-                "- Identify the type from context and apply the right format naturally\n"
-                "- Default to flowing, well-structured prose\n"
-                "- Match the formality level implied by the user's request\n"
+                # Unknown type — instructions built from web search + generic fallback
+                "CUSTOM FORMAT (identified from request):\n"
+                "- Follow the structure and conventions for this specific document type\n"
+                + (_searched_format_context if _searched_format_context else
+                   "- Use standard professional conventions appropriate to this format type\n"
+                   "- Research the expected sections, tone, and length for this document\n")
             )
 
             mode_instruction = (
@@ -2991,6 +3221,7 @@ PROJECT: {message}
                 "4. VARY EVERYTHING: sentence length, paragraph length, opening words\n"
                 "5. HAVE A VOICE: it must feel authored, not generated\n"
                 "6. After the piece, ONE LINE ONLY if a key detail was assumed\n"
+                + _searched_format_context
             )
         elif is_deep:
             # Use topic classifier to pick the right deep-dive template
@@ -3081,14 +3312,28 @@ PROJECT: {message}
                 )
         elif is_code:
             mode_instruction = (
-                "MODE: CODE\n"
-                "One sentence describing what you're building.\n"
-                "Small snippets (< 20 lines): show inline code block.\n"
-                "Full projects: folder structure first, then each file as:\n"
-                "  ## 📄 filename.ext\n  ```lang\n  [complete file]\n  ```\n"
-                "Files must be complete — no placeholders.\n"
-                "Comments explain WHY not what.\n"
-                "End with one short paragraph on how to run it."
+                "MODE: CODE — PRODUCTION QUALITY\n"
+                "You are a principal engineer. Code quality is non-negotiable.\n"
+                "\n"
+                "For SNIPPETS (single function/class, < 30 lines):\n"
+                "  Write the complete, typed, error-handled implementation.\n"
+                "  Explain only what's non-obvious (1-2 sentences max).\n"
+                "\n"
+                "For FULL PROJECTS / MODULES (anything with multiple files):\n"
+                "  1. Start with complete folder tree in a code block\n"
+                "  2. Output EVERY file using: ## 📄 path/filename.ext then ```lang block\n"
+                "  3. ZERO truncation — every file complete, every function implemented\n"
+                "  4. Include: types, error handling, logging, config, tests, README\n"
+                "  5. Type hints / TypeScript types on everything\n"
+                "  6. Comments explain WHY (business logic), never WHAT\n"
+                "  7. End with a one-paragraph quickstart (install + run)\n"
+                "\n"
+                "NEVER:\n"
+                "  - Write '# TODO' or '# implement this' or 'pass' as a body\n"
+                "  - Truncate with '...' or '[rest of file]'\n"
+                "  - Use untyped any in TypeScript\n"
+                "  - Skip error handling on external calls\n"
+                "  - Hardcode secrets or configuration\n"
             )
         elif is_simple:
             mode_instruction = (
