@@ -796,6 +796,169 @@ def _review_code_file_bugs(groq_key: str, file_info: dict) -> dict:
     except Exception: pass
     return {"has_bugs": False}
 
+
+def _refine_file_pass(groq_key: str, file_info: dict, pass_num: int, project_context: str) -> dict:
+    """
+    One quality-refinement pass on a single file.
+    Pass 1 — deep bug hunt: logic errors, missing error handling, edge cases, broken imports.
+    Pass 2 — completeness: stub functions, missing implementations, placeholder comments.
+    Pass 3 — humanisation: strip AI patterns, natural naming, real developer feel.
+    Returns {"changed": bool, "content": str, "issues": list[str]}
+    """
+    if not groq_key:
+        return {"changed": False, "content": file_info["content"], "issues": []}
+
+    import json as _j, re as _r
+
+    pass_instructions = {
+        1: """You are a senior engineer doing a DEEP BUG REVIEW.
+Find and fix ALL of:
+- Logic errors and off-by-one mistakes
+- Unhandled exceptions and missing try/except blocks
+- Broken or missing imports
+- Functions that don't return what their signature promises
+- Race conditions or concurrency issues
+- SQL injection, XSS, or security holes
+- Missing input validation
+- Dead code or unreachable branches
+Report every issue found. Fix all of them in the returned code.""",
+
+        2: """You are a senior engineer doing a COMPLETENESS REVIEW.
+Find and fix ALL of:
+- Any stub functions with "pass", "...", or "# TODO"
+- Any function that returns None when it should return a value
+- Any class method that is declared but not implemented
+- Any placeholder comments like "# implement this later"
+- Any hardcoded magic numbers or strings that should be constants
+- Any missing docstrings on public functions/classes
+- Any test functions that don't have real assertions (assert True is not a real test)
+Every function must have a complete working implementation.""",
+
+        3: """You are a senior engineer doing a HUMANISATION REVIEW.
+Make this code look like it was written by a real experienced developer, not an AI.
+Fix ALL of:
+- Over-verbose docstrings that explain the obvious (remove the "# This function does X" style)
+- Variable names like 'data', 'result', 'item', 'temp' — replace with domain-specific names
+- Generic exception handlers like 'except Exception as e: pass' — make them specific
+- Comments that repeat what the code already says — keep only WHY comments
+- Overly uniform line lengths that look machine-generated — vary naturally
+- Boilerplate that adds noise without value
+- Functions doing too many things — split if needed
+The goal: a strict code reviewer should not be able to tell this was AI-generated.""",
+    }
+
+    instruction = pass_instructions.get(pass_num, pass_instructions[1])
+
+    # Only send the first 6000 chars to avoid token limits, but return full file
+    content_preview = file_info["content"][:6000]
+    truncated = len(file_info["content"]) > 6000
+
+    prompt = f"""{instruction}
+
+PROJECT CONTEXT:
+{project_context[:400]}
+
+FILE: {file_info["name"]} ({file_info["language"]})
+{"[NOTE: Showing first 6000 chars of a larger file — fix what you can see]" if truncated else ""}
+
+```{file_info["language"]}
+{content_preview}
+```
+
+Respond ONLY in JSON (no markdown fences):
+{{"changed": true/false, "issues": ["issue description"], "fixed_content": "complete corrected file content"}}
+
+If no issues found: {{"changed": false, "issues": [], "fixed_content": ""}}"""
+
+    try:
+        resp = httpx.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            json={
+                "model": "llama-3.3-70b-versatile",
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": 8192,
+                "temperature": 0.05,
+            },
+            headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+            timeout=45,
+        )
+        resp.raise_for_status()
+        raw = resp.json()["choices"][0]["message"]["content"].strip()
+        # Strip any accidental fences
+        if raw.startswith("```"):
+            raw = _r.sub(r"^```[^\n]*\n?", "", raw)
+            raw = _r.sub(r"\n?```\s*$", "", raw).strip()
+        m = _r.search(r"\{.*\}", raw, _r.DOTALL)
+        if m:
+            result = _j.loads(m.group(0))
+            # If truncated, merge: replace the visible section with fixed content, keep rest
+            if truncated and result.get("fixed_content"):
+                original_tail = file_info["content"][6000:]
+                result["fixed_content"] = result["fixed_content"] + "\n" + original_tail
+            return result
+    except Exception as e:
+        logger.debug(f"Refinement pass {pass_num} failed for {file_info['name']}: {e}")
+
+    return {"changed": False, "content": file_info["content"], "issues": []}
+
+
+def _cross_file_consistency_check(groq_key: str, files: list, project_name: str) -> list:
+    """
+    Check that imports and function signatures are consistent across files.
+    Returns list of issues found (strings).
+    """
+    if not groq_key or len(files) < 2:
+        return []
+
+    import json as _j, re as _r
+
+    # Build a compact manifest: filename + first 30 lines (enough to see imports/exports)
+    manifest_lines = []
+    for f in files[:20]:  # cap at 20 files to stay within token budget
+        head = "\n".join(f["content"].split("\n")[:30])
+        manifest_lines.append(f"=== {f['name']} ===\n{head}\n")
+
+    manifest = "\n".join(manifest_lines)
+
+    prompt = f"""You are reviewing cross-file consistency for project: {project_name}
+
+Here are the headers/imports of each file:
+
+{manifest[:4000]}
+
+Find ALL consistency issues:
+- File A imports from File B but File B doesn't export that name
+- Function called in one file but defined differently in another
+- Type mismatches between what one file passes and another expects
+- Missing __init__.py or index files for modules that are imported
+- Circular imports
+
+Respond ONLY in JSON:
+{{"issues": ["description of issue 1", "description of issue 2"]}}
+If no issues: {{"issues": []}}"""
+
+    try:
+        resp = httpx.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            json={
+                "model": "llama-3.1-8b-instant",
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": 1024,
+                "temperature": 0.1,
+            },
+            headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+            timeout=25,
+        )
+        resp.raise_for_status()
+        raw = resp.json()["choices"][0]["message"]["content"].strip()
+        m = _r.search(r"\{.*\}", raw, _r.DOTALL)
+        if m:
+            return _j.loads(m.group(0)).get("issues", [])
+    except Exception:
+        pass
+    return []
+
+
 # PARALLEL API RUNNER
 # ══════════════════════════════════════════════════════════════════════════════
 
