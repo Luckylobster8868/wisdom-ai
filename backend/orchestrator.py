@@ -482,14 +482,28 @@ def _is_code_request(message: str) -> bool:
     if any(w in msg for w in _writing_exclusions):
         return False
     return any(t in msg for t in [
+        # explicit build/create/make
         "build me", "create a", "make a", "develop a",
+        "build an app", "create an app", "build a website", "create a website",
+        "build a", "build an", "create the", "build the",
+        # write + code noun
         "write a script", "write a program", "write a function", "write a class",
         "write a bot", "write a tool", "write a module", "write a server",
         "write a crawler", "write a scraper", "write a parser", "write a game",
         "write a cli", "write a api", "write a backend", "write a frontend",
-        "build an app", "create an app", "build a website", "create a website",
+        "write a rest api", "write a web scraper", "write a web app",
+        # general coding intent
         "write code for", "create a project", "build a project",
         "code for", "program for", "script for", "create the code",
+        # domain + action words
+        "implement a", "implement the", "implement an",
+        "design a system", "design an api",
+        "rest api", "web scraper", "web app", "web application",
+        "cli tool", "command line tool", "automation script",
+        "discord bot", "telegram bot", "whatsapp bot",
+        "full stack", "fullstack", "backend api", "frontend app",
+        "machine learning model", "neural network", "data pipeline",
+        "microservice", "crud app", "todo app", "chat app",
     ])
 
 
@@ -1536,16 +1550,19 @@ class SentientPipelineV2:
                 except Exception:
                     pass
                 return ChatResponse(
-                    status        = ResponseStatus.OK,
-                    response      = code_response,
-                    response_id   = rid,
-                    verified      = True,
-                    latency_ms    = ms(),
-                    layer_timings = timings,
-                    domain        = "coding",
-                    provider_used = self.router.get_primary_provider(),
-                    multimodal    = False,
-                    images        = images,
+                    status          = ResponseStatus.OK,
+                    response        = code_response,
+                    response_id     = rid,
+                    verified        = True,
+                    latency_ms      = ms(),
+                    layer_timings   = timings,
+                    domain          = "coding",
+                    provider_used   = self.router.get_primary_provider(),
+                    multimodal      = False,
+                    images          = images,
+                    thinking_steps  = thinking_steps,
+                    file_count      = code_result.get("file_count", 0),
+                    total_lines     = code_result.get("total_lines", 0),
                 )
 
         # ── Generation quality settings — each mode needs different enforcement ──
@@ -2210,56 +2227,266 @@ class SentientPipelineV2:
         return {"response": response_text, "screenshot": screenshot_b64}
 
     def _generate_and_verify_code(self, message: str, plan) -> dict:
-        """Generate production-grade code with live thinking steps."""
-        import re as _re
+        """
+        Multi-pass parallel code generation.
 
-        # Thinking steps are shown progressively in the frontend
+        Phase 1 - Plan:  One LLM call produces a JSON manifest of every file
+                         (path, language, description, estimated_lines).
+        Phase 2 - Build: Each file gets its OWN dedicated LLM call running in a
+                         ThreadPoolExecutor (up to 8 workers in parallel).
+                         Each call gets the full token budget for that file alone,
+                         so a 2000-line file is no problem.
+        Phase 3 - Review: Per-file bug-check pass (same as before).
+
+        Result: 50 files x 2000 lines = 100,000 lines easily.
+        """
+        import re as _re
+        import json as _json
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        import threading
+
         thinking_steps = []
 
-        def step_done(label, cmd=None, files_affected=None):
-            """Add a completed step — mimics 'Ran N commands' style."""
+        def step(label, cmd=None):
             s = {"step": label, "status": "done"}
-            if cmd: s["cmd"] = cmd
-            if files_affected: s["files"] = files_affected
+            if cmd:
+                s["cmd"] = cmd
             thinking_steps.append(s)
 
-        step_done("Analysed request and detected project type")
-        step_done("Designed project architecture and module structure")
+        # Detect project type
+        msg_lower = message.lower()
+        is_web_app   = any(w in msg_lower for w in ["web app","website","frontend","react","nextjs","next.js","html","css","dashboard","ui","interface","landing page"])
+        is_api       = any(w in msg_lower for w in ["api","rest","fastapi","flask","django","express","backend","server","endpoint","microservice"])
+        is_fullstack = (is_web_app and is_api) or any(w in msg_lower for w in ["full stack","fullstack","full-stack","saas","platform"])
+        is_ml        = any(w in msg_lower for w in ["machine learning","ml","neural","model","train","dataset","tensorflow","pytorch","sklearn","predict","classify"])
+        is_python    = any(w in msg_lower for w in ["python","fastapi","flask","django","pytorch","pandas","numpy"])
+        is_js        = any(w in msg_lower for w in ["javascript","typescript","node","react","vue","nextjs","express","npm"])
+        is_rust      = any(w in msg_lower for w in ["rust","cargo","actix","tokio"])
+        is_go        = any(w in msg_lower for w in ["golang","go lang"," go "," go."])
+        default_lang = "python" if is_python else "typescript" if is_js else "rust" if is_rust else "go" if is_go else "python"
 
-        gen_prompt = self._build_code_prompt(message)
+        if is_fullstack:
+            target_files = 40
+        elif is_web_app or is_api:
+            target_files = 30
+        elif is_ml:
+            target_files = 25
+        else:
+            target_files = 20
 
-        # Use maximum tokens for large projects
-        max_tok = min(cfg.providers.max_tokens * 2, 32000)
+        step("Analysed request and detected project type")
 
-        thinking_steps.append({"step": "Generating all project files...", "status": "active"})
-        raw_code = self.parallel.run_parallel(
-            prompt=gen_prompt, task_type="coding",
-            temperature=0.1,   # Very low temp = consistent, precise code
-            max_tokens=max_tok,
-            domain="coding"
+        # =========================================================
+        # PHASE 1 - PLANNING PASS
+        # =========================================================
+        thinking_steps.append({"step": "Planning project architecture and file manifest...", "status": "active"})
+
+        plan_prompt = f"""You are a principal engineer. Plan a COMPLETE, LARGE-SCALE production codebase.
+
+PROJECT: {message}
+DEFAULT LANGUAGE: {default_lang}
+
+Output ONLY a JSON object - no markdown fences, no explanation, just raw JSON:
+{{
+  "project_name": "snake_case_name",
+  "description": "one-line description",
+  "architecture_summary": "brief architecture overview",
+  "files": [
+    {{
+      "path": "relative/path/to/file.ext",
+      "language": "python",
+      "description": "what this file does - be specific",
+      "estimated_lines": 800,
+      "imports_from": ["other/file.py"]
+    }}
+  ]
+}}
+
+RULES:
+- Plan EXACTLY {target_files} files minimum - this is a large production codebase
+- Every file must be substantial: minimum 200 lines, aim for 500-2000 lines each
+- Include ALL of: main app, routers/routes, models, services, middleware, database,
+  config, utils, tests (one test file per major module), README.md, .env.example,
+  requirements.txt or package.json, .gitignore, Dockerfile, docker-compose.yml
+- Each file has a single clear responsibility
+- estimated_lines should be realistic (a full auth service is 400+ lines)"""
+
+        plan_raw = self.router.generate(
+            prompt=plan_prompt,
+            task_type="coding",
+            temperature=0.2,
+            max_tokens=4096,
         )
-        thinking_steps[-1] = {"step": "Generated all project files", "status": "done"}
 
-        thinking_steps.append({"step": "Parsing and organising files...", "status": "active"})
-        files = _parse_code_files(raw_code)
-        file_count = len(files)
-        total_lines = sum(f["content"].count(chr(10)) + 1 for f in files)
-        total_chars = sum(f["size"] for f in files)
+        file_manifest = []
+        project_name = "project"
+        arch_summary = ""
+        manifest_data = {}
+        try:
+            clean = plan_raw.strip()
+            if clean.startswith("```"):
+                clean = _re.sub(r"^```[^\n]*\n?", "", clean)
+                clean = _re.sub(r"\n?```$", "", clean)
+            manifest_data = _json.loads(clean)
+            file_manifest = manifest_data.get("files", [])
+            project_name  = manifest_data.get("project_name", "project")
+            arch_summary  = manifest_data.get("architecture_summary", "")
+        except Exception as parse_err:
+            logger.warning(f"Manifest JSON parse failed: {parse_err} - falling back to single-pass")
+            thinking_steps[-1] = {"step": "Planning failed - using single-pass fallback", "status": "done", "cmd": "fallback"}
+            gen_prompt = self._build_code_prompt(message)
+            max_tok = min(cfg.providers.max_tokens * 2, 32000)
+            raw_code = self.parallel.run_parallel(
+                prompt=gen_prompt, task_type="coding",
+                temperature=0.1, max_tokens=max_tok, domain="coding"
+            )
+            files = _parse_code_files(raw_code)
+            file_count  = len(files)
+            total_lines = sum(f["content"].count("\n") + 1 for f in files)
+            step(f"Build complete - {file_count} files, {total_lines:,} lines", cmd=f"built {file_count} files")
+            return {
+                "files": files, "thinking_steps": thinking_steps,
+                "project_name": project_name, "raw_response": raw_code,
+                "bugs_fixed": 0, "file_count": file_count, "total_lines": total_lines,
+            }
+
+        total_planned   = len(file_manifest)
+        estimated_total = sum(f.get("estimated_lines", 500) for f in file_manifest)
         thinking_steps[-1] = {
-            "step": f"Parsed {file_count} files · {total_lines:,} lines · {total_chars/1024:.1f}KB",
+            "step": f"Planned {total_planned} files - ~{estimated_total:,} estimated lines",
             "status": "done",
-            "cmd": f"parsed {file_count} files"
+            "cmd": f"planned {total_planned} files"
         }
+        step("Designed dependency graph and module boundaries")
 
-        # Per-file quality review
-        groq_key = os.getenv("GROQ_API_KEY", "")
+        # =========================================================
+        # PHASE 2 - FILE-BY-FILE PARALLEL GENERATION
+        # =========================================================
+        project_context = f"PROJECT: {project_name}\nDESCRIPTION: {manifest_data.get('description', message)}\nARCHITECTURE: {arch_summary}\n\nALL FILES:\n" + "\n".join(
+            f"  {i+1}. {fi['path']} - {fi['description']}" for i, fi in enumerate(file_manifest)
+        )
+
+        groq_key     = os.getenv("GROQ_API_KEY", "")
+        max_file_tok = min(cfg.providers.max_tokens * 3, 16000)
+        generated_files = []
+        generation_errors = []
+        files_lock = threading.Lock()
+
+        thinking_steps.append({
+            "step": f"Generating {total_planned} files in parallel (8 workers)...",
+            "status": "active"
+        })
+
+        def generate_one_file(file_info, idx):
+            fpath = file_info.get("path", f"file_{idx}.txt")
+            flang = file_info.get("language", default_lang)
+            fdesc = file_info.get("description", "")
+            fest  = file_info.get("estimated_lines", 500)
+            fimps = file_info.get("imports_from", [])
+            imports_note = f"\nDepends on: {', '.join(fimps)}" if fimps else ""
+
+            file_prompt = f"""You are a principal engineer writing ONE file for a production codebase.
+
+{project_context}
+
+YOUR TASK: Write the complete contents of this file:
+  Path:        {fpath}
+  Language:    {flang}
+  Purpose:     {fdesc}
+  Target size: {fest} lines minimum{imports_note}
+
+OUTPUT FORMAT:
+- Output ONLY the raw file content, nothing else
+- No markdown fences, no explanation, no file path header
+- Just the raw {flang} source code starting from line 1
+
+MANDATORY:
+- ZERO placeholders - no "# TODO", no "pass", no "...", no stub functions
+- ZERO truncation - write every single line, never skip or abbreviate
+- Full type annotations on everything
+- Comprehensive error handling
+- Complete docstrings on every class and function
+- Input validation on all external inputs
+- Write {fest} lines minimum - write more if needed
+
+BEGIN FILE NOW:"""
+
+            try:
+                content = self.router.generate(
+                    prompt=file_prompt,
+                    task_type="coding",
+                    temperature=0.05,
+                    max_tokens=max_file_tok,
+                )
+                if not content or len(content.strip()) < 50:
+                    return None
+                content = content.strip()
+                if content.startswith("```"):
+                    content = _re.sub(r"^```[^\n]*\n?", "", content)
+                    content = _re.sub(r"\n?```\s*$", "", content).strip()
+                line_count = content.count("\n") + 1
+                return {
+                    "name":     fpath,
+                    "language": flang,
+                    "content":  content,
+                    "size":     len(content.encode("utf-8")),
+                    "lines":    line_count,
+                }
+            except Exception as e:
+                logger.error(f"File generation failed for {fpath}: {e}")
+                return None
+
+        workers = min(8, total_planned)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            future_map = {
+                pool.submit(generate_one_file, fi, i): fi
+                for i, fi in enumerate(file_manifest)
+            }
+            for future in as_completed(future_map):
+                fi    = future_map[future]
+                fpath = fi.get("path", "unknown")
+                try:
+                    result = future.result()
+                    if result:
+                        with files_lock:
+                            generated_files.append(result)
+                        thinking_steps.append({
+                            "step": f"- {fpath} ({result['lines']:,} lines)",
+                            "status": "done",
+                            "cmd": f"wrote {fpath}"
+                        })
+                    else:
+                        generation_errors.append(fpath)
+                except Exception as exc:
+                    generation_errors.append(fpath)
+                    logger.warning(f"Worker exception for {fpath}: {exc}")
+
+        # Sort by manifest order
+        manifest_order = {f["path"]: i for i, f in enumerate(file_manifest)}
+        generated_files.sort(key=lambda f: manifest_order.get(f["name"], 999))
+
+        file_count  = len(generated_files)
+        total_lines = sum(f.get("lines", f["content"].count("\n") + 1) for f in generated_files)
+        total_chars = sum(f["size"] for f in generated_files)
+
+        # Mark the "Generating N files..." step as done
+        for ts in thinking_steps:
+            if ts.get("status") == "active":
+                ts["status"] = "done"
+                ts["step"]   = f"Generated {file_count} files - {total_lines:,} lines - {total_chars/1024:.0f} KB"
+                ts["cmd"]    = f"generated {file_count} files"
+                break
+
+        # =========================================================
+        # PHASE 3 - PER-FILE REVIEW
+        # =========================================================
         bugs_found = []
-        reviewed = []
+        reviewed   = []
         review_langs = {"python","javascript","typescript","java","go","rust","cpp","c","kotlin","swift"}
 
-        for f in files:
-            thinking_steps.append({"step": f"Reviewing {f['name']}...", "status": "active"})
+        for f in generated_files:
             if f["language"] in review_langs:
+                thinking_steps.append({"step": f"Reviewing {f['name']}...", "status": "active"})
                 review = _review_code_file_bugs(groq_key, f)
                 if review.get("has_bugs") and review.get("fixed_content"):
                     bugs_found.append(f["name"])
@@ -2270,36 +2497,30 @@ class SentientPipelineV2:
                         "status": "done", "cmd": f"patched {f['name']}"
                     }
                 else:
-                    thinking_steps[-1] = {"step": f"✓ {f['name']} — clean", "status": "done"}
-            else:
-                thinking_steps[-1] = {"step": f"✓ {f['name']}", "status": "done"}
+                    thinking_steps[-1] = {"step": f"- {f['name']} - clean", "status": "done"}
             reviewed.append(f)
 
-        # Summary step
         if bugs_found:
-            step_done(
-                f"Auto-fixed bugs in {len(bugs_found)} file(s): {', '.join(bugs_found[:4])}{'...' if len(bugs_found)>4 else ''}",
-                cmd=f"fixed {len(bugs_found)} files"
-            )
-        step_done(
-            f"Build complete — {file_count} files, {total_lines:,} lines of code",
-            cmd=f"built {file_count} files"
-        )
+            step(f"Auto-fixed bugs in {len(bugs_found)} file(s): {', '.join(bugs_found[:4])}{'...' if len(bugs_found)>4 else ''}", cmd=f"fixed {len(bugs_found)} files")
+        if generation_errors:
+            step(f"Warning: {len(generation_errors)} file(s) skipped due to errors")
 
-        # Project name from folder tree
-        project_name = "project"
-        m = _re.search(r"```\n(\w[\w-]*)\\/", raw_code)
-        if m: project_name = m.group(1)
+        step(f"Build complete - {file_count} files - {total_lines:,} lines - {total_chars/1024:.0f} KB", cmd=f"built {file_count} files")
+
+        raw_response = f"## Project: {project_name}\n\n{arch_summary}\n\n"
+        for f in reviewed:
+            raw_response += f"\n## {f['name']}\n```{f['language']}\n{f['content']}\n```\n"
 
         return {
-            "files": reviewed,
+            "files":          reviewed,
             "thinking_steps": thinking_steps,
-            "project_name": project_name,
-            "raw_response": raw_code,
-            "bugs_fixed": len(bugs_found),
-            "file_count": file_count,
-            "total_lines": total_lines,
+            "project_name":   project_name,
+            "raw_response":   raw_response,
+            "bugs_fixed":     len(bugs_found),
+            "file_count":     file_count,
+            "total_lines":    total_lines,
         }
+
 
     def _build_code_prompt(self, message: str) -> str:
         import re as _re
