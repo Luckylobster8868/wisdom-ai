@@ -1384,8 +1384,7 @@ function addAI(data){
       const sumBar = document.createElement("div");
       sumBar.style.cssText = "margin-bottom:8px;padding:6px 10px;background:rgba(255,255,255,0.04);border-radius:6px;border:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;gap:12px;font-size:11px;font-family:var(--mono)";
       let totalLines = 0;
-      bub.querySelectorAll(".fcard pre code").forEach(c => { totalLines += (c.textContent.match(/
-/g)||[]).length + 1; });
+      bub.querySelectorAll(".fcard pre code").forEach(c => { totalLines += (c.textContent.match(/\n/g)||[]).length + 1; });
       sumBar.innerHTML = `
         <span style="color:var(--green)">⬡</span>
         <span style="color:var(--text2)">${fileCards.length} files</span>
