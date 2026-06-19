@@ -98,6 +98,8 @@ class ChatResponse(BaseModel):
     # UX extras
     chat_title:         str        = ""      # auto-generated sidebar title (first turn only)
     cache_hit:          bool       = False   # True when served from smart semantic cache
+    file_count:         int        = 0       # number of code files generated (coding domain)
+    total_lines:        int        = 0       # total lines of code across all files
 
 class HealthResponse(BaseModel):
     status:         str
