@@ -1912,22 +1912,31 @@ function _detectTone(text){
 
 // ── ElevenLabs neural TTS (Tier 1) ───────────────────────────────
 async function _ttsElevenSpeak(text){
+  // Always read fresh from localStorage so key added in settings works immediately
+  _ttsElevenKey = localStorage.getItem('wisdom_eleven_key') || '';
   if(!_ttsElevenKey) return false;
   try{
     const voiceMap = {
-      'Rachel':'21m00Tcm4TlvDq8ikWAM',
-      'Bella':'EXAVITQu4vr4xnSDxMaL',
-      'Antoni':'ErXwobaYiN019PkySvjV',
-      'Josh':'TxGEqnHWrfWFTfGW9XjX',
+      'Rachel':'21m00Tcm4TlvDq8ikWAM',   // calm, professional
+      'Bella': 'EXAVITQu4vr4xnSDxMaL',   // warm, friendly
+      'Antoni':'ErXwobaYiN019PkySvjV',    // male, conversational
+      'Josh':  'TxGEqnHWrfWFTfGW9XjX',   // male, deep
+      'Adam':  'pNInz6obpgDQGcFmaJgB',   // neutral male
     };
     const voiceId = voiceMap[_ttsElevenVoice] || voiceMap['Rachel'];
+    const cleanText = _humanise(text).slice(0, 2500); // stay within free tier limits
     const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}/stream`,{
       method:'POST',
       headers:{'xi-api-key':_ttsElevenKey,'Content-Type':'application/json'},
       body:JSON.stringify({
-        text: _humanise(text),
+        text: cleanText,
         model_id:'eleven_turbo_v2',
-        voice_settings:{stability:0.45, similarity_boost:0.82, style:0.35, use_speaker_boost:true}
+        voice_settings:{
+          stability:        0.55,   // higher = more consistent, less robotic variation
+          similarity_boost: 0.75,   // how closely to match the voice clone
+          style:            0.20,   // lower = more natural, less over-expressive
+          use_speaker_boost:true
+        }
       })
     });
     if(!r.ok) return false;
@@ -2275,75 +2284,63 @@ let _contRec=null, _contActive=false, _silenceTimer=null;
 // ── Shared MediaRecorder-based tap-to-talk engine ─────────────────────────
 // Works in Chrome, Brave, Firefox, Edge — no SpeechRecognition dependency.
 // Records audio → POSTs to /transcribe (Groq Whisper) → returns text.
-let _mrStream   = null;   // active MediaStream
-let _mrRecorder = null;   // MediaRecorder instance
-let _mrChunks   = [];     // audio chunks collected during recording
+let _mrStream   = null;
+let _mrRecorder = null;
+let _mrChunks   = [];
+let _mrAudioCtx = null;   // AudioContext for silence detection
 
 async function _tapToTalk(opts){
-  // opts: { btn, box, onResult(text), onStart(), onEnd(), statusEl, orbEl }
   const { btn, box, onResult, onStart, onEnd, statusEl, orbEl } = opts;
 
-  // ── STOP if already recording ──────────────────────────────────────────
+  // ── Manual stop if already recording ──────────────────────────────────
   if(isRec){
     isRec = false;
     if(btn) btn.classList.remove("rec");
     if(orbEl) orbEl.classList.remove("listening");
     if(statusEl) statusEl.textContent = "Processing...";
-    if(_mrRecorder && _mrRecorder.state !== "inactive"){
-      _mrRecorder.stop();   // triggers onstop → transcribe
-    }
+    if(_mrRecorder && _mrRecorder.state !== "inactive") _mrRecorder.stop();
     return;
   }
 
-  // ── REQUEST MIC ────────────────────────────────────────────────────────
+  // ── Request mic ────────────────────────────────────────────────────────
   let stream;
   try {
-    const constraints = { audio: { echoCancellation: true, noiseSuppression: true } };
-    // Use selected device if user picked one
-    if(_selectedMicId) constraints.audio.deviceId = { exact: _selectedMicId };
-    stream = await navigator.mediaDevices.getUserMedia(constraints);
+    // Use basic constraints — sampleRate forces can reduce quality on some hardware
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: false,   // disabled — can muffle quiet/Hinglish speech
+        autoGainControl:  true,    // browser boosts quiet mic automatically
+      }
+    });
     _micPermGranted = true;
   } catch(err){
-    const msg = err.name === "NotAllowedError"
-      ? "Microphone blocked — click 🔒 in the address bar and allow microphone"
-      : err.name === "NotFoundError"
-      ? "No microphone found — plug in a mic or check earphone"
-      : "Mic error: " + err.message;
-    showToast(msg);
+    showToast(err.name === "NotAllowedError"
+      ? "Microphone blocked — click 🔒 in address bar and allow mic"
+      : "Mic error: " + err.message);
     if(statusEl) statusEl.textContent = "ready";
     return;
   }
 
-  // ── START RECORDING ────────────────────────────────────────────────────
-  _mrChunks   = [];
-  _mrStream   = stream;
-
-  // Pick best supported format
-  const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-    ? "audio/webm;codecs=opus"
-    : MediaRecorder.isTypeSupported("audio/webm")
-    ? "audio/webm"
-    : "audio/ogg";
-
+  // ── Setup ──────────────────────────────────────────────────────────────
+  _mrChunks = [];
+  _mrStream = stream;
+  const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus"
+                 : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/ogg";
   _mrRecorder = new MediaRecorder(stream, { mimeType });
   _mrRecorder.ondataavailable = e => { if(e.data.size > 0) _mrChunks.push(e.data); };
 
   _mrRecorder.onstop = async () => {
-    // Stop all tracks so browser releases the mic indicator
     stream.getTracks().forEach(t => t.stop());
-
+    if(_mrAudioCtx){ try{ _mrAudioCtx.close(); }catch{} _mrAudioCtx = null; }
     isRec = false;
     if(btn) btn.classList.remove("rec");
     if(orbEl) orbEl.classList.remove("listening");
     if(typeof onEnd === "function") onEnd();
 
     const blob = new Blob(_mrChunks, { type: mimeType });
-    _mrChunks  = [];
-
-    if(blob.size < 1000){
-      if(statusEl) statusEl.textContent = "ready";
-      return;  // too short — silence or accidental tap
-    }
+    _mrChunks = [];
+    if(blob.size < 800){ if(statusEl) statusEl.textContent = "ready"; return; }
 
     if(statusEl) statusEl.textContent = "Transcribing...";
     try{
@@ -2355,21 +2352,58 @@ async function _tapToTalk(opts){
       if(text){
         if(box){ box.value = text; if(typeof autoResize==="function") autoResize(box); if(typeof jResize==="function") jResize(box); }
         if(typeof onResult === "function") onResult(text);
-      } else {
-        showToast("Nothing heard — try again");
-      }
-    } catch(e){
-      showToast("Transcription error — check backend is running");
-    }
+      } else { showToast("Nothing heard — try again"); }
+    } catch(e){ showToast("Transcription error — check backend is running"); }
     if(statusEl) statusEl.textContent = "ready";
   };
+
+  // ── Auto-silence detection ─────────────────────────────────────────────
+  // Uses Web Audio AnalyserNode to measure volume every 120ms.
+  // After SILENCE_MS of quiet, recording stops automatically —
+  // no need to click the mic button again.
+  function _startSilenceDetection(stream){
+    try{
+      _mrAudioCtx        = new AudioContext();
+      const source       = _mrAudioCtx.createMediaStreamSource(stream);
+      const analyser     = _mrAudioCtx.createAnalyser();
+      analyser.fftSize   = 512;
+      source.connect(analyser);
+      const buf          = new Float32Array(analyser.fftSize);
+      const SILENCE_THRESHOLD = 0.005;  // lower = picks up quieter speech
+      const SILENCE_MS        = 2200;   // 2.2s of silence → auto-stop
+      const MIN_SPEAK_MS      = 800;    // don't stop within first 800ms
+      let silenceStart   = null;
+      const startedAt    = Date.now();
+
+      const poll = () => {
+        if(!isRec || !_mrRecorder || _mrRecorder.state === "inactive") return;
+        analyser.getFloatTimeDomainData(buf);
+        const rms = Math.sqrt(buf.reduce((s,v) => s + v*v, 0) / buf.length);
+        const elapsed = Date.now() - startedAt;
+
+        if(rms < SILENCE_THRESHOLD && elapsed > MIN_SPEAK_MS){
+          if(!silenceStart) silenceStart = Date.now();
+          else if(Date.now() - silenceStart >= SILENCE_MS){
+            // Auto-stop — user finished speaking
+            if(_mrRecorder && _mrRecorder.state !== "inactive") _mrRecorder.stop();
+            return;
+          }
+        } else {
+          silenceStart = null;
+        }
+        setTimeout(poll, 120);
+      };
+      setTimeout(poll, MIN_SPEAK_MS);  // start polling after initial grace period
+    } catch(e){ /* AudioContext not available — user must click to stop */ }
+  }
 
   isRec = true;
   if(btn) btn.classList.add("rec");
   if(orbEl) orbEl.classList.add("listening");
   if(statusEl) statusEl.textContent = "Listening...";
   if(typeof onStart === "function") onStart();
-  _mrRecorder.start();
+  _mrRecorder.start(200);  // collect chunks every 200ms
+  _startSilenceDetection(stream);
 }
 
 async function toggleVoice(){
@@ -4146,17 +4180,9 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
     </div>
     <div class="sett-row" style="margin-top:4px">
       <div class="sett-row-left">
-        <div class="sett-row-name">Microphone device</div>
-        <div class="sett-row-desc" id="micDeviceDesc">Click Refresh to list mics</div>
+        <div class="sett-row-name">Microphone</div>
+        <div class="sett-row-desc" id="micDeviceDesc">✅ Using system default mic</div>
       </div>
-      <button class="sett-toggle" onclick="_refreshMicList()"
-        style="min-width:60px;background:var(--surface2);font-size:11px">Refresh</button>
-    </div>
-    <div class="sett-row" style="margin-top:2px" id="micDeviceRow" style="display:none">
-      <select class="sett-select" id="selectMicDevice" style="width:100%"
-        onchange="_setMicDevice(this.value)">
-        <option value="">Default microphone</option>
-      </select>
     </div>
   </div>
 
