@@ -62,7 +62,8 @@ async def transcribe_audio(audio: UploadFile = File(...)):
                 data={
                     "model":           GROQ_STT_MODEL,
                     "response_format": "json",
-                    "language":        "en",   # change to None for auto-detect if needed
+                    # No "language" field — let Whisper auto-detect
+                    # Supports Hindi, Hinglish, English and 90+ other languages
                 },
             )
 
