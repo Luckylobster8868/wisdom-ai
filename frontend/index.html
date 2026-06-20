@@ -1649,13 +1649,23 @@ function buildBody(txt){
     const txts=active.filter(f=>f&&!f.type?.startsWith("image/")&&!f.content?.startsWith?.("data:image"));
     if(txts.length>0){
       const bins=["zip","tar","gz","rar","7z","pdf","doc","docx","xls","xlsx","ppt","pptx"];
-      const ctx=txts.map(f=>{
-        const ext=f.name.split(".").pop().toLowerCase();
-        if(bins.includes(ext))return`\n\n[Attached: ${f.name} (${fs(f.size)}) — archive/binary]`;
-        const preview=(f.content&&typeof f.content==="object")?"[binary]":(typeof f.content==="string"?f.content.slice(0,4000):"[unreadable]");
-        return`\n\n[Attached: ${f.name}]\n\`\`\`${ext}\n${preview}\n\`\`\``;
-      }).join("");
-      body.message=txt+ctx;
+      const primary=txts[0];
+      const primaryExt=primary.name.split(".").pop().toLowerCase();
+      if(!bins.includes(primaryExt)&&typeof primary.content==="string"){
+        body.file_content=primary.content.slice(0,200000);
+        body.file_name=primary.name;
+      } else {
+        body.message=txt+`\n\n[Attached: ${primary.name} (${fs(primary.size)}) — binary/archive]`;
+      }
+      if(txts.length>1){
+        const extras=txts.slice(1).map(f=>{
+          const ext=f.name.split(".").pop().toLowerCase();
+          if(bins.includes(ext))return`\n\n[Also attached: ${f.name} — binary]`;
+          const preview=typeof f.content==="string"?f.content.slice(0,1000):"[unreadable]";
+          return`\n\n[Also attached: ${f.name}]\n\`\`\`${ext}\n${preview}\n\`\`\``;
+        }).join("");
+        body.message=(body.message||txt)+extras;
+      }
     }
     afiles=[];document.getElementById("aprev").innerHTML="";
   }
@@ -1759,6 +1769,8 @@ async function sendMessage(){
         history.push({role:"assistant",content:data.response,images:data.images||[]});
         if(history.length>40)history=history.slice(-40);
         saveHist();
+        // Speak the response if TTS is enabled
+        _ttsSpeak(data.response);
       }
     }
   }catch(e){rmTyping();const errMsg=e.name==="TimeoutError"?"Request timed out — the AI is taking too long. Please try again.":`Connection error — ${e.message}`;addAI({response:errMsg,blocked:true,block_reason:"Network",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});}
@@ -1973,12 +1985,87 @@ function _ttsBrowserSpeak(text){
 // ── Main speak entry point ────────────────────────────────────────
 async function _ttsSpeak(text){
   if(!_ttsEnabled || !text) return;
-  if(!(_continuousMode || _agentVoiceMode)) return;
   _ttsStop();
-  // Try ElevenLabs first — fall back to browser TTS
-  const usedEleven = await _ttsElevenSpeak(text);
-  if(!usedEleven) _ttsBrowserSpeak(text);
+
+  const spoken = _buildSpokenResponse(text);
+  if(!spoken) return;
+
+  const usedEleven = await _ttsElevenSpeak(spoken);
+  if(!usedEleven) _ttsBrowserSpeak(spoken);
 }
+
+function _buildSpokenResponse(text){
+  // ── Detect what kind of response this is ──────────────────────────────
+  const hasCodeFiles   = (text.match(/## [^\n]+\.(py|js|ts|html|css|json|go|rs|java|cpp|sh|yaml|md)\b/gi)||[]).length > 0;
+  const hasCodeBlocks  = (text.match(/```/g)||[]).length >= 2;
+  const fileCountMatch = text.match(/(\d+)\s+files?/i);
+  const lineCountMatch = text.match(/([\d,]+)\s+lines?/i);
+  const isError        = /error|failed|exception|could not/i.test(text.slice(0,200));
+  const isList         = (text.match(/^[-*•]\s/gm)||[]).length > 3;
+  const isShort        = text.replace(/```[\s\S]*?```/g,'').replace(/\s+/g,' ').trim().length < 280;
+
+  // ── Rule 1: Code generation result ────────────────────────────────────
+  // Don't read hundreds of lines of code — give a natural summary instead
+  if(hasCodeFiles){
+    const files = fileCountMatch ? fileCountMatch[1] : "some";
+    const lines = lineCountMatch ? lineCountMatch[1] : "";
+    const linesNote = lines ? `, ${lines} lines` : "";
+    return `Done. I've generated ${files} files${linesNote}. Check the file cards above to download or review the code.`;
+  }
+
+  // ── Rule 2: Single code block answer (LeetCode, snippet, etc.) ────────
+  if(hasCodeBlocks && !isShort){
+    // Extract the explanation text only (before the first ```)
+    const beforeCode = text.split("```")[0].trim();
+    const clean = _stripMarkdown(beforeCode);
+    if(clean.length > 40) return _firstNSentences(clean, 3);
+    return "Here's the code — check the response above.";
+  }
+
+  // ── Rule 3: Short answer — just read it all ────────────────────────────
+  if(isShort){
+    return _stripMarkdown(text);
+  }
+
+  // ── Rule 4: Long explanation / tutorial ───────────────────────────────
+  // Read the first 2 sentences as an intro, then offer the rest visually
+  if(isList){
+    // For lists: read the intro sentence + first 2 items
+    const lines   = text.split("\n").filter(l => l.trim());
+    const intro   = _stripMarkdown(lines[0] || "");
+    const items   = lines
+      .filter(l => /^[-*•\d]/.test(l.trim()))
+      .slice(0,3)
+      .map(l => _stripMarkdown(l.replace(/^[-*•\d.]+\s*/,"")));
+    const itemText = items.length ? " These include: " + items.join(", ") + "." : "";
+    return (intro + itemText).trim() || _firstNSentences(_stripMarkdown(text), 2);
+  }
+
+  // Default: first 2-3 sentences of the cleaned text
+  return _firstNSentences(_stripMarkdown(text), 3);
+}
+
+function _stripMarkdown(text){
+  return text
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/`[^`]+`/g, "")
+    .replace(/#{1,6}\s+/g, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/\*(.+?)\*/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/!\[.*?\]\(.*?\)/g, "")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/\n+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function _firstNSentences(text, n){
+  // Split on sentence endings, keep first n
+  const sentences = text.match(/[^.!?]+[.!?]+/g) || [text];
+  return sentences.slice(0, n).join(" ").trim();
+}
+
 
 function _ttsStop(){
   speechSynthesis.cancel();
