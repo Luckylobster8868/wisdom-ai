@@ -16,19 +16,23 @@ class ChatMessage(BaseModel):
     content: str
 
 class ChatRequest(BaseModel):
-    message:    str    = Field(..., min_length=1, max_length=8000)
-    user_id:    str    = Field(default="anonymous", max_length=128)
-    session_id: str    = Field(default="default",   max_length=128)
-    domain:     Domain = Field(default=Domain.GENERAL)
-    context:    Optional[str] = Field(default=None, max_length=2000)
-    stream:     bool   = False
-    agent_mode: bool   = Field(default=False, description="Enable Jarvis agent with tools")
-    deep_mode:  bool   = Field(default=False, description="Enable Deep Thinking + Deep Research pipeline")
-    image_b64:  Optional[str] = Field(default=None, description="Base64 encoded image")
-    image_url:  Optional[str] = Field(default=None, description="URL of image to analyze")
-    file_url:   Optional[str] = Field(default=None, description="URL to fetch and include")
+    message:      str    = Field(..., min_length=1, max_length=8000)
+    user_id:      str    = Field(default="anonymous", max_length=128)
+    session_id:   str    = Field(default="default",   max_length=128)
+    domain:       Domain = Field(default=Domain.GENERAL)
+    context:      Optional[str] = Field(default=None, max_length=2000)
+    stream:       bool   = False
+    agent_mode:   bool   = Field(default=False, description="Enable Jarvis agent with tools")
+    deep_mode:    bool   = Field(default=False, description="Enable Deep Thinking + Deep Research pipeline")
+    image_b64:    Optional[str] = Field(default=None, description="Base64 encoded image")
+    image_url:    Optional[str] = Field(default=None, description="URL of image to analyze")
+    file_url:     Optional[str] = Field(default=None, description="URL to fetch and include")
+    file_content: Optional[str] = Field(default=None, max_length=200_000,
+                                        description="Raw text content of an uploaded file (code, txt, csv, pdf-text, etc.)")
+    file_name:    Optional[str] = Field(default=None, max_length=260,
+                                        description="Original filename of the uploaded file")
     # Conversation history for context
-    history:    List[ChatMessage] = Field(default=[], description="Previous messages in conversation")
+    history:      List[ChatMessage] = Field(default=[], description="Previous messages in conversation")
 
     @field_validator("message")
     @classmethod
