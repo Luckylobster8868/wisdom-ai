@@ -2117,7 +2117,63 @@ function testMic(){
   });
 }
 
-// ── VOICE ─────────────────────────────────────────────────
+// ── Mic device selector ───────────────────────────────────
+let _selectedMicId = localStorage.getItem("wisdom_mic_device") || "";
+
+async function _refreshMicList(){
+  const sel  = document.getElementById("selectMicDevice");
+  const row  = document.getElementById("micDeviceRow");
+  const desc = document.getElementById("micDeviceDesc");
+  if(!sel) return;
+
+  // Must have permission first
+  if(!_micPermGranted){ await _requestMicPermission(); }
+
+  try{
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const mics    = devices.filter(d=>d.kind==="audioinput");
+
+    sel.innerHTML = '<option value="">Default microphone</option>';
+    mics.forEach(m=>{
+      const opt = document.createElement("option");
+      opt.value = m.deviceId;
+      opt.textContent = m.label || `Microphone ${m.deviceId.slice(0,6)}`;
+      if(m.deviceId === _selectedMicId) opt.selected = true;
+      sel.appendChild(opt);
+    });
+
+    if(row) row.style.display = "flex";
+    if(desc) desc.textContent = `${mics.length} mic(s) found — select below`;
+    showToast(`Found ${mics.length} microphone(s)`);
+  } catch(e){
+    if(desc) desc.textContent = "Could not list mics — allow mic permission first";
+  }
+}
+
+function _setMicDevice(deviceId){
+  _selectedMicId = deviceId;
+  localStorage.setItem("wisdom_mic_device", deviceId);
+  const label = document.querySelector(`#selectMicDevice option[value="${deviceId}"]`);
+  showToast("Mic set: "+(label?label.textContent:"Default"));
+}
+
+function _applyVoiceLang(lang){
+  // Propagate to all active recognition instances
+  if(rec){try{rec.lang=lang;}catch(e){}}
+  if(_contRec){try{_contRec.lang=lang;}catch(e){}}
+  localStorage.setItem("wisdom_voice_lang", lang);
+}
+
+// Restore saved voice lang on load
+(function(){
+  const saved = localStorage.getItem("wisdom_voice_lang");
+  if(saved){
+    const el = document.getElementById("selectVoiceLang");
+    if(el) el.value = saved;
+  }
+})();
+
+
 // Three modes:
 //   1. Standard (tap mic) — one-shot, sends on release
 //   2. Continuous — always on, auto-sends after ~1.5s silence
@@ -2129,30 +2185,114 @@ let _continuousMode=false, _agentVoiceMode=false;
 let _contRec=null, _contActive=false, _silenceTimer=null;
 
 // ── Standard one-shot voice ───────────────────────────────
+// ── Shared MediaRecorder-based tap-to-talk engine ─────────────────────────
+// Works in Chrome, Brave, Firefox, Edge — no SpeechRecognition dependency.
+// Records audio → POSTs to /transcribe (Groq Whisper) → returns text.
+let _mrStream   = null;   // active MediaStream
+let _mrRecorder = null;   // MediaRecorder instance
+let _mrChunks   = [];     // audio chunks collected during recording
+
+async function _tapToTalk(opts){
+  // opts: { btn, box, onResult(text), onStart(), onEnd(), statusEl, orbEl }
+  const { btn, box, onResult, onStart, onEnd, statusEl, orbEl } = opts;
+
+  // ── STOP if already recording ──────────────────────────────────────────
+  if(isRec){
+    isRec = false;
+    if(btn) btn.classList.remove("rec");
+    if(orbEl) orbEl.classList.remove("listening");
+    if(statusEl) statusEl.textContent = "Processing...";
+    if(_mrRecorder && _mrRecorder.state !== "inactive"){
+      _mrRecorder.stop();   // triggers onstop → transcribe
+    }
+    return;
+  }
+
+  // ── REQUEST MIC ────────────────────────────────────────────────────────
+  let stream;
+  try {
+    const constraints = { audio: { echoCancellation: true, noiseSuppression: true } };
+    // Use selected device if user picked one
+    if(_selectedMicId) constraints.audio.deviceId = { exact: _selectedMicId };
+    stream = await navigator.mediaDevices.getUserMedia(constraints);
+    _micPermGranted = true;
+  } catch(err){
+    const msg = err.name === "NotAllowedError"
+      ? "Microphone blocked — click 🔒 in the address bar and allow microphone"
+      : err.name === "NotFoundError"
+      ? "No microphone found — plug in a mic or check earphone"
+      : "Mic error: " + err.message;
+    showToast(msg);
+    if(statusEl) statusEl.textContent = "ready";
+    return;
+  }
+
+  // ── START RECORDING ────────────────────────────────────────────────────
+  _mrChunks   = [];
+  _mrStream   = stream;
+
+  // Pick best supported format
+  const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+    ? "audio/webm;codecs=opus"
+    : MediaRecorder.isTypeSupported("audio/webm")
+    ? "audio/webm"
+    : "audio/ogg";
+
+  _mrRecorder = new MediaRecorder(stream, { mimeType });
+  _mrRecorder.ondataavailable = e => { if(e.data.size > 0) _mrChunks.push(e.data); };
+
+  _mrRecorder.onstop = async () => {
+    // Stop all tracks so browser releases the mic indicator
+    stream.getTracks().forEach(t => t.stop());
+
+    isRec = false;
+    if(btn) btn.classList.remove("rec");
+    if(orbEl) orbEl.classList.remove("listening");
+    if(typeof onEnd === "function") onEnd();
+
+    const blob = new Blob(_mrChunks, { type: mimeType });
+    _mrChunks  = [];
+
+    if(blob.size < 1000){
+      if(statusEl) statusEl.textContent = "ready";
+      return;  // too short — silence or accidental tap
+    }
+
+    if(statusEl) statusEl.textContent = "Transcribing...";
+    try{
+      const fd = new FormData();
+      fd.append("audio", blob, "recording.webm");
+      const res  = await fetch(`${API}/transcribe`, { method:"POST", body:fd });
+      const data = await res.json();
+      const text = (data.transcript||"").trim();
+      if(text){
+        if(box){ box.value = text; if(typeof autoResize==="function") autoResize(box); if(typeof jResize==="function") jResize(box); }
+        if(typeof onResult === "function") onResult(text);
+      } else {
+        showToast("Nothing heard — try again");
+      }
+    } catch(e){
+      showToast("Transcription error — check backend is running");
+    }
+    if(statusEl) statusEl.textContent = "ready";
+  };
+
+  isRec = true;
+  if(btn) btn.classList.add("rec");
+  if(orbEl) orbEl.classList.add("listening");
+  if(statusEl) statusEl.textContent = "Listening...";
+  if(typeof onStart === "function") onStart();
+  _mrRecorder.start();
+}
+
 async function toggleVoice(){
-  const btn=document.getElementById("voiceBtn"),box=document.getElementById("inp");
-  if(!("webkitSpeechRecognition"in window)&&!("SpeechRecognition"in window)){showToast("Use Chrome/Brave for voice");return;}
-  if(isRec){rec&&rec.stop();isRec=false;if(btn)btn.classList.remove("rec");return;}
-  // Request mic permission explicitly before starting recognition
-  if(!_micPermGranted){ const ok = await _requestMicPermission(); if(!ok) return; }
-  if(_contActive) stopContinuousListening();
-  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  rec=new SR();rec.continuous=false;rec.interimResults=true;rec.lang="en-US";
-  rec.onstart=()=>{isRec=true;if(btn)btn.classList.add("rec");};
-  rec.onresult=e=>{if(box)box.value=Array.from(e.results).map(r=>r[0].transcript).join("");if(box)autoResize(box);};
-  rec.onend=()=>{
-    isRec=false;if(btn)btn.classList.remove("rec");
-    if(box&&box.value.trim()) setTimeout(()=>sendMessage(),300);
-    if(_continuousMode) startContinuousListening();
-  };
-  rec.onerror=function(e){
-    isRec=false;if(btn)btn.classList.remove("rec");
-    if(e.error==="not-allowed") showToast("Microphone blocked — click the 🔒 icon in the address bar and allow microphone");
-    else if(e.error==="no-speech") showToast("No speech detected — try speaking louder or closer to mic");
-    else if(e.error==="audio-capture") showToast("No microphone found — check your mic is connected");
-    else showToast("Voice error: "+e.error);
-  };
-  try{ rec.start(); }catch(e){ showToast("Could not start mic: "+e.message); }
+  if(_contActive){ stopContinuousListening(); return; }
+  const btn = document.getElementById("voiceBtn");
+  const box = document.getElementById("inp");
+  await _tapToTalk({
+    btn, box,
+    onResult: () => setTimeout(() => sendMessage(), 300),
+  });
 }
 
 // ── Continuous always-on mic ──────────────────────────────
@@ -2620,9 +2760,6 @@ function jResize(el){ el.style.height="auto"; el.style.height=Math.min(el.scroll
 
 // ── Voice in Jarvis panel ─────────────────────────
 async function jToggleVoice(){
-  // Unified with the main voice system — same recognition engine,
-  // works in the orb panel, widget mode, and main app equally.
-  // If continuous mode is on, this just stops it; otherwise one-shot.
   if(_continuousMode || _contActive){
     stopContinuousListening();
     const btn=document.getElementById("jVoiceBtn");
@@ -2630,46 +2767,16 @@ async function jToggleVoice(){
     jSetStatus("ready");
     return;
   }
-  const btn=document.getElementById("jVoiceBtn");
-  const box=document.getElementById("jInp");
-  if(!("webkitSpeechRecognition"in window)&&!("SpeechRecognition"in window)){
-    showToast("Use Chrome/Brave for voice"); return;
-  }
-  if(isRec){ rec&&rec.stop(); isRec=false; if(btn)btn.classList.remove("rec"); return; }
-  if(!_micPermGranted){ const ok = await _requestMicPermission(); if(!ok) return; }
-  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  rec=new SR(); rec.continuous=false; rec.interimResults=true; rec.lang="en-US";
-  rec.onstart=()=>{
-    isRec=true;
-    if(btn) btn.classList.add("rec");
-    jSetStatus("listening...");
-    const orb=document.getElementById("jOrb");
-    if(orb) orb.classList.add("listening");
-  };
-  rec.onresult=e=>{
-    box.value=Array.from(e.results).map(r=>r[0].transcript).join("");
-    jResize(box);
-  };
-  rec.onend=()=>{
-    isRec=false;
-    if(btn) btn.classList.remove("rec");
-    const orb=document.getElementById("jOrb");
-    if(orb) orb.classList.remove("listening");
-    if(box.value.trim()) setTimeout(()=>jSend(), 300);
-    else jSetStatus("ready");
-  };
-  rec.onerror=e=>{
-    isRec=false;
-    if(btn) btn.classList.remove("rec");
-    jSetStatus("ready");
-    if(e.error==="not-allowed")
-      showToast("Microphone permission denied — allow it in browser settings");
-    else if(e.error==="no-speech")
-      showToast("No speech detected — try speaking louder");
-    else
-      showToast("Voice error: "+e.error);
-  };
-  rec.start();
+  const btn = document.getElementById("jVoiceBtn");
+  const box = document.getElementById("jInp");
+  const orb = document.getElementById("jOrb");
+  await _tapToTalk({
+    btn, box, orbEl: orb,
+    statusEl: document.getElementById("jStatus"),
+    onStart:  () => jSetStatus("Listening..."),
+    onEnd:    () => {},
+    onResult: () => setTimeout(() => jSend(), 300),
+  });
 }
 
 // ── Wake word for Jarvis panel ────────────────────
@@ -3941,11 +4048,27 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
     <div class="sett-row">
       <div class="sett-row-left">
         <div class="sett-row-name">Voice language</div>
+        <div class="sett-row-desc">Language for speech recognition</div>
       </div>
-      <select class="sett-select" id="selectVoiceLang">
-        <option value="en-US">English</option>
+      <select class="sett-select" id="selectVoiceLang" onchange="_applyVoiceLang(this.value)">
+        <option value="en-US">English (US)</option>
+        <option value="en-IN">English (India)</option>
+        <option value="en-GB">English (UK)</option>
         <option value="hi-IN">Hindi</option>
-        <option value="en-IN">English (IN)</option>
+      </select>
+    </div>
+    <div class="sett-row" style="margin-top:4px">
+      <div class="sett-row-left">
+        <div class="sett-row-name">Microphone device</div>
+        <div class="sett-row-desc" id="micDeviceDesc">Click Refresh to list mics</div>
+      </div>
+      <button class="sett-toggle" onclick="_refreshMicList()"
+        style="min-width:60px;background:var(--surface2);font-size:11px">Refresh</button>
+    </div>
+    <div class="sett-row" style="margin-top:2px" id="micDeviceRow" style="display:none">
+      <select class="sett-select" id="selectMicDevice" style="width:100%"
+        onchange="_setMicDevice(this.value)">
+        <option value="">Default microphone</option>
       </select>
     </div>
   </div>
