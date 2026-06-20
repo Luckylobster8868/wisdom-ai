@@ -507,6 +507,86 @@ def _is_code_request(message: str) -> bool:
     ])
 
 
+def _detect_code_scale(message: str) -> str:
+    """
+    Classify the code request into one of three scales so the right pipeline runs.
+
+    Returns:
+        "large"  — Full production project (OS, SaaS, complete app, platform).
+                   → Multi-pass parallel generation, 20-40 files, always ZIP.
+        "medium" — Small project (tool, bot, utility, 2-10 files).
+                   → Single-pass generation, file cards, optional ZIP.
+        "simple" — Single function / algorithm / snippet (LeetCode, quick fix).
+                   → Inline code block in chat bubble with explanation, no file cards.
+    """
+    msg = message.lower()
+
+    # ── LARGE project signals ──────────────────────────────────────────────────
+    large_signals = [
+        # Explicit scope words
+        "full", "complete", "entire", "production", "production-ready", "enterprise",
+        "professional", "senior", "large", "big", "comprehensive", "robust",
+        # Multi-component projects
+        "os", "operating system", "kernel", "saas", "platform", "ecosystem",
+        "full stack", "fullstack", "full-stack",
+        "with authentication", "with auth", "with database", "with db",
+        "with payment", "with stripe", "with docker", "with deployment",
+        "with tests", "with testing", "with ci", "with ci/cd",
+        # Architecture keywords
+        "microservice", "microservices", "distributed", "scalable",
+        "real-time", "realtime", "websocket", "message queue",
+        # Explicit multi-file intent
+        "multiple files", "file structure", "folder structure", "project structure",
+        "like a senior", "like a team", "group of engineers", "team of engineers",
+    ]
+    if any(s in msg for s in large_signals):
+        return "large"
+
+    # ── SIMPLE snippet signals ─────────────────────────────────────────────────
+    simple_signals = [
+        # Competitive programming
+        "leetcode", "leet code", "codeforces", "codechef", "hackerrank",
+        "two sum", "binary search", "linked list", "tree traversal",
+        "dynamic programming", "dp solution", "sorting algorithm",
+        # Single function / method
+        "function to", "function that", "method to", "method that",
+        "a function", "one function", "single function",
+        # Fix / explain / convert
+        "fix this", "debug this", "explain this", "what is wrong",
+        "convert this", "refactor this", "optimise this", "optimize this",
+        # Quick algorithm / data structure
+        "algorithm for", "algorithm to",
+        "how to implement", "how do i",
+        "code for", "snippet", "example of",
+        # Single-concept questions
+        "what is", "explain", "how does", "difference between",
+    ]
+    if any(s in msg for s in simple_signals):
+        return "simple"
+
+    # ── Lean towards MEDIUM for most remaining cases ───────────────────────────
+    # Medium is: a real project but limited in scope (CLI tool, simple bot, basic API)
+    medium_signals = [
+        "script", "bot", "tool", "utility", "helper", "parser", "scraper",
+        "crawler", "automation", "simple", "basic", "small",
+        "a website", "a webpage", "a page", "landing page",
+        "a server", "an api", "a rest api",
+        "a game", "a cli",
+    ]
+    if any(s in msg for s in medium_signals):
+        return "medium"
+
+    # Default: if the request is long and detailed it's probably large/medium
+    words = len(message.split())
+    if words > 30:
+        return "large"
+    if words > 10:
+        return "medium"
+    return "simple"
+
+
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 
 # ── Code generator helpers (module-level) ────────────────────────────────────
@@ -1686,13 +1766,17 @@ class SentientPipelineV2:
         timings["web_search"] = int((time.time() - t0) * 1000)
 
         # ══════════════════════════════════════════════════════════════════
-        # FIX 3: CODE GENERATION — structured output with folder structure
+        # FIX 3: CODE GENERATION — scale-aware routing
+        #   simple  → inline code block + explanation in chat bubble
+        #   medium  → file cards (single-pass), optional ZIP
+        #   large   → full multi-pass parallel generation, always ZIP
         # ══════════════════════════════════════════════════════════════════
         if _is_code_request(request.message) and not web_context:
+            code_scale = _detect_code_scale(request.message)
             t0 = time.time()
             loop = asyncio.get_event_loop()
             code_result = await loop.run_in_executor(
-                None, lambda: self._generate_and_verify_code(request.message, plan)
+                None, lambda: self._generate_and_verify_code(request.message, plan, scale=code_scale)
             )
             timings["code_gen"] = int((time.time() - t0) * 1000)
 
@@ -2389,7 +2473,7 @@ class SentientPipelineV2:
 
         return {"response": response_text, "screenshot": screenshot_b64}
 
-    def _generate_and_verify_code(self, message: str, plan) -> dict:
+    def _generate_and_verify_code(self, message: str, plan, scale: str = "large") -> dict:
         """
         Multi-pass parallel code generation.
 
@@ -2415,6 +2499,88 @@ class SentientPipelineV2:
             if cmd:
                 s["cmd"] = cmd
             thinking_steps.append(s)
+
+        # ══════════════════════════════════════════════════════════════════
+        # SIMPLE scale — single inline code block, explanation included
+        # (LeetCode, algorithms, quick snippets — NO file cards needed)
+        # ══════════════════════════════════════════════════════════════════
+        if scale == "simple":
+            step("Detected: quick code / algorithm — generating inline")
+            prompt = f"""You are a senior software engineer and teacher.
+The user asked: {message}
+
+Write a complete, clean solution with:
+1. Brief analysis of the problem / approach (2-4 sentences)
+2. The full working code in the correct language, in a single fenced code block
+3. Step-by-step explanation of the key logic (use bullet points or numbered steps)
+4. Time and space complexity analysis
+5. One or two edge cases to watch out for
+
+Quality standards:
+- Code must be fully working, not pseudocode
+- Use idiomatic style for the language
+- Variable names must be descriptive, not a, b, c
+- Include type hints if Python, TypeScript types if JS/TS
+- No TODO comments, no stub functions"""
+            response = self.router.generate(prompt=prompt, task_type="coding", temperature=0.1, max_tokens=4096)
+            step("Generated solution with explanation")
+            return {
+                "files": [], "thinking_steps": thinking_steps,
+                "project_name": "", "raw_response": response,
+                "bugs_fixed": 0, "file_count": 0, "total_lines": 0,
+                "scale": "simple",
+            }
+
+        # ══════════════════════════════════════════════════════════════════
+        # MEDIUM scale — single-pass, 2-10 files, file cards, optional ZIP
+        # ══════════════════════════════════════════════════════════════════
+        if scale == "medium":
+            step("Detected: small project — generating focused file set")
+            gen_prompt = self._build_code_prompt(message)
+            max_tok = min(cfg.providers.max_tokens * 2, 16000)
+            thinking_steps.append({"step": "Generating project files...", "status": "active"})
+            raw_code = self.parallel.run_parallel(
+                prompt=gen_prompt, task_type="coding",
+                temperature=0.1, max_tokens=max_tok, domain="coding"
+            )
+            files = _parse_code_files(raw_code)
+            file_count  = len(files)
+            total_lines = sum(f["content"].count("\n") + 1 for f in files)
+            thinking_steps[-1] = {
+                "step": f"Generated {file_count} files · {total_lines:,} lines",
+                "status": "done", "cmd": f"generated {file_count} files"
+            }
+            # Quick bug review for medium projects
+            groq_key = os.getenv("GROQ_API_KEY", "")
+            bugs_found = []
+            reviewed = []
+            review_langs = {"python","javascript","typescript","java","go","rust"}
+            for f in files:
+                if f["language"] in review_langs:
+                    thinking_steps.append({"step": f"Reviewing {f['name']}...", "status": "active"})
+                    review = _review_code_file_bugs(groq_key, f)
+                    if review.get("has_bugs") and review.get("fixed_content"):
+                        bugs_found.append(f["name"])
+                        f["content"] = review["fixed_content"]
+                        thinking_steps[-1] = {"step": f"Fixed issues in {f['name']}", "status": "done", "cmd": f"patched {f['name']}"}
+                    else:
+                        thinking_steps[-1] = {"step": f"✓ {f['name']} — clean", "status": "done"}
+                reviewed.append(f)
+            if bugs_found:
+                step(f"Auto-fixed {len(bugs_found)} file(s)", cmd=f"fixed {len(bugs_found)} files")
+            step(f"Build complete — {file_count} files · {total_lines:,} lines", cmd=f"built {file_count} files")
+            project_name = "project"
+            m = _re.search(r"```\n(\w[\w-]*)/", raw_code)
+            if m: project_name = m.group(1)
+            raw_response = f"## Project: {project_name}\n\n"
+            for f in reviewed:
+                raw_response += f"\n## {f['name']}\n```{f['language']}\n{f['content']}\n```\n"
+            return {
+                "files": reviewed, "thinking_steps": thinking_steps,
+                "project_name": project_name, "raw_response": raw_response,
+                "bugs_fixed": len(bugs_found), "file_count": file_count,
+                "total_lines": total_lines, "scale": "medium",
+            }
 
         # Detect project type
         msg_lower = message.lower()
@@ -2641,34 +2807,98 @@ BEGIN FILE NOW:"""
                 break
 
         # =========================================================
-        # PHASE 3 - PER-FILE REVIEW
+        # PHASE 3 — INITIAL BUG REVIEW (fast first pass)
         # =========================================================
-        bugs_found = []
-        reviewed   = []
+        bugs_found   = []
+        reviewed     = []
+        total_issues = 0
         review_langs = {"python","javascript","typescript","java","go","rust","cpp","c","kotlin","swift"}
+
+        thinking_steps.append({"step": f"Phase 3: Initial bug review across {file_count} files...", "status": "active"})
 
         for f in generated_files:
             if f["language"] in review_langs:
-                thinking_steps.append({"step": f"Reviewing {f['name']}...", "status": "active"})
                 review = _review_code_file_bugs(groq_key, f)
                 if review.get("has_bugs") and review.get("fixed_content"):
                     bugs_found.append(f["name"])
+                    issues = review.get("issues", [])
+                    total_issues += len(issues)
                     f["content"] = review["fixed_content"]
-                    f["review_notes"] = review.get("issues", [])
-                    thinking_steps[-1] = {
-                        "step": f"Fixed {len(review.get('issues',[]))} issue(s) in {f['name']}",
-                        "status": "done", "cmd": f"patched {f['name']}"
-                    }
-                else:
-                    thinking_steps[-1] = {"step": f"- {f['name']} - clean", "status": "done"}
+                    f["review_notes"] = issues
             reviewed.append(f)
 
-        if bugs_found:
-            step(f"Auto-fixed bugs in {len(bugs_found)} file(s): {', '.join(bugs_found[:4])}{'...' if len(bugs_found)>4 else ''}", cmd=f"fixed {len(bugs_found)} files")
-        if generation_errors:
-            step(f"Warning: {len(generation_errors)} file(s) skipped due to errors")
+        thinking_steps[-1] = {
+            "step": f"Initial review done — fixed {total_issues} bug(s) across {len(bugs_found)} file(s)",
+            "status": "done", "cmd": f"reviewed {file_count} files"
+        }
 
-        step(f"Build complete - {file_count} files - {total_lines:,} lines - {total_chars/1024:.0f} KB", cmd=f"built {file_count} files")
+        # =========================================================
+        # PHASE 4 — MULTI-PASS QUALITY REFINEMENT (3 passes per file)
+        # Pass 1: deep bug hunt   Pass 2: completeness   Pass 3: humanisation
+        # Runs in parallel (8 workers per pass)
+        # =========================================================
+        step("Phase 4: Deep quality refinement — 3 passes per file...")
+        refinement_pass_labels = {1: "bug hunt", 2: "completeness", 3: "humanisation"}
+        total_refinements = 0
+
+        for pass_num in range(1, 4):
+            pass_label = refinement_pass_labels[pass_num]
+            thinking_steps.append({
+                "step": f"  Pass {pass_num}/3 — {pass_label} ({file_count} files)...",
+                "status": "active"
+            })
+            pass_changes = 0
+            pass_lock = threading.Lock()
+
+            def _do_refine(f, pn=pass_num):
+                result = _refine_file_pass(groq_key, f, pn, project_context)
+                if result.get("changed") and result.get("fixed_content"):
+                    f["content"] = result["fixed_content"]
+                    f.setdefault("review_notes", []).extend(result.get("issues", []))
+                    return True
+                return False
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = {pool.submit(_do_refine, f): f for f in reviewed if f["language"] in review_langs}
+                for future in as_completed(futures):
+                    try:
+                        if future.result():
+                            with pass_lock:
+                                pass_changes += 1
+                                total_refinements += 1
+                    except Exception as ex:
+                        logger.debug(f"Refinement pass {pass_num} error: {ex}")
+
+            thinking_steps[-1] = {
+                "step": f"  Pass {pass_num}/3 — {pass_label}: {pass_changes} file(s) improved",
+                "status": "done", "cmd": f"pass {pass_num}: {pass_changes} changes"
+            }
+
+        step(f"Refinement done — {total_refinements} improvement(s) across 3 passes",
+             cmd=f"refined {total_refinements} times")
+
+        # =========================================================
+        # PHASE 5 — CROSS-FILE CONSISTENCY CHECK
+        # =========================================================
+        thinking_steps.append({"step": "Phase 5: Cross-file consistency check...", "status": "active"})
+        consistency_issues = _cross_file_consistency_check(groq_key, reviewed, project_name)
+        if consistency_issues:
+            thinking_steps[-1] = {
+                "step": f"Consistency: {len(consistency_issues)} issue(s) — {consistency_issues[0][:60]}",
+                "status": "done", "cmd": f"consistency: {len(consistency_issues)} issues"
+            }
+        else:
+            thinking_steps[-1] = {"step": "Consistency check passed — imports and signatures match", "status": "done"}
+
+        # Final counts after all modifications
+        total_lines = sum(f["content"].count("\n") + 1 for f in reviewed)
+        total_chars = sum(len(f["content"].encode("utf-8")) for f in reviewed)
+
+        if generation_errors:
+            step(f"\u26a0 {len(generation_errors)} file(s) skipped due to API errors")
+
+        step(f"Build complete — {file_count} files · {total_lines:,} lines · {total_chars/1024:.0f} KB",
+             cmd=f"built {file_count} files")
 
         raw_response = f"## Project: {project_name}\n\n{arch_summary}\n\n"
         for f in reviewed:
@@ -2679,9 +2909,10 @@ BEGIN FILE NOW:"""
             "thinking_steps": thinking_steps,
             "project_name":   project_name,
             "raw_response":   raw_response,
-            "bugs_fixed":     len(bugs_found),
+            "bugs_fixed":     len(bugs_found) + total_refinements,
             "file_count":     file_count,
             "total_lines":    total_lines,
+            "scale":          "large",
         }
 
 
