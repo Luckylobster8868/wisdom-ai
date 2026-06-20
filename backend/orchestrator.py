@@ -1402,6 +1402,59 @@ class SentientPipelineV2:
         is_mm    = False
         t0       = time.time()
 
+        # ── Inject uploaded file content ──────────────────────────────────
+        if request.file_content:
+            fname    = request.file_name or "uploaded_file"
+            ext      = fname.rsplit(".", 1)[-1].lower() if "." in fname else "txt"
+            lang_map = {
+                "py":"python","js":"javascript","ts":"typescript","html":"html",
+                "css":"css","json":"json","java":"java","cpp":"c++","c":"c",
+                "rs":"rust","go":"go","sh":"bash","yaml":"yaml","yml":"yaml",
+                "xml":"xml","sql":"sql","md":"markdown","csv":"csv","txt":"text",
+            }
+            lang = lang_map.get(ext, ext)
+            # Truncate very large files gracefully
+            fc = request.file_content
+            truncated_note = ""
+            if len(fc) > 40_000:
+                fc = fc[:40_000]
+                truncated_note = "\n[NOTE: File was truncated at 40,000 chars — rest omitted]"
+
+            enriched = (
+                f"{request.message}\n\n"
+                f"[UPLOADED FILE: {fname}]\n"
+                f"```{lang}\n{fc}\n```{truncated_note}"
+            )
+            is_mm = True
+
+        # ── Inject "I don't get it" context — include previous response ───
+        # Detect confusion signals
+        _confusion_signals = [
+            "don't get it","dont get it","i don't understand","i dont understand",
+            "not clear","still confused","still don't","explain again","what do you mean",
+            "didn't understand","didnt understand","too complicated","too complex",
+            "simpler","simplify","in simpler","eli5","explain like i'm","layman",
+            "can you re-explain","re explain","rephrase","say that again","huh?",
+            "i'm lost","im lost","lost me","you lost me","make it simple",
+        ]
+        _msg_lower = request.message.lower()
+        _is_confused = any(s in _msg_lower for s in _confusion_signals)
+
+        if _is_confused and request.history:
+            # Find the last assistant response to re-explain
+            last_ai = next(
+                (m.content for m in reversed(request.history) if m.role == "assistant"),
+                None
+            )
+            if last_ai:
+                enriched = (
+                    f"The user said: \"{request.message}\"\n\n"
+                    f"This is referring to your PREVIOUS response below. "
+                    f"Re-explain it completely differently — simpler language, "
+                    f"a new analogy, shorter sentences, no jargon:\n\n"
+                    f"[YOUR PREVIOUS RESPONSE]:\n{last_ai[:3000]}"
+                )
+
         if request.image_b64:
             vision_text = _vision_analyze(request.image_b64, request.message)
             if vision_text and len(vision_text) > 20:
@@ -1452,8 +1505,26 @@ class SentientPipelineV2:
 
         timings["multimodal"] = int((time.time() - t0) * 1000)
 
+        # ── File correction: ask model to embed error summary ─────────────
+        # When user uploads a file AND asks to fix/review/correct it,
+        # instruct the model to include a structured [ERRORS FOUND] block
+        # so follow-up questions like "what was wrong?" can find it in history.
+        _correction_triggers = [
+            "fix","correct","review","debug","check","improve","refactor",
+            "what's wrong","whats wrong","what is wrong","find errors","find bugs",
+            "clean up","clean this","optimise","optimize","rewrite","improve",
+        ]
+        if request.file_content and any(t in _msg_lower for t in _correction_triggers):
+            enriched += (
+                "\n\n[INSTRUCTION]: After providing the corrected version, "
+                "ALWAYS end your response with a section titled exactly:\n"
+                "## ✏️ What Was Wrong\n"
+                "List every issue you found and fixed, as a numbered list. "
+                "Be specific: mention line numbers or function names where possible. "
+                "This section MUST be present so the user can ask follow-up questions about it."
+            )
 
-        # ── QUANTUM TASK INTENT ────────────────────────────────────────────
+
         # Detect when the user wants to run a quantum experiment and
         # execute it directly, returning results inline in the chat.
         _qt = _detect_quantum_task(request.message)
