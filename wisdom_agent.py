@@ -378,22 +378,127 @@ def _floating_orb_run_main_thread():
             return ""
         except Exception: return ""
 
+    # Persistent conversation context so "thodi aur", "aur karo" work across commands
+    _orb_history     = []
+    _orb_last_action = {"type": None, "value": None}
+    _noise_profile   = {"floor": 0.003, "sample": None, "updated": 0.0}
+
+    def _orb_sample_ambient(duration=2.0):
+        """
+        Record ambient noise for `duration` seconds and build a noise profile.
+        Called once on startup and periodically to adapt to room changes
+        (fan turned on/off, AC starting, people walking in etc.)
+        """
+        try:
+            import sounddevice as _sd
+            import numpy as _np
+            import time as _t
+
+            SR    = 16000
+            CHUNK = 512
+            chunks = []
+
+            def _cb(indata, frames, t, s):
+                chunks.append(indata.copy())
+
+            with _sd.InputStream(samplerate=SR, channels=1, dtype="float32",
+                                  blocksize=CHUNK, callback=_cb):
+                _t.sleep(duration)
+
+            if not chunks:
+                return
+
+            audio = _np.concatenate(chunks, axis=0).flatten()
+
+            # RMS of ambient — this is our noise floor
+            rms = float(_np.sqrt(_np.mean(audio ** 2)))
+
+            # Store raw sample for spectral subtraction
+            _noise_profile["floor"]   = max(rms, 0.001)
+            _noise_profile["sample"]  = audio
+            _noise_profile["updated"] = _t.time()
+
+            logger.info(f"Ambient noise floor: {rms:.4f} RMS  "
+                        f"({'quiet' if rms < 0.005 else 'moderate' if rms < 0.015 else 'loud'} environment)")
+        except Exception as e:
+            logger.debug(f"Ambient sample failed: {e}")
+
+    def _orb_reduce_noise(audio_arr):
+        """
+        Apply spectral noise reduction using the stored ambient profile.
+        Falls back gracefully if noisereduce not installed.
+        """
+        try:
+            import noisereduce as _nr
+            import numpy as _np
+
+            if _noise_profile["sample"] is None:
+                return audio_arr
+
+            # noisereduce uses the noise sample to learn which frequencies to suppress
+            reduced = _nr.reduce_noise(
+                y            = audio_arr.flatten(),
+                sr           = 16000,
+                y_noise      = _noise_profile["sample"],
+                stationary   = False,   # non-stationary = adapts to changing noise
+                prop_decrease= 0.85,    # suppress 85% of noise energy
+            )
+            return reduced.reshape(-1, 1) if audio_arr.ndim == 2 else reduced
+
+        except ImportError:
+            # noisereduce not installed — return as-is
+            return audio_arr
+        except Exception as e:
+            logger.debug(f"Noise reduction failed: {e}")
+            return audio_arr
+
+    def _orb_recalibrate_loop():
+        """
+        Re-sample ambient noise every 45 seconds so Wisdom adapts to:
+        - Fan turning on/off
+        - AC starting
+        - People walking in, opening windows
+        - TV/music in background
+        """
+        import time as _t
+        while _wake_active[0]:
+            _t.sleep(45)
+            if not _wake_active[0]:
+                break
+            logger.info("Re-calibrating ambient noise...")
+            _orb_sample_ambient(duration=1.5)
+
     def _orb_record_command():
-        """Record one command after wake word detected. Returns audio bytes."""
+        """
+        Record command audio with:
+        - Adaptive silence threshold (noise_floor × 3.5 — not a fixed number)
+        - Longer silence window so full sentences are captured
+        - Post-recording noise reduction before sending to Whisper
+        """
         try:
             import sounddevice as _sd
             import numpy as _np
             import scipy.io.wavfile as _wav
             import io as _io
+            import time as _t
 
-            SR = 16000
-            SILENCE_THRESH = 0.008
-            SILENCE_SEC    = 2.0
-            MAX_SEC        = 15
-            chunks         = []
-            silent_frames  = 0
-            total_frames   = 0
-            CHUNK          = 512
+            SR    = 16000
+            CHUNK = 512
+
+            # Dynamic threshold — 3.5× the measured ambient noise floor
+            # Fan at 0.003 RMS → threshold = 0.010
+            # Loud AC at 0.012 RMS → threshold = 0.042
+            # Your voice will be well above either
+            noise_floor    = _noise_profile["floor"]
+            VOICE_THRESH   = noise_floor * 3.5
+            SILENCE_SEC    = 3.0    # 3s silence after last word → done
+            MIN_SPEAK_SEC  = 0.8    # must hear voice for 0.8s before silence counts
+            MAX_SEC        = 22
+
+            chunks        = []
+            spoke_frames  = 0
+            silent_frames = 0
+            spoke_once    = False
 
             def callback(indata, frames, time_info, status):
                 chunks.append(indata.copy())
@@ -401,115 +506,418 @@ def _floating_orb_run_main_thread():
             with _sd.InputStream(samplerate=SR, channels=1, dtype="float32",
                                   blocksize=CHUNK, callback=callback):
                 _ui_queue.put(("listening", True))
-                import time as _t
                 start = _t.time()
-                spoke_once = False
 
                 while _t.time() - start < MAX_SEC:
-                    _t.sleep(0.1)
+                    _t.sleep(0.08)
                     if not chunks: continue
-                    last = chunks[-1]
-                    rms = float(_np.sqrt(_np.mean(last**2)))
+                    recent = _np.concatenate(chunks[-4:], axis=0)
+                    rms    = float(_np.sqrt(_np.mean(recent ** 2)))
 
-                    if rms > SILENCE_THRESH:
-                        spoke_once = True
+                    if rms > VOICE_THRESH:
+                        spoke_once    = True
+                        spoke_frames += 1
                         silent_frames = 0
-                    elif spoke_once:
+                    elif spoke_once and (spoke_frames * 0.08) >= MIN_SPEAK_SEC:
                         silent_frames += 1
-                        if silent_frames >= int(SILENCE_SEC / 0.1):
-                            break  # silence after speech → done
+                        if silent_frames >= int(SILENCE_SEC / 0.08):
+                            break
 
             _ui_queue.put(("listening", False))
 
-            # Encode to WAV bytes
-            audio = _np.concatenate(chunks, axis=0) if chunks else _np.zeros((SR,1))
-            audio_int16 = (_np.clip(audio, -1, 1) * 32767).astype(_np.int16)
+            if not chunks:
+                return b""
+
+            audio = _np.concatenate(chunks, axis=0)
+
+            # Apply spectral noise reduction — removes fan/AC/background hum
+            audio = _orb_reduce_noise(audio)
+
+            # Amplify if quiet (earphone mic)
+            peak = float(_np.max(_np.abs(audio))) or 1.0
+            if peak < 0.25:
+                audio = audio * (0.25 / peak)
+            audio = _np.clip(audio, -1.0, 1.0)
+
+            audio_i16 = (audio.flatten() * 32767).astype(_np.int16)
             buf = _io.BytesIO()
-            _wav.write(buf, SR, audio_int16)
+            _wav.write(buf, SR, audio_i16)
             return buf.getvalue()
 
         except Exception as e:
-            logger.warning(f"sounddevice recording failed: {e}")
+            logger.warning(f"Recording failed: {e} — run: pip install sounddevice scipy noisereduce")
             _ui_queue.put(("listening", False))
             return b""
 
     def _orb_execute_command(txt):
-        """Send command to backend /chat and return response."""
+        """Send command to backend /chat with full conversation history."""
         try:
             import httpx as _hx
+            import re as _re
+
+            _orb_history.append({"role": "user", "content": txt})
+            if len(_orb_history) > 20:
+                _orb_history[:] = _orb_history[-20:]
+
+            agent_keywords = ["open","kholo","close","band","volume","avaz","brightness",
+                               "screen","play","pause","next","stop","click","screenshot",
+                               "type","drag","scroll","minimize","maximize","launch","run"]
+            is_agent = any(k in txt.lower() for k in agent_keywords)
+
             r = _hx.post(
                 f"{BACKEND_URL}/chat",
-                json={"message": txt, "agent_mode": True,
-                      "user_id": "orb", "session_id": "orb-standalone",
-                      "domain": "general"},
+                json={
+                    "message":    txt,
+                    "agent_mode": is_agent,
+                    "user_id":    "orb",
+                    "session_id": "orb-standalone",
+                    "domain":     "general",
+                    "history":    _orb_history[-10:],
+                },
                 timeout=30
             )
             if r.status_code == 200:
-                return r.json().get("response","Done.")
-            return "Done."
-        except Exception:
-            return "Connection error."
+                response = r.json().get("response", "Done.")
+                _orb_history.append({"role": "assistant", "content": response})
+                sentences = _re.split(r'(?<=[.!?])\s+', response)
+                spoken = " ".join(sentences[:2])
+                return spoken, response
+            return "Done.", "Done."
+        except Exception as e:
+            return "Connection error.", str(e)
 
     def _orb_wake_loop():
-        """Always-on wake word listener running in background thread."""
+        """
+        Always-on wake word listener — starts on orb launch, no button needed.
+        Adapts to surrounding noise automatically.
+        """
         try:
             import speech_recognition as _sr
         except ImportError:
-            logger.warning("speech_recognition not installed — orb wake word disabled. pip install SpeechRecognition")
+            logger.warning("Run: pip install SpeechRecognition sounddevice scipy noisereduce pynput")
             return
 
+        # Sample ambient noise first so we know the noise floor before listening
+        logger.info("Sampling ambient noise...")
+        _orb_sample_ambient(duration=2.0)
+
+        # Start periodic re-calibration in background
+        threading.Thread(target=_orb_recalibrate_loop, daemon=True).start()
+
         recognizer = _sr.Recognizer()
-        recognizer.energy_threshold = 300
-        recognizer.dynamic_energy_threshold = True
-        mic = _sr.Microphone()
+        recognizer.energy_threshold                  = max(50, _noise_profile["floor"] * 8000)
+        recognizer.dynamic_energy_threshold          = True
+        recognizer.dynamic_energy_adjustment_damping = 0.12
+        recognizer.pause_threshold                   = 1.2
+        recognizer.phrase_threshold                  = 0.1
+        recognizer.non_speaking_duration             = 0.4
 
-        logger.info("Orb wake word listener started — say 'Hey Wisdom'")
-        _orb_speak("Wisdom is ready. Say Hey Wisdom to talk to me.")
+        # Prefer headset/earphone mic
+        try:
+            import sounddevice as _sd
+            devices = _sd.query_devices()
+            preferred = None
+            for i, d in enumerate(devices):
+                if d["max_input_channels"] > 0:
+                    name = d["name"].lower()
+                    if any(w in name for w in ["headset","headphone","earphone","usb","bluetooth","realtek"]):
+                        preferred = i
+                        logger.info(f"Using mic: {d['name']}")
+                        break
+            mic = _sr.Microphone(device_index=preferred)
+        except Exception:
+            mic = _sr.Microphone()
 
-        with mic as source:
-            recognizer.adjust_for_ambient_noise(source, duration=1)
+        try:
+            with mic as source:
+                recognizer.adjust_for_ambient_noise(source, duration=1.0)
+        except Exception: pass
+
+        logger.info(f"Always-on listener ready. Noise floor: {_noise_profile['floor']:.4f} "
+                    f"| Voice threshold: {_noise_profile['floor']*3.5:.4f}")
+
+        threading.Thread(target=lambda: _orb_speak("Ready. Say Hey Wisdom."), daemon=True).start()
+
+        WAKE_WORDS = [
+            "hey wisdom","wisdom","hey vision","hay wisdom","a wisdom",
+            "give wisdom","aye wisdom","hi wisdom","hey wiz","hei wisdom",
+            "he wisdom","wisdem","wisdm","hey wisdm",
+        ]
 
         while _wake_active[0]:
             try:
                 with mic as source:
-                    audio = recognizer.listen(source, timeout=None, phrase_time_limit=4)
+                    audio = recognizer.listen(source, timeout=None, phrase_time_limit=5)
                 try:
                     text = recognizer.recognize_google(audio, language="en-IN").lower()
                 except Exception:
+                    try:
+                        text = recognizer.recognize_google(audio, language="hi-IN").lower()
+                    except Exception:
+                        continue
+
+                if not any(w in text for w in WAKE_WORDS):
                     continue
 
-                WAKE_WORDS = ["hey wisdom","wisdom","hey vision","hay wisdom",
-                              "a wisdom","give wisdom","aye wisdom","hi wisdom"]
-                if any(w in text for w in WAKE_WORDS):
-                    logger.info(f"Wake word detected: '{text}'")
-                    _ui_queue.put(("pulse", True))
+                logger.info(f"Wake: '{text}'")
+                _ui_queue.put(("pulse", True))
 
-                    # Record command
-                    audio_bytes = _orb_record_command()
-                    if not audio_bytes:
-                        _orb_speak("I didn't catch that.")
-                        continue
-
-                    # Transcribe
-                    cmd = _orb_transcribe(audio_bytes)
-                    if not cmd:
-                        _orb_speak("I didn't catch that. Try again.")
-                        continue
-
-                    logger.info(f"Orb command: '{cmd}'")
-                    _ui_queue.put(("show_cmd", cmd))
-
-                    # Execute and speak response
-                    response = _orb_execute_command(cmd)
-                    _orb_speak(response)
+                audio_bytes = _orb_record_command()
+                if len(audio_bytes) < 2000:
+                    _orb_speak("Didn't catch that.")
                     _ui_queue.put(("pulse", False))
+                    continue
+
+                cmd = _orb_transcribe(audio_bytes)
+                if not cmd or len(cmd.strip()) < 2:
+                    _orb_speak("Didn't hear a command.")
+                    _ui_queue.put(("pulse", False))
+                    continue
+
+                logger.info(f"Command: '{cmd}'")
+                _ui_queue.put(("show_cmd", cmd))
+
+                spoken, full = _orb_execute_command(cmd)
+                _orb_speak(spoken)
+                _ui_queue.put(("pulse", False))
 
             except Exception as e:
-                logger.debug(f"Wake loop error: {e}")
-                time.sleep(0.5)
+                logger.debug(f"Wake loop: {e}")
+                time.sleep(0.3)
 
-    # Start wake loop in background
     threading.Thread(target=_orb_wake_loop, daemon=True).start()
+
+
+    def _orb_record_command():
+        """
+        Record command audio with adaptive silence detection.
+        - Very low RMS threshold so earphone mic is picked up
+        - Pre-speech grace period so user can start speaking slowly
+        - 3 second silence window so full sentences are captured before stopping
+        """
+        try:
+            import sounddevice as _sd
+            import numpy as _np
+            import scipy.io.wavfile as _wav
+            import io as _io
+            import time as _t
+
+            SR             = 16000
+            CHUNK          = 512
+            # Very sensitive — earphone/headset mic at low volume
+            SILENCE_THRESH = 0.003
+            # 3 seconds of silence after speech ends → stop recording
+            SILENCE_SEC    = 3.0
+            # Must speak for at least 0.8s before silence detection kicks in
+            MIN_SPEAK_SEC  = 0.8
+            # Absolute cap
+            MAX_SEC        = 20
+
+            chunks        = []
+            spoke_frames  = 0      # frames where voice was detected
+            silent_frames = 0
+            spoke_once    = False
+
+            def callback(indata, frames, time_info, status):
+                chunks.append(indata.copy())
+
+            with _sd.InputStream(samplerate=SR, channels=1, dtype="float32",
+                                  blocksize=CHUNK, callback=callback):
+                _ui_queue.put(("listening", True))
+                start = _t.time()
+
+                while _t.time() - start < MAX_SEC:
+                    _t.sleep(0.08)
+                    if not chunks: continue
+                    # Average RMS over last 3 chunks for stability
+                    recent = _np.concatenate(chunks[-3:], axis=0)
+                    rms = float(_np.sqrt(_np.mean(recent ** 2)))
+
+                    if rms > SILENCE_THRESH:
+                        spoke_once   = True
+                        spoke_frames += 1
+                        silent_frames = 0
+                    elif spoke_once and (spoke_frames * 0.08) >= MIN_SPEAK_SEC:
+                        # Only start silence countdown after minimum speech detected
+                        silent_frames += 1
+                        if silent_frames >= int(SILENCE_SEC / 0.08):
+                            break   # user finished speaking
+
+            _ui_queue.put(("listening", False))
+
+            if not chunks:
+                return b""
+
+            # Amplify quiet recordings (earphone mic boost)
+            audio = _np.concatenate(chunks, axis=0)
+            peak  = float(_np.max(_np.abs(audio))) or 1.0
+            if peak < 0.3:
+                audio = audio * (0.3 / peak)   # boost to 30% peak
+            audio = _np.clip(audio, -1.0, 1.0)
+            audio_i16 = (audio * 32767).astype(_np.int16)
+
+            buf = _io.BytesIO()
+            _wav.write(buf, SR, audio_i16)
+            return buf.getvalue()
+
+        except Exception as e:
+            logger.warning(f"sounddevice recording failed: {e} — install: pip install sounddevice scipy")
+            _ui_queue.put(("listening", False))
+            return b""
+
+    def _orb_execute_command(txt):
+        """Send command to backend /chat with full conversation history."""
+        try:
+            import httpx as _hx
+            import re as _re
+
+            # Add user turn to history
+            _orb_history.append({"role": "user", "content": txt})
+            # Keep last 20 turns
+            if len(_orb_history) > 20:
+                _orb_history[:] = _orb_history[-20:]
+
+            # Detect agent commands (device control)
+            agent_keywords = ["open","kholo","close","band","volume","avaz","brightness",
+                               "screen","play","pause","next","stop","click","screenshot",
+                               "type","drag","scroll","minimize","maximize","launch","run"]
+            is_agent = any(k in txt.lower() for k in agent_keywords)
+
+            r = _hx.post(
+                f"{BACKEND_URL}/chat",
+                json={
+                    "message":    txt,
+                    "agent_mode": is_agent,
+                    "user_id":    "orb",
+                    "session_id": "orb-standalone",
+                    "domain":     "general",
+                    "history":    _orb_history[-10:],
+                },
+                timeout=30
+            )
+            if r.status_code == 200:
+                response = r.json().get("response", "Done.")
+                # Add assistant turn to history
+                _orb_history.append({"role": "assistant", "content": response})
+                # Speak only first 2 sentences — avoid reading walls of text
+                sentences = _re.split(r'(?<=[.!?])\s+', response)
+                spoken = " ".join(sentences[:2])
+                return spoken, response
+            return "Done.", "Done."
+        except Exception as e:
+            return "Connection error.", str(e)
+
+    def _orb_wake_loop():
+        """
+        Always-on wake word listener.
+        Starts automatically when orb launches — no button click needed.
+        Detects 'Hey Wisdom' then records full command with smart silence detection.
+        Remembers conversation context between commands.
+        """
+        try:
+            import speech_recognition as _sr
+        except ImportError:
+            logger.warning("SpeechRecognition not installed — run: pip install SpeechRecognition")
+            return
+
+        recognizer = _sr.Recognizer()
+        # Very low energy threshold — picks up earphone/headset mic
+        # dynamic threshold adjusts automatically to ambient noise
+        recognizer.energy_threshold          = 80
+        recognizer.dynamic_energy_threshold  = True
+        recognizer.dynamic_energy_adjustment_damping = 0.12
+        recognizer.pause_threshold           = 1.2   # wait longer before considering phrase done
+        recognizer.phrase_threshold          = 0.1   # very sensitive to start of speech
+        recognizer.non_speaking_duration     = 0.4
+
+        # Find best input device — prefer headset/earphone if connected
+        try:
+            import sounddevice as _sd
+            devices = _sd.query_devices()
+            preferred = None
+            for i, d in enumerate(devices):
+                if d["max_input_channels"] > 0:
+                    name = d["name"].lower()
+                    # Prefer headset/earphone/headphone
+                    if any(w in name for w in ["headset","headphone","earphone","usb","bluetooth","realtek"]):
+                        preferred = i
+                        logger.info(f"Using audio device: {d['name']}")
+                        break
+            mic = _sr.Microphone(device_index=preferred)
+        except Exception:
+            mic = _sr.Microphone()
+
+        logger.info("Orb always-on voice listener started — say 'Hey Wisdom'")
+
+        # Greet on startup
+        import threading as _thr
+        _thr.Thread(target=lambda: _orb_speak("Ready. Say Hey Wisdom anytime."), daemon=True).start()
+
+        # Calibrate to ambient noise once
+        try:
+            with mic as source:
+                recognizer.adjust_for_ambient_noise(source, duration=1.5)
+            logger.info(f"Ambient calibration done. Energy threshold: {recognizer.energy_threshold:.0f}")
+        except Exception as e:
+            logger.warning(f"Ambient calibration failed: {e}")
+
+        WAKE_WORDS = [
+            "hey wisdom","wisdom","hey vision","hay wisdom","a wisdom",
+            "give wisdom","aye wisdom","hi wisdom","hey wiz","hei wisdom",
+            "he wisdom","wisdem","wisdm","hey wisdm",
+        ]
+
+        while _wake_active[0]:
+            try:
+                with mic as source:
+                    # Listen indefinitely for wake word — short phrase limit
+                    audio = recognizer.listen(source, timeout=None, phrase_time_limit=5)
+
+                # Try to recognise wake word
+                try:
+                    text = recognizer.recognize_google(audio, language="en-IN").lower()
+                except Exception:
+                    try:
+                        text = recognizer.recognize_google(audio, language="hi-IN").lower()
+                    except Exception:
+                        continue
+
+                if not any(w in text for w in WAKE_WORDS):
+                    continue
+
+                logger.info(f"Wake detected: '{text}'")
+                _ui_queue.put(("pulse", True))
+
+                # Record the actual command
+                audio_bytes = _orb_record_command()
+                if len(audio_bytes) < 2000:
+                    _orb_speak("Didn't catch that — please speak again.")
+                    _ui_queue.put(("pulse", False))
+                    continue
+
+                # Transcribe
+                cmd = _orb_transcribe(audio_bytes)
+                if not cmd or len(cmd.strip()) < 2:
+                    _orb_speak("Didn't hear a command — try again.")
+                    _ui_queue.put(("pulse", False))
+                    continue
+
+                logger.info(f"Command: '{cmd}'")
+                _ui_queue.put(("show_cmd", cmd))
+
+                # Execute with context — get spoken + full response
+                spoken, full = _orb_execute_command(cmd)
+                _orb_speak(spoken)
+                logger.info(f"Response: '{full[:120]}'")
+                _ui_queue.put(("pulse", False))
+
+            except Exception as e:
+                logger.debug(f"Wake loop tick error: {e}")
+                time.sleep(0.3)
+
+    # Start always-on voice loop immediately — no button needed
+    threading.Thread(target=_orb_wake_loop, daemon=True).start()
+
 
     # ── Drag + click ──────────────────────────────────────────────────────
     state = {"moved": False, "sx": 0, "sy": 0, "ox": 0, "oy": 0}
