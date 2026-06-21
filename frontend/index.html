@@ -2322,39 +2322,20 @@ async function _tapToTalk(opts){
     return;
   }
 
-  // ── Audio chain: raw stream → GainNode (3x boost) → amplified stream ─────
-  // This is why ChatGPT/Gemini work at normal volume — they boost before STT.
-  // We record the AMPLIFIED stream so Whisper always gets loud clear audio.
+  // ── Record raw stream directly — GainNode breaks audio codec (Groq rejects it)
+  // autoGainControl in getUserMedia already boosts quiet mic at OS level
   _mrChunks = [];
   _mrStream = stream;
-
-  let recordStream = stream;  // fallback: use raw stream if AudioContext fails
-  let _gainCtx = null;
-
-  try {
-    _gainCtx          = new AudioContext();
-    const source      = _gainCtx.createMediaStreamSource(stream);
-    const gainNode    = _gainCtx.createGain();
-    gainNode.gain.value = 3.0;  // 3x amplification — can speak quietly and still transcribe
-    const dest        = _gainCtx.createMediaStreamDestination();
-    source.connect(gainNode);
-    gainNode.connect(dest);
-    recordStream = dest.stream;  // record the amplified audio
-  } catch(e) {
-    // AudioContext unavailable (rare) — fall back to raw stream
-    console.warn("GainNode unavailable, recording raw stream:", e.message);
-  }
 
   const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus"
                  : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/ogg";
 
-  _mrRecorder = new MediaRecorder(recordStream, { mimeType });
+  _mrRecorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 128000 });
   _mrRecorder.ondataavailable = e => { if(e.data.size > 0) _mrChunks.push(e.data); };
 
   _mrRecorder.onstop = async () => {
     stream.getTracks().forEach(t => t.stop());
-    if(_gainCtx){ try{ _gainCtx.close(); }catch{} }
-    if(_mrAudioCtx && _mrAudioCtx !== _gainCtx){ try{ _mrAudioCtx.close(); }catch{} _mrAudioCtx = null; }
+    if(_mrAudioCtx){ try{ _mrAudioCtx.close(); }catch{} _mrAudioCtx = null; }
 
     isRec = false;
     if(btn) btn.classList.remove("rec");
@@ -2371,11 +2352,14 @@ async function _tapToTalk(opts){
       fd.append("audio", blob, "recording.webm");
       const res  = await fetch(`${API}/transcribe`, { method:"POST", body:fd });
       const data = await res.json();
-      const text = (data.transcript||"").trim();
+      let text = (data.transcript||"").trim();
+      // Strip wake word variants Whisper often mishears at the start
+      // ("Hey Wisdom" → "Give wisdom" / "A wisdom" / "Aye wisdom" / "Hay wisdom")
+      text = text.replace(/^(hey|hay|give|a|aye|the|hi|hei|hey,?)\s+wisdom[,.]?\s*/i, "").trim();
       if(text){
         if(box){ box.value = text; if(typeof autoResize==="function") autoResize(box); if(typeof jResize==="function") jResize(box); }
         if(typeof onResult === "function") onResult(text);
-      } else { showToast("Nothing heard — speak a bit louder or check mic in Settings"); }
+      } else { showToast("Nothing heard — try speaking a bit louder"); }
     } catch(e){ showToast("Transcription error — check backend is running"); }
     if(statusEl) statusEl.textContent = "ready";
   };
@@ -2930,6 +2914,26 @@ const _NLU = {
     zoomIn:     ["zoom in","bada karo","zoom karo","bada dikha","zoom+"],
     zoomOut:    ["zoom out","chota karo","chhota dikha","zoom-","door karo"],
     switchApp:  ["switch","badlo","alt tab","doosra app","switch karo","tab badlo"],
+
+    // ── Mouse / cursor ────────────────────────────────────────────────
+    click:       ["click","klik","click karo","click kar","tap","dabaao","dabao",
+                  "press karo","press kar","us pe click","click here","click this",
+                  "yahan click","idhar click","click it","isko click"],
+    doubleClick: ["double click","double tap","dbl click","do baar click","dubla click",
+                  "double click karo","twice click","2 baar click","do click"],
+    rightClick:  ["right click","right tap","menu kholo","context menu","option kholo",
+                  "right click karo","right button","options","properties","right daba"],
+    moveCursor:  ["cursor le jao","cursor move","move cursor","idhar le jao","wahan le jao",
+                  "cursor yahan","cursor udhar","mouse le jao","pointer le jao",
+                  "cursor idhar karo","mouse yahan lao","cursor lao"],
+    dragDrop:    ["drag karo","drag drop","kheencho","drag karke","drag","drag it",
+                  "isko kheencho","move karke rakho","drag and drop"],
+    hover:       ["hover","hover karo","uske upar jao","mouse le jao upar","mouse hover",
+                  "uske upar rakho","mouse rakho","cursor rakho"],
+    selectText:  ["select karo","select kar","highlight karo","highlight","select text",
+                  "text select","yahan se wahan tak","select all","sab select","select this"],
+    tripleClick: ["triple click","teen click","3 click","triple tap","teesra click",
+                  "triple click karo","3 baar click","line select"],
   },
 
   // TARGET — what to act ON
@@ -3052,6 +3056,16 @@ function _tryFastCmd(rawText){
   if(intent==="zoomIn")  return {action:"keyboard_shortcut",params:{keys:"ctrl+="}};
   if(intent==="zoomOut") return {action:"keyboard_shortcut",params:{keys:"ctrl+-"}};
 
+  // Mouse actions
+  if(intent==="click")       return {action:"click",        params:{double:false}};
+  if(intent==="doubleClick") return {action:"click",        params:{double:true}};
+  if(intent==="rightClick")  return {action:"right_click",  params:{}};
+  if(intent==="tripleClick") return {action:"triple_click", params:{}};
+  if(intent==="hover")       return {action:"hover",        params:{}};
+  if(intent==="dragDrop")    return {action:"drag",         params:{x1:null,y1:null,x2:null,y2:null}};
+  if(intent==="selectText")  return {action:"select_text",  params:{}};
+  if(intent==="moveCursor")  return {action:"move_mouse",   params:{x:null,y:null}};
+
   // Open named app
   if(intent==="open" && target && _NLU.appNames[target])
     return {action:"open_app",params:{app_name:_NLU.appNames[target]}};
@@ -3146,17 +3160,25 @@ async function jSend(){
     if(fastAction.action === "set_volume")     _lastCmd = { type:"volume",     value: fastAction.params.delta||0, time: Date.now() };
     if(fastAction.action === "set_brightness") _lastCmd = { type:"brightness", value: fastAction.params.delta||0, time: Date.now() };
     try{
-      const res = await fetch(`${API}/agent/action`, {
+      // Route through /chat with agent_mode — backend forwards to local agent via ngrok
+      const res = await fetch(`${API}/chat`, {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ action: fastAction.action, params: fastAction.params, session_id: sessionId }),
-        signal: AbortSignal.timeout(8000)
+        body: JSON.stringify({
+          message:    txt,
+          agent_mode: true,
+          user_id:    "web-user",
+          session_id: sessionId,
+          history:    jHistory.slice(-6),
+          domain:     domain
+        }),
+        signal: AbortSignal.timeout(12000)
       });
       const data = await res.json();
-      const reply = (data.result || data.message || "Done.").trim();
+      const reply = (data.response || data.result || data.message || "Done.").trim();
+      const shortReply = reply.split(/[.!?]/)[0] || "Done";  // speak only first sentence
       jAddAI(reply);
-      _ttsSpeak(reply);
+      _ttsSpeak(shortReply);
     } catch(e){
-      // Fast path failed — fall through to full LLM
       await jSend._full(txt);
     }
     jSetStatus("ready");
