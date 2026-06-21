@@ -2322,17 +2322,40 @@ async function _tapToTalk(opts){
     return;
   }
 
-  // ── Setup ──────────────────────────────────────────────────────────────
+  // ── Audio chain: raw stream → GainNode (3x boost) → amplified stream ─────
+  // This is why ChatGPT/Gemini work at normal volume — they boost before STT.
+  // We record the AMPLIFIED stream so Whisper always gets loud clear audio.
   _mrChunks = [];
   _mrStream = stream;
+
+  let recordStream = stream;  // fallback: use raw stream if AudioContext fails
+  let _gainCtx = null;
+
+  try {
+    _gainCtx          = new AudioContext();
+    const source      = _gainCtx.createMediaStreamSource(stream);
+    const gainNode    = _gainCtx.createGain();
+    gainNode.gain.value = 3.0;  // 3x amplification — can speak quietly and still transcribe
+    const dest        = _gainCtx.createMediaStreamDestination();
+    source.connect(gainNode);
+    gainNode.connect(dest);
+    recordStream = dest.stream;  // record the amplified audio
+  } catch(e) {
+    // AudioContext unavailable (rare) — fall back to raw stream
+    console.warn("GainNode unavailable, recording raw stream:", e.message);
+  }
+
   const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus"
                  : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/ogg";
-  _mrRecorder = new MediaRecorder(stream, { mimeType });
+
+  _mrRecorder = new MediaRecorder(recordStream, { mimeType });
   _mrRecorder.ondataavailable = e => { if(e.data.size > 0) _mrChunks.push(e.data); };
 
   _mrRecorder.onstop = async () => {
     stream.getTracks().forEach(t => t.stop());
-    if(_mrAudioCtx){ try{ _mrAudioCtx.close(); }catch{} _mrAudioCtx = null; }
+    if(_gainCtx){ try{ _gainCtx.close(); }catch{} }
+    if(_mrAudioCtx && _mrAudioCtx !== _gainCtx){ try{ _mrAudioCtx.close(); }catch{} _mrAudioCtx = null; }
+
     isRec = false;
     if(btn) btn.classList.remove("rec");
     if(orbEl) orbEl.classList.remove("listening");
@@ -2340,7 +2363,7 @@ async function _tapToTalk(opts){
 
     const blob = new Blob(_mrChunks, { type: mimeType });
     _mrChunks = [];
-    if(blob.size < 800){ if(statusEl) statusEl.textContent = "ready"; return; }
+    if(blob.size < 500){ if(statusEl) statusEl.textContent = "ready"; return; }
 
     if(statusEl) statusEl.textContent = "Transcribing...";
     try{
@@ -2352,49 +2375,44 @@ async function _tapToTalk(opts){
       if(text){
         if(box){ box.value = text; if(typeof autoResize==="function") autoResize(box); if(typeof jResize==="function") jResize(box); }
         if(typeof onResult === "function") onResult(text);
-      } else { showToast("Nothing heard — try again"); }
+      } else { showToast("Nothing heard — speak a bit louder or check mic in Settings"); }
     } catch(e){ showToast("Transcription error — check backend is running"); }
     if(statusEl) statusEl.textContent = "ready";
   };
 
-  // ── Auto-silence detection ─────────────────────────────────────────────
-  // Uses Web Audio AnalyserNode to measure volume every 120ms.
-  // After SILENCE_MS of quiet, recording stops automatically —
-  // no need to click the mic button again.
-  function _startSilenceDetection(stream){
+  // ── Silence detection on ORIGINAL (un-boosted) stream ─────────────────
+  // Use original stream for level analysis — boosted stream is too hot to threshold on
+  function _startSilenceDetection(rawStream){
     try{
-      _mrAudioCtx        = new AudioContext();
-      const source       = _mrAudioCtx.createMediaStreamSource(stream);
-      const analyser     = _mrAudioCtx.createAnalyser();
-      analyser.fftSize   = 512;
-      source.connect(analyser);
-      const buf          = new Float32Array(analyser.fftSize);
-      const SILENCE_THRESHOLD = 0.005;  // lower = picks up quieter speech
-      const SILENCE_MS        = 2200;   // 2.2s of silence → auto-stop
-      const MIN_SPEAK_MS      = 800;    // don't stop within first 800ms
-      let silenceStart   = null;
-      const startedAt    = Date.now();
+      _mrAudioCtx          = new AudioContext();
+      const src            = _mrAudioCtx.createMediaStreamSource(rawStream);
+      const analyser       = _mrAudioCtx.createAnalyser();
+      analyser.fftSize     = 1024;
+      src.connect(analyser);
+      const buf            = new Float32Array(analyser.fftSize);
+      const SILENCE_RMS    = 0.003;   // very sensitive — detects whisper-level speech
+      const SILENCE_MS     = 2000;    // 2s silence → stop
+      const MIN_MS         = 700;     // don't cut off in first 700ms
+      let silenceStart     = null;
+      const startedAt      = Date.now();
 
       const poll = () => {
         if(!isRec || !_mrRecorder || _mrRecorder.state === "inactive") return;
         analyser.getFloatTimeDomainData(buf);
         const rms = Math.sqrt(buf.reduce((s,v) => s + v*v, 0) / buf.length);
-        const elapsed = Date.now() - startedAt;
+        const age = Date.now() - startedAt;
 
-        if(rms < SILENCE_THRESHOLD && elapsed > MIN_SPEAK_MS){
+        if(rms < SILENCE_RMS && age > MIN_MS){
           if(!silenceStart) silenceStart = Date.now();
           else if(Date.now() - silenceStart >= SILENCE_MS){
-            // Auto-stop — user finished speaking
             if(_mrRecorder && _mrRecorder.state !== "inactive") _mrRecorder.stop();
             return;
           }
-        } else {
-          silenceStart = null;
-        }
-        setTimeout(poll, 120);
+        } else { silenceStart = null; }
+        setTimeout(poll, 100);
       };
-      setTimeout(poll, MIN_SPEAK_MS);  // start polling after initial grace period
-    } catch(e){ /* AudioContext not available — user must click to stop */ }
+      setTimeout(poll, MIN_MS);
+    } catch(e){ /* fallback — manual stop */ }
   }
 
   isRec = true;
@@ -2402,8 +2420,8 @@ async function _tapToTalk(opts){
   if(orbEl) orbEl.classList.add("listening");
   if(statusEl) statusEl.textContent = "Listening...";
   if(typeof onStart === "function") onStart();
-  _mrRecorder.start(200);  // collect chunks every 200ms
-  _startSilenceDetection(stream);
+  _mrRecorder.start(150);
+  _startSilenceDetection(stream);  // analyse raw stream, not amplified
 }
 
 async function toggleVoice(){
@@ -2821,25 +2839,352 @@ function jSetStatus(s){
 }
 
 // ── Send from Jarvis panel ────────────────────────
+// ═══════════════════════════════════════════════════════════════════════
+// FAST LOCAL COMMAND ENGINE
+// Intercepts simple commands BEFORE the LLM — executes in <100ms.
+// No API call. Context-aware so "thodi aur"/"thodi kam"/"bss" work.
+// ═══════════════════════════════════════════════════════════════════════
+let _lastCmd = { type: null, value: null, time: 0 };  // last executed action context
+let _jAlwaysOn = false;       // stays listening between commands (no re-wake needed)
+let _jAlwaysOnTimer = null;   // auto-exit always-on after 60s inactivity
+
+// ═══════════════════════════════════════════════════════════════════════
+// UNIVERSAL INTENT-BASED LOCAL COMMAND ENGINE
+// Covers: volume, brightness, media, apps, windows, system, browser,
+//         clipboard, screenshot, tabs, typing, scroll, and more.
+// No regex. Works with any word order, typos, Hinglish, abbreviations.
+// ═══════════════════════════════════════════════════════════════════════
+
+// ── Levenshtein fuzzy match ───────────────────────────────────────────
+function _lev(a,b){
+  const dp=Array.from({length:a.length+1},(_,i)=>Array.from({length:b.length+1},(_,j)=>i||j));
+  for(let i=1;i<=a.length;i++)for(let j=1;j<=b.length;j++)
+    dp[i][j]=a[i-1]===b[j-1]?dp[i-1][j-1]:1+Math.min(dp[i-1][j],dp[i][j-1],dp[i-1][j-1]);
+  return dp[a.length][b.length];
+}
+function _fuzzyIn(word,list){
+  word=word.toLowerCase();
+  for(const w of list){
+    if(word===w) return true;
+    const maxD=word.length>=8?2:word.length>=5?1:0;
+    if(maxD>0&&_lev(word,w)<=maxD) return true;
+  }
+  return false;
+}
+
+// ── Master synonym tables ─────────────────────────────────────────────
+const _NLU = {
+
+  // INTENT — what the user wants to DO
+  intent: {
+    open:       ["open","kholo","khol","launch","start","chalu","shuru","chalao","run",
+                 "load","show","dikha","dikhao","le aao","lana","le ao","on kar","on karo",
+                 "start kar","chala","chala do","khol do","open kar","open karo"],
+    close:      ["close","band kar","band karo","bandh","bandh karo","hatao","hata","quit",
+                 "exit","nikalo","nikal","bund kar","shut","dismiss","close kar","close karo",
+                 "khatam kar","khatam karo","band","closed"],
+    increase:   ["badha","badhao","bada","tej","tez","up","upar","increase","loud","louder",
+                 "zyada","jyada","aur","raise","boost","more","high","higher","chadhao",
+                 "chadha","oopar","full","max","maximum","kholo","aur do","aur karo"],
+    decrease:   ["kam","kamo","ghata","ghataao","dhima","dhimi","down","niche","decrease",
+                 "quiet","quieter","low","lower","reduce","less","halka","halki","minimum",
+                 "min","neeche","chhota","ghata do","thoda kam"],
+    stop:       ["bss","bs","bas","bass","stop","ruk","ruko","rukja","khatam","theek",
+                 "theek hai","enough","done","mat","chup","nahi","rahne do","rokna","thamo",
+                 "end","finish","ok bas","ab bas","hua","ho gaya","rokde"],
+    play:       ["play","chalu","shuru","bajao","chalao","resume","khelo","suno","sunao",
+                 "chala","bajane do","on kar","start","laga","laga do","bajao"],
+    pause:      ["pause","rok","roko","thehro","thaher","wait","ruk ja","hold","roka"],
+    next:       ["next","agla","aage","skip","aagey","forward","agli","agle","dusra",
+                 "dusri","koi aur","baad wala","badlo","change"],
+    prev:       ["prev","previous","peeche","wapas","back","pichla","phir se","purana",
+                 "dobara","fir se","pehle wala","ek peeche","last"],
+    mute:       ["mute","chup kar","awaaz band","sound band","khamosh","silent","silence",
+                 "zero volume","avaz band","no sound","awaaz mat"],
+    unmute:     ["unmute","awaaz khol","sound on","bol","bolo","avaz khol","unmuted","suno"],
+    minimize:   ["minimize","chhota karo","chhota kar","chupa","chhupa","niche karo",
+                 "taskbar mein","taskbar pe","hide","side pe","bottom pe","minimise"],
+    maximize:   ["maximize","bada karo","bada kar","fullscreen","full screen","poora karo",
+                 "poora kar","bada","maximise","full kar","bara kar"],
+    screenshot: ["screenshot","capture","snap","pic le","photo le","screen capture",
+                 "screen le","ss le","snip","screen shot","capture kar"],
+    scroll:     ["scroll","niche jao","upar jao","scroll karo","neeche","scroll up",
+                 "scroll down","page karo","andar jao"],
+    copy:       ["copy","copy kar","copy karo","ctrl c","kopy"],
+    paste:      ["paste","paste kar","paste karo","ctrl v","lagao"],
+    cut:        ["cut","cut kar","cut karo","ctrl x"],
+    undo:       ["undo","wapas","vapas","ctrl z","undo kar","pehle wala","ulta"],
+    redo:       ["redo","ctrl y","phir se","dobara","again"],
+    search:     ["search","dhundho","dhund","find","khojo","khoj","google karo",
+                 "google kar","search karo","dekho"],
+    newTab:     ["new tab","naya tab","ek aur tab","tab kholo","kholo tab"],
+    closeTab:   ["close tab","tab band","tab band karo","is tab ko","tab khatam"],
+    refresh:    ["refresh","reload","dobara load","f5","reset karo","naya load"],
+    lock:       ["lock","lock karo","lock kar","screen lock","computer lock"],
+    sleep:      ["sleep","so ja","sone do","hibernate","rest","standby","so jao"],
+    shutdown:   ["shutdown","band kar do","band karo computer","power off","turn off"],
+    restart:    ["restart","dobara chalu","reboot","restart karo","phir se start"],
+    type:       ["type","likho","likh","type karo","likhna","likha do"],
+    selectAll:  ["select all","sab select","ctrl a","poora select","sab kuch select"],
+    save:       ["save","save kar","save karo","ctrl s","bachao","store"],
+    zoomIn:     ["zoom in","bada karo","zoom karo","bada dikha","zoom+"],
+    zoomOut:    ["zoom out","chota karo","chhota dikha","zoom-","door karo"],
+    switchApp:  ["switch","badlo","alt tab","doosra app","switch karo","tab badlo"],
+  },
+
+  // TARGET — what to act ON
+  target: {
+    volume:     ["volume","avaz","awaaz","awaaj","aawaaz","aavaaz","aawaz","sound",
+                 "audio","voice","awaz","abaz","dhwani","swar"],
+    brightness: ["brightness","bright","screen","roshan","ujala","light","display",
+                 "chamak","dim","backlight","luminosity"],
+    media:      ["music","song","gaana","gana","video","movie","film","content",
+                 "media","track","playlist"],
+    tab:        ["tab","taab","browser tab","chrome tab"],
+    window:     ["window","app window","app","application"],
+    page:       ["page","webpage","website","site"],
+
+    // Named apps (passed directly as app_name to agent)
+    chrome:     ["chrome","browser","google chrome","internet","web"],
+    youtube:    ["youtube","yt","you tube"],
+    spotify:    ["spotify","music app","gaane wala app"],
+    whatsapp:   ["whatsapp","wp","wapp","whats app","wa"],
+    notepad:    ["notepad","notes","text editor","editor"],
+    vscode:     ["vscode","vs code","code","visual studio"],
+    terminal:   ["terminal","cmd","command prompt","powershell","console","bash"],
+    calculator: ["calculator","calc","hisab","calci"],
+    files:      ["files","file explorer","explorer","folder","my computer","this pc"],
+    settings:   ["settings","system settings","control panel","preferences"],
+    camera:     ["camera","webcam","cam"],
+    clock:      ["clock","alarm","time"],
+    paint:      ["paint","ms paint","drawing","draw"],
+  },
+
+  modifier: {
+    small: ["thodi","thoda","thodi si","thoda sa","biraz","zara","halka","halki",
+            "little","bit","slightly","just","barely","ek baar","thodi c","zara sa"],
+    big:   ["bahut","kaafi","zyada","much","lot","very","bohat","poori","full",
+            "ekdum","bilkul","puri","pura","completely","totally","poora"],
+  },
+
+  // Named app mappings — intent "open" + one of these targets → open_app action
+  appNames: {
+    chrome:"Google Chrome", youtube:"YouTube", spotify:"Spotify",
+    whatsapp:"WhatsApp", notepad:"Notepad", vscode:"Code",
+    terminal:"cmd", calculator:"Calculator", files:"explorer",
+    settings:"ms-settings:", camera:"Camera", clock:"Clock", paint:"mspaint",
+  },
+};
+
+// ── Core classifier ───────────────────────────────────────────────────
+function _tryFastCmd(rawText){
+  const txt   = rawText.trim().toLowerCase().replace(/[.,!?]/g,"");
+  const words = txt.split(/\s+/).filter(Boolean);
+  if(!words.length) return null;
+
+  // ── Score each word ────────────────────────────────────────────────
+  const intentScores={}, targetScores={};
+  let modKey=null;
+  const numMatch=txt.match(/\b(\d{1,3})\b/);
+  const explicitNum = numMatch ? parseInt(numMatch[1]) : null;
+
+  for(const word of words){
+    for(const [k,syns] of Object.entries(_NLU.intent)){
+      if(_fuzzyIn(word,syns)) intentScores[k]=(intentScores[k]||0)+1;
+    }
+    for(const [k,syns] of Object.entries(_NLU.target)){
+      if(_fuzzyIn(word,syns)) targetScores[k]=(targetScores[k]||0)+1;
+    }
+    if(_fuzzyIn(word,_NLU.modifier.small)) modKey="small";
+    if(_fuzzyIn(word,_NLU.modifier.big))   modKey="big";
+  }
+
+  const intent = Object.entries(intentScores).sort((a,b)=>b[1]-a[1])[0]?.[0];
+  const target = Object.entries(targetScores).sort((a,b)=>b[1]-a[1])[0]?.[0];
+  const ctxTarget = target || _lastCmd.type;  // fall back to last-action context
+
+  if(!intent) return null;
+
+  // ── Map intent → action ────────────────────────────────────────────
+
+  // System
+  if(intent==="screenshot") return {action:"screenshot",params:{}};
+  if(intent==="lock")       return {action:"lock_screen",params:{}};
+  if(intent==="sleep")      return {action:"sleep",params:{}};
+  if(intent==="shutdown")   return {action:"shutdown",params:{}};
+  if(intent==="restart")    return {action:"restart",params:{}};
+
+  // Media transport
+  if(intent==="stop")   return {action:"stop_media",  params:{}};
+  if(intent==="pause")  return {action:"media_pause", params:{}};
+  if(intent==="play")   return {action:"media_play",  params:{}};
+  if(intent==="next")   return {action:"media_next",  params:{}};
+  if(intent==="prev")   return {action:"media_prev",  params:{}};
+  if(intent==="mute")   return {action:"set_volume",  params:{value:0}};
+  if(intent==="unmute") return {action:"set_volume",  params:{value:_lastCmd.premuteVol||40}};
+
+  // Window management
+  if(intent==="minimize") return {action:"minimize_window",params:{}};
+  if(intent==="maximize") return {action:"maximize_window",params:{}};
+  if(intent==="switchApp") return {action:"switch_app",params:{}};
+
+  // Clipboard / keyboard shortcuts
+  if(intent==="copy")      return {action:"keyboard_shortcut",params:{keys:"ctrl+c"}};
+  if(intent==="paste")     return {action:"keyboard_shortcut",params:{keys:"ctrl+v"}};
+  if(intent==="cut")       return {action:"keyboard_shortcut",params:{keys:"ctrl+x"}};
+  if(intent==="undo")      return {action:"keyboard_shortcut",params:{keys:"ctrl+z"}};
+  if(intent==="redo")      return {action:"keyboard_shortcut",params:{keys:"ctrl+y"}};
+  if(intent==="selectAll") return {action:"keyboard_shortcut",params:{keys:"ctrl+a"}};
+  if(intent==="save")      return {action:"keyboard_shortcut",params:{keys:"ctrl+s"}};
+  if(intent==="refresh")   return {action:"keyboard_shortcut",params:{keys:"f5"}};
+
+  // Browser tabs
+  if(intent==="newTab")   return {action:"keyboard_shortcut",params:{keys:"ctrl+t"}};
+  if(intent==="closeTab") return {action:"keyboard_shortcut",params:{keys:"ctrl+w"}};
+
+  // Scroll
+  if(intent==="scroll"){
+    const dir=["niche","neeche","down","scroll down"].some(w=>txt.includes(w))?"down":"up";
+    return {action:"scroll_page",params:{direction:dir}};
+  }
+
+  // Zoom
+  if(intent==="zoomIn")  return {action:"keyboard_shortcut",params:{keys:"ctrl+="}};
+  if(intent==="zoomOut") return {action:"keyboard_shortcut",params:{keys:"ctrl+-"}};
+
+  // Open named app
+  if(intent==="open" && target && _NLU.appNames[target])
+    return {action:"open_app",params:{app_name:_NLU.appNames[target]}};
+
+  // Close named app
+  if(intent==="close" && target && _NLU.appNames[target])
+    return {action:"close_app",params:{app_name:_NLU.appNames[target]}};
+
+  // Open YouTube specifically
+  if(intent==="open" && target==="youtube")
+    return {action:"open_url",params:{url:"https://youtube.com"}};
+
+  // Increase / decrease with target
+  if(intent==="increase"||intent==="decrease"){
+    const dir    = intent==="increase" ? 1 : -1;
+    const amount = explicitNum!==null ? explicitNum
+                 : modKey==="small"   ? 8
+                 : modKey==="big"     ? 30 : 18;
+    if(ctxTarget==="volume")
+      return {action:"set_volume",    params:{delta:dir*amount,relative:true}};
+    if(ctxTarget==="brightness")
+      return {action:"set_brightness",params:{delta:dir*amount,relative:true}};
+    if(ctxTarget==="media")
+      return {action:dir>0?"media_next":"media_prev",params:{}};
+  }
+
+  return null;  // not a fast command — let LLM handle it
+}
+
+// Always-on exit phrases
+const _EXIT_PHRASES = /^(ok bye|bye|alvida|so ja|band kar|band karo|chup|stop listening|mic off|sone ja|khatam|exit|close)/i;
+
+
+function _enterAlwaysOn() {
+  _jAlwaysOn = true;
+  if(_jAlwaysOnTimer) clearTimeout(_jAlwaysOnTimer);
+  // Auto-exit after 60 seconds of no commands
+  _jAlwaysOnTimer = setTimeout(() => {
+    _jAlwaysOn = false;
+    jSetStatus("ready");
+    showToast("Command mode off — say Hey Wisdom to wake");
+  }, 60000);
+}
+
+function _exitAlwaysOn() {
+  _jAlwaysOn = false;
+  if(_jAlwaysOnTimer) clearTimeout(_jAlwaysOnTimer);
+  jSetStatus("ready");
+  _ttsSpeak("Okay, I'm going to sleep. Say Hey Wisdom when you need me.");
+}
+
+// After TTS finishes speaking, auto-listen again if in always-on mode
+const _origUpdateTTS = typeof _updateTTSUI !== 'undefined' ? _updateTTSUI : null;
+
+function _maybeAutoListen() {
+  if(!_jAlwaysOn || isRec) return;
+  setTimeout(async () => {
+    if(!_jAlwaysOn || isRec) return;
+    jSetStatus("Listening...");
+    const btn = document.getElementById("jVoiceBtn");
+    const box = document.getElementById("jInp");
+    await _tapToTalk({
+      btn, box,
+      statusEl: document.getElementById("jStatus"),
+      orbEl:    document.getElementById("jOrb"),
+      onResult: () => setTimeout(() => jSend(), 100),
+      onEnd:    () => {},
+    });
+  }, 1200);  // wait 1.2s after TTS finishes before listening again
+}
+
 async function jSend(){
   const box = document.getElementById("jInp");
   const btn = document.getElementById("jSendBtn");
   const txt = box.value.trim();
   if(!txt || jLoading) return;
-  jLoading = true; btn.disabled = true;
-  box.value = ""; box.style.height = "auto";
+
+  // ── Check for exit from always-on mode ────────────────────────────────
+  if(_EXIT_PHRASES && _EXIT_PHRASES.test(txt)){
+    box.value = ""; box.style.height = "auto";
+    _exitAlwaysOn();
+    return;
+  }
+
+  // ── Try fast local command first (no LLM, <100ms) ─────────────────────
+  const fastAction = typeof _tryFastCmd === "function" ? _tryFastCmd(txt) : null;
+  if(fastAction){
+    box.value = ""; box.style.height = "auto";
+    jAddUser(txt);
+    jSetStatus("executing...");
+    // Update context so "thodi aur"/"thodi kam" work next time
+    if(fastAction.action === "set_volume")     _lastCmd = { type:"volume",     value: fastAction.params.delta||0, time: Date.now() };
+    if(fastAction.action === "set_brightness") _lastCmd = { type:"brightness", value: fastAction.params.delta||0, time: Date.now() };
+    try{
+      const res = await fetch(`${API}/agent/action`, {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ action: fastAction.action, params: fastAction.params, session_id: sessionId }),
+        signal: AbortSignal.timeout(8000)
+      });
+      const data = await res.json();
+      const reply = (data.result || data.message || "Done.").trim();
+      jAddAI(reply);
+      _ttsSpeak(reply);
+    } catch(e){
+      // Fast path failed — fall through to full LLM
+      await jSend._full(txt);
+    }
+    jSetStatus("ready");
+    _enterAlwaysOn();
+    setTimeout(() => _maybeAutoListen(), 1500);
+    return;
+  }
+
+  await jSend._full(txt);
+}
+
+jSend._full = async function(txt){
+  const box = document.getElementById("jInp");
+  const btn = document.getElementById("jSendBtn");
+  if(jLoading) return;
+  jLoading = true; if(btn) btn.disabled = true;
+  if(box){ box.value = ""; box.style.height = "auto"; }
   jAddUser(txt); jShowTyping();
   jSetStatus("thinking...");
   document.getElementById("jOrb").classList.add("thinking");
   jHistory.push({role:"user", content:txt});
 
-  // Auto-detect device/Jarvis commands in widget
-  const deviceKeywords = ["open ","launch ","run ","play ","type ","click ","search ","screenshot","youtube","spotify","chrome","firefox","notepad","terminal","cmd","browser","tab","window"];
+  const deviceKeywords = ["open ","launch ","run ","play ","type ","click ","search ","screenshot","youtube","spotify","chrome","firefox","notepad","terminal","cmd","browser","tab","window","volume","brightness","avaz","awaaz"];
   const isDeviceCmd = deviceKeywords.some(k => txt.toLowerCase().includes(k));
   const body = {
     message: txt, domain, user_id: "web-user",
     session_id: sessionId, agent_mode: isDeviceCmd,
-    history: jHistory.slice(-12)
+    history: jHistory.slice(-14)
   };
 
   try{
@@ -2847,34 +3192,32 @@ async function jSend(){
     const data = await res.json();
     const resp = data.response || "No response";
     jAddAI(resp);
+    _ttsSpeak(resp);
     jHistory.push({role:"assistant", content:resp});
     if(jHistory.length > 30) jHistory = jHistory.slice(-30);
     jSetStatus("ready");
-    // Inject identity image card if it's a "who is / do you know about" query
+    _enterAlwaysOn();
+    setTimeout(() => _maybeAutoListen(), 1500);
     (async () => {
       const subject = _detectSubject(txt);
-      if (subject) {
+      if(subject){
         const imgData = await _fetchSubjectImage(subject);
-        if (imgData) {
+        if(imgData){
           const bubbles = document.querySelectorAll("#jMsgs .jp-msg-a");
           const lastBub = bubbles[bubbles.length - 1];
-          if (lastBub) _injectIdentityCard(lastBub, imgData, subject);
+          if(lastBub) _injectIdentityCard(lastBub, imgData, subject);
         }
       }
     })();
   }catch(e){
     let errMsg = "Connection error — " + e.message;
-    if (e.name === "TimeoutError" || e.message.includes("timeout")) {
-      errMsg = "⏱ Task timed out — this was a complex multi-step task. Try breaking it into smaller steps (e.g. first open the app, then search).";
-    } else if (e.message.includes("Unexpected token") || e.message.includes("JSON")) {
-      errMsg = "⚠ Server returned an unexpected response. The task may have timed out on the backend. Try a simpler command first.";
-    }
+    if(e.name === "TimeoutError") errMsg = "Task timed out — try a simpler command first.";
     jAddAI(errMsg);
     jSetStatus("error");
   }
   document.getElementById("jOrb").classList.remove("thinking");
-  jLoading = false; btn.disabled = false;
-}
+  jLoading = false; if(btn) btn.disabled = false;
+};
 
 function jKey(e){ if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();jSend();} }
 function jResize(el){ el.style.height="auto"; el.style.height=Math.min(el.scrollHeight,90)+"px"; }
