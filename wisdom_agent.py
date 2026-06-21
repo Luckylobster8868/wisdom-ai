@@ -175,9 +175,11 @@ def _floating_orb_save_pos(x, y):
 
 
 def _floating_orb_run_main_thread():
-    """Tkinter orb on desktop. Click → opens/closes the Wisdom chat panel
-    as a borderless browser app-window. Drag to reposition."""
+    """Tkinter orb on desktop. Click → opens/closes the Wisdom chat panel.
+    Auto-starts wake word listener — no clicking required.
+    Ctrl+Alt+W global hotkey toggles orb visibility even in fullscreen."""
     import tkinter as tk
+    import queue
 
     ORB_SIZE = 54
     PANEL_W  = 390
@@ -204,34 +206,32 @@ def _floating_orb_run_main_thread():
                                    fill="#a78bfa", font=("Segoe UI", 18, "bold"))
 
     _FLOATING_ORB["window"] = root
-    _panel_open = [False]   # bool toggle — Brave hands off to existing instance
-                             # so process exit can't be used to track state
+    _panel_open = [False]
+    _orb_visible = [True]
+    _ui_queue = queue.Queue()   # thread-safe UI updates from background threads
 
     def _set_orb_active(active):
         canvas.itemconfig(orb_bg,   fill="#2d1f4e" if active else "#1a1228")
         canvas.itemconfig(orb_text, fill="#c4b5fd" if active else "#a78bfa")
 
-    # Dedicated profile dir forces Brave/Chrome to spawn a NEW isolated window
-    # instead of handing off to an existing instance
+    def _set_orb_listening(listening):
+        """Pulse the orb outline when actively recording voice."""
+        canvas.itemconfig(orb_bg, outline="#f472b6" if listening else "#a78bfa")
+
     _profile_dir = os.path.join(tempfile.gettempdir(), "wisdom_orb_profile")
 
     def open_panel():
         widget_url = FRONTEND_URL.rstrip("/") + "/static/index.html?widget=1"
         ox, oy = root.winfo_x(), root.winfo_y()
-        if ox - PANEL_W - 10 > 0:
-            px = ox - PANEL_W - 10
-        else:
-            px = ox + ORB_SIZE + 10
+        px = (ox - PANEL_W - 10) if (ox - PANEL_W - 10 > 0) else (ox + ORB_SIZE + 10)
         py = max(0, min(oy - PANEL_H // 2 + ORB_SIZE // 2,
                         root.winfo_screenheight() - PANEL_H - 40))
-
         browsers = []
         if PLATFORM == "Windows":
             import shutil
             for name in ("brave", "chrome", "msedge"):
                 path = shutil.which(name)
-                if path:
-                    browsers.append(path)
+                if path: browsers.append(path)
             for path in [
                 r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
                 r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -242,11 +242,8 @@ def _floating_orb_run_main_thread():
         else:
             browsers = ["brave-browser", "google-chrome", "chromium-browser"]
 
-        # Use a fresh temp dir every launch — guarantees no cached session,
-        # so ?widget=1 URL is always loaded exactly as specified
         import shutil as _shutil
         fresh_dir = os.path.join(tempfile.gettempdir(), f"wisdom_orb_{int(time.time())}")
-        # Clean up old orb profile dirs (keep disk tidy)
         tmp = tempfile.gettempdir()
         for entry in os.listdir(tmp):
             if entry.startswith("wisdom_orb_"):
@@ -257,14 +254,11 @@ def _floating_orb_run_main_thread():
         for browser in browsers:
             try:
                 subprocess.Popen([
-                    browser,
-                    f"--app={widget_url}",
+                    browser, f"--app={widget_url}",
                     f"--window-size={PANEL_W},{PANEL_H}",
                     f"--window-position={px},{py}",
-                    f"--user-data-dir={fresh_dir}",
-                    "--incognito",
-                    "--disable-extensions",
-                    "--no-first-run",
+                    f"--user-data-dir={fresh_dir}", "--incognito",
+                    "--disable-extensions", "--no-first-run",
                     "--no-default-browser-check",
                     "--disable-session-crashed-bubble",
                     "--disable-restore-session-state",
@@ -276,27 +270,248 @@ def _floating_orb_run_main_thread():
                 continue
 
     def close_panel():
-        # Kill all browser processes using the dedicated orb profile dir
         try:
             import psutil
             for proc in psutil.process_iter(["pid", "cmdline"]):
                 try:
                     cmd = " ".join(proc.info["cmdline"] or [])
-                    if "wisdom_orb_profile" in cmd:
+                    if "wisdom_orb_profile" in cmd or "wisdom_orb_" in cmd:
                         proc.terminate()
-                except Exception:
-                    pass
-        except Exception:
-            pass
+                except Exception: pass
+        except Exception: pass
         _panel_open[0] = False
         root.after(0, lambda: _set_orb_active(False))
 
     def toggle_panel():
-        if _panel_open[0]:
-            close_panel()
-        else:
-            open_panel()
+        if _panel_open[0]: close_panel()
+        else: open_panel()
 
+    # ── Global hotkey Ctrl+Alt+W — toggle orb visibility ─────────────────
+    # Works even when fullscreen video is playing.
+    # If orb is hidden, Ctrl+Alt+W brings it back.
+    def _setup_global_hotkey():
+        try:
+            from pynput import keyboard as _kb
+            def on_activate():
+                if _orb_visible[0]:
+                    # Hide orb
+                    _ui_queue.put(("hide_orb", None))
+                else:
+                    # Show orb
+                    _ui_queue.put(("show_orb", None))
+            h = _kb.GlobalHotKeys({"<ctrl>+<alt>+w": on_activate})
+            h.start()
+            logger.info("Global hotkey Ctrl+Alt+W registered — toggle orb visibility")
+        except Exception as e:
+            logger.warning(f"Global hotkey not available: {e} — install pynput")
+
+    threading.Thread(target=_setup_global_hotkey, daemon=True).start()
+
+    # ── Python wake word + voice command loop ─────────────────────────────
+    # Runs entirely in Python — no browser, no clicking needed.
+    # 1. Always listening for "Hey Wisdom" via SpeechRecognition
+    # 2. On wake → record command audio → Groq Whisper → execute/respond
+    # 3. Speak response via ElevenLabs or pyttsx3
+    _wake_active = [True]   # set to False to pause
+
+    def _orb_speak(text):
+        """Speak via ElevenLabs, fallback to pyttsx3."""
+        groq_key = os.getenv("GROQ_API_KEY","")
+        eleven_key = os.getenv("ELEVENLABS_API_KEY","")
+        clean = text[:500]  # cap spoken text
+
+        if eleven_key:
+            try:
+                import httpx as _hx
+                r = _hx.post(
+                    "https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM/stream",
+                    headers={"xi-api-key": eleven_key, "Content-Type": "application/json"},
+                    json={"text": clean, "model_id": "eleven_turbo_v2",
+                          "voice_settings": {"stability":0.55,"similarity_boost":0.75}},
+                    timeout=15
+                )
+                if r.status_code == 200:
+                    import tempfile as _tf, subprocess as _sp
+                    tmp_f = _tf.NamedTemporaryFile(suffix=".mp3", delete=False)
+                    tmp_f.write(r.content); tmp_f.close()
+                    if PLATFORM == "Windows":
+                        _sp.Popen(["powershell","-c",
+                            f"(New-Object Media.SoundPlayer '{tmp_f.name}').PlaySync()"],
+                            stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+                    return
+            except Exception: pass
+
+        # Fallback: pyttsx3
+        try:
+            import pyttsx3
+            eng = pyttsx3.init()
+            voices = eng.getProperty("voices")
+            # Pick best available English voice
+            for v in voices:
+                if "zira" in v.name.lower() or "david" in v.name.lower() or "english" in v.name.lower():
+                    eng.setProperty("voice", v.id); break
+            eng.setProperty("rate", 165)
+            eng.setProperty("volume", 0.9)
+            eng.say(clean); eng.runAndWait()
+        except Exception as e:
+            logger.warning(f"pyttsx3 TTS failed: {e}")
+
+    def _orb_transcribe(audio_data_bytes, mime="audio/webm"):
+        """Send audio bytes to Groq Whisper, return transcript."""
+        try:
+            import httpx as _hx, io as _io
+            groq_key = os.getenv("GROQ_API_KEY","")
+            if not groq_key: return ""
+            r = _hx.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {groq_key}"},
+                files={"file": ("cmd.wav", _io.BytesIO(audio_data_bytes), "audio/wav")},
+                data={"model": "whisper-large-v3-turbo", "response_format": "json"},
+                timeout=15
+            )
+            if r.status_code == 200:
+                txt = r.json().get("text","").strip()
+                # Strip wake word variants from start
+                import re as _re
+                txt = _re.sub(r'^(hey|hay|give|a|aye|hi|the)\s+wisdom[,.]?\s*', "", txt, flags=_re.I)
+                return txt
+            return ""
+        except Exception: return ""
+
+    def _orb_record_command():
+        """Record one command after wake word detected. Returns audio bytes."""
+        try:
+            import sounddevice as _sd
+            import numpy as _np
+            import scipy.io.wavfile as _wav
+            import io as _io
+
+            SR = 16000
+            SILENCE_THRESH = 0.008
+            SILENCE_SEC    = 2.0
+            MAX_SEC        = 15
+            chunks         = []
+            silent_frames  = 0
+            total_frames   = 0
+            CHUNK          = 512
+
+            def callback(indata, frames, time_info, status):
+                chunks.append(indata.copy())
+
+            with _sd.InputStream(samplerate=SR, channels=1, dtype="float32",
+                                  blocksize=CHUNK, callback=callback):
+                _ui_queue.put(("listening", True))
+                import time as _t
+                start = _t.time()
+                spoke_once = False
+
+                while _t.time() - start < MAX_SEC:
+                    _t.sleep(0.1)
+                    if not chunks: continue
+                    last = chunks[-1]
+                    rms = float(_np.sqrt(_np.mean(last**2)))
+
+                    if rms > SILENCE_THRESH:
+                        spoke_once = True
+                        silent_frames = 0
+                    elif spoke_once:
+                        silent_frames += 1
+                        if silent_frames >= int(SILENCE_SEC / 0.1):
+                            break  # silence after speech → done
+
+            _ui_queue.put(("listening", False))
+
+            # Encode to WAV bytes
+            audio = _np.concatenate(chunks, axis=0) if chunks else _np.zeros((SR,1))
+            audio_int16 = (_np.clip(audio, -1, 1) * 32767).astype(_np.int16)
+            buf = _io.BytesIO()
+            _wav.write(buf, SR, audio_int16)
+            return buf.getvalue()
+
+        except Exception as e:
+            logger.warning(f"sounddevice recording failed: {e}")
+            _ui_queue.put(("listening", False))
+            return b""
+
+    def _orb_execute_command(txt):
+        """Send command to backend /chat and return response."""
+        try:
+            import httpx as _hx
+            r = _hx.post(
+                f"{BACKEND_URL}/chat",
+                json={"message": txt, "agent_mode": True,
+                      "user_id": "orb", "session_id": "orb-standalone",
+                      "domain": "general"},
+                timeout=30
+            )
+            if r.status_code == 200:
+                return r.json().get("response","Done.")
+            return "Done."
+        except Exception:
+            return "Connection error."
+
+    def _orb_wake_loop():
+        """Always-on wake word listener running in background thread."""
+        try:
+            import speech_recognition as _sr
+        except ImportError:
+            logger.warning("speech_recognition not installed — orb wake word disabled. pip install SpeechRecognition")
+            return
+
+        recognizer = _sr.Recognizer()
+        recognizer.energy_threshold = 300
+        recognizer.dynamic_energy_threshold = True
+        mic = _sr.Microphone()
+
+        logger.info("Orb wake word listener started — say 'Hey Wisdom'")
+        _orb_speak("Wisdom is ready. Say Hey Wisdom to talk to me.")
+
+        with mic as source:
+            recognizer.adjust_for_ambient_noise(source, duration=1)
+
+        while _wake_active[0]:
+            try:
+                with mic as source:
+                    audio = recognizer.listen(source, timeout=None, phrase_time_limit=4)
+                try:
+                    text = recognizer.recognize_google(audio, language="en-IN").lower()
+                except Exception:
+                    continue
+
+                WAKE_WORDS = ["hey wisdom","wisdom","hey vision","hay wisdom",
+                              "a wisdom","give wisdom","aye wisdom","hi wisdom"]
+                if any(w in text for w in WAKE_WORDS):
+                    logger.info(f"Wake word detected: '{text}'")
+                    _ui_queue.put(("pulse", True))
+
+                    # Record command
+                    audio_bytes = _orb_record_command()
+                    if not audio_bytes:
+                        _orb_speak("I didn't catch that.")
+                        continue
+
+                    # Transcribe
+                    cmd = _orb_transcribe(audio_bytes)
+                    if not cmd:
+                        _orb_speak("I didn't catch that. Try again.")
+                        continue
+
+                    logger.info(f"Orb command: '{cmd}'")
+                    _ui_queue.put(("show_cmd", cmd))
+
+                    # Execute and speak response
+                    response = _orb_execute_command(cmd)
+                    _orb_speak(response)
+                    _ui_queue.put(("pulse", False))
+
+            except Exception as e:
+                logger.debug(f"Wake loop error: {e}")
+                time.sleep(0.5)
+
+    # Start wake loop in background
+    threading.Thread(target=_orb_wake_loop, daemon=True).start()
+
+    # ── Drag + click ──────────────────────────────────────────────────────
     state = {"moved": False, "sx": 0, "sy": 0, "ox": 0, "oy": 0}
 
     def on_press(e):
@@ -321,13 +536,39 @@ def _floating_orb_run_main_thread():
     canvas.bind("<B1-Motion>", on_drag)
     canvas.bind("<ButtonRelease-1>", on_release)
 
+    # ── Process UI queue from background threads ──────────────────────────
+    def _process_ui_queue():
+        try:
+            while True:
+                msg, val = _ui_queue.get_nowait()
+                if msg == "hide_orb":
+                    root.withdraw()
+                    _orb_visible[0] = False
+                elif msg == "show_orb":
+                    root.deiconify()
+                    root.attributes("-topmost", True)
+                    _orb_visible[0] = True
+                elif msg == "pulse":
+                    _set_orb_listening(val)
+                elif msg == "listening":
+                    _set_orb_listening(val)
+                elif msg == "show_cmd":
+                    canvas.itemconfig(orb_text, text="…")
+        except Exception:
+            pass
+        root.after(100, _process_ui_queue)
+
+    root.after(100, _process_ui_queue)
+
     def on_destroy():
+        _wake_active[0] = False
         close_panel()
         _FLOATING_ORB["window"] = None
     root.protocol("WM_DELETE_WINDOW", on_destroy)
 
     root.mainloop()
     _FLOATING_ORB["window"] = None
+
 
 
 def _floating_orb_show():
@@ -1199,6 +1440,75 @@ def laptop_action(action: str, params: dict) -> ActionResult:
             return ActionResult(success=True, output="Dragged")
         except Exception as e:
             return ActionResult(success=False, error=str(e))
+
+    # ── Triple click (select all text in a field) ─────────────
+    elif action == "triple_click":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        try:
+            x = params.get("x"); y = params.get("y")
+            if x and y:
+                pyautogui.click(x, y, clicks=3, interval=0.1)
+            else:
+                pyautogui.click(clicks=3, interval=0.1)
+            return ActionResult(success=True, output="Triple-clicked — text selected")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Hover (move cursor without clicking) ──────────────────
+    elif action == "hover":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        try:
+            x = params.get("x", 0); y = params.get("y", 0)
+            dur = params.get("duration", 0.4)
+            pyautogui.moveTo(x, y, duration=dur)
+            return ActionResult(success=True, output=f"Hovering at ({x},{y})")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Select text (click+drag from x1,y1 to x2,y2) ─────────
+    elif action == "select_text":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        try:
+            x1 = params.get("x1"); y1 = params.get("y1")
+            x2 = params.get("x2"); y2 = params.get("y2")
+            if x1 and y1 and x2 and y2:
+                pyautogui.moveTo(x1, y1, duration=0.2)
+                pyautogui.dragTo(x2, y2, duration=0.4, button="left")
+            else:
+                # Select all text in focused element
+                pyautogui.hotkey("ctrl", "a")
+            return ActionResult(success=True, output="Text selected")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Get current mouse position ────────────────────────────
+    elif action == "mouse_position":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        try:
+            pos = pyautogui.position()
+            return ActionResult(success=True, output=f"Cursor at ({pos.x}, {pos.y})")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+    # ── Middle click ──────────────────────────────────────────
+    elif action == "middle_click":
+        if not PYAUTOGUI_OK:
+            return ActionResult(success=False, error="pyautogui not installed")
+        try:
+            x = params.get("x"); y = params.get("y")
+            if x and y:
+                pyautogui.click(x, y, button="middle")
+            else:
+                pyautogui.click(button="middle")
+            return ActionResult(success=True, output="Middle-clicked")
+        except Exception as e:
+            return ActionResult(success=False, error=str(e))
+
+
 
     # ── Screenshot ────────────────────────────────────────────
     elif action == "screenshot":
