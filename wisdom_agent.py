@@ -49,7 +49,7 @@ def _load_env_file():
             key, _, val = line.partition("=")
             key = key.strip()
             val = val.strip().strip('"').strip("'")
-            if key and key not in os.environ:  # don't override real env vars
+            if key and key not in os.environ:
                 os.environ[key] = val
 _load_env_file()
 from fastapi.middleware.cors import CORSMiddleware
@@ -85,13 +85,53 @@ except ImportError:
     PYPERCLIP_OK = False
 
 # ── Config ────────────────────────────────────────────────────
-SECRET_KEY  = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
-PLATFORM    = platform.system()   # Windows / Darwin / Linux
+SECRET_KEY   = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
+PLATFORM     = platform.system()   # Windows / Darwin / Linux
 FRONTEND_URL = os.getenv("WISDOM_FRONTEND_URL", "https://wisdom-ai-99q1.onrender.com")
-ADB_PATH    = os.getenv("ADB_PATH", "adb")
+BACKEND_URL  = os.getenv("WISDOM_BACKEND_URL",  "https://wisdom-ai-99q1.onrender.com")
+ADB_PATH     = os.getenv("ADB_PATH", "adb")
 
 app = FastAPI(title="WISDOM Jarvis Agent", version="2.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+# ── Wisdom modules (lazy — graceful if missing) ───────────────
+def _try_import(mod):
+    try:
+        return __import__(mod)
+    except Exception as e:
+        print(f"⚠ {mod} not available: {e}")
+        return None
+
+_memory_db        = None
+_vision_module    = None
+_voice_biometrics = None
+_task_verifier    = None
+_command_learner  = None
+
+def _load_wisdom_modules():
+    global _memory_db, _vision_module, _voice_biometrics, _task_verifier, _command_learner
+    _memory_db        = _try_import("memory_db")
+    _vision_module    = _try_import("vision_module")
+    _voice_biometrics = _try_import("voice_biometrics")
+    _task_verifier    = _try_import("task_verifier")
+    _command_learner  = _try_import("command_learner")
+    if _memory_db:
+        print("   Memory DB    : ✓ persistent learning active")
+    if _vision_module:
+        _vision_module.start(cam_index=0, enable_screen=True)
+        print("   Vision       : ✓ camera + screen awareness active")
+    if _voice_biometrics:
+        profiles = _voice_biometrics.list_profiles()
+        if profiles:
+            print(f"   Biometrics   : ✓ {len(profiles)} voice profile(s) enrolled")
+        else:
+            print("   Biometrics   : ⚠ no profiles enrolled — run enroll_voice('YourName', role='owner')")
+    if _task_verifier:
+        print("   Task verifier: ✓ visual verification + self-correction active")
+    if _command_learner:
+        print("   Cmd learner  : ✓ adaptive command learning active")
+
+
 
 # ── Live Progress Streaming ──────────────────────────────────────
 # During long autonomous runs (build_from_source / deploy_project / etc),
@@ -5057,9 +5097,90 @@ def health():
 def execute_action(req: ActionRequest, x_secret: str = Header(None)):
     verify_secret(x_secret)
     _task_log.append({"time": time.time(), "action": req.action, "device": req.device})
+
     if req.device == "phone":
         return phone_action(req.action, req.params)
-    return laptop_action(req.action, req.params)
+
+    # ── Log to memory DB ───────────────────────────────────────────────────
+    cmd_id = None
+    if _memory_db:
+        try:
+            cmd_id = _memory_db.log_command(
+                raw_text       = req.params.get("_raw_text", req.action),
+                interpreted_as = req.action,
+                action_taken   = req.action,
+                action_params  = req.params,
+                session_id     = req.params.get("session_id", "agent"),
+            )
+        except Exception:
+            pass
+
+    # ── Visual verification for click/UI actions ───────────────────────────
+    VERIFY_ACTIONS = {"click", "double_click", "right_click", "type_text",
+                      "open_app", "open_url", "keyboard_shortcut", "drag",
+                      "scroll_page", "triple_click"}
+
+    if _task_verifier and req.action in VERIFY_ACTIONS:
+        executor = _task_verifier.TaskExecutor(memory_log=True)
+        element  = req.params.get("element_description", "")
+
+        # Store action for "not yet" retry support
+        action_snapshot = (req.action, dict(req.params))
+        def _action_fn():
+            laptop_action(*action_snapshot)
+
+        task_desc = req.params.get("_task_desc",
+                    f"{req.action} {json.dumps(req.params)[:80]}")
+
+        verify_result = executor.execute(
+            task_desc       = task_desc,
+            action_fn       = _action_fn,
+            verify          = True,
+            element_to_find = element,
+            wait_after      = 1.0,
+        )
+
+        if _task_verifier:
+            _task_verifier.set_last_task(task_desc, _action_fn, element)
+
+        success = verify_result.get("success", False)
+
+        if cmd_id and _memory_db:
+            try:
+                _memory_db.update_command_outcome(cmd_id, success=success)
+            except Exception:
+                pass
+
+        if success:
+            return ActionResult(success=True,
+                                output=verify_result.get("final_reason", "Done."))
+        else:
+            return ActionResult(success=False,
+                                error=verify_result.get("final_reason", "Task failed."))
+
+    # ── Standard execution (non-UI or verifier not loaded) ────────────────
+    result = laptop_action(req.action, req.params)
+
+    if cmd_id and _memory_db:
+        try:
+            _memory_db.update_command_outcome(
+                cmd_id,
+                success        = result.success,
+                failure_reason = result.error,
+            )
+        except Exception:
+            pass
+
+    # Observe volume changes for preference learning
+    if req.action == "set_volume" and result.success and _memory_db:
+        try:
+            vol = req.params.get("value")
+            if vol is not None:
+                _memory_db.observe_volume_change(int(vol))
+        except Exception:
+            pass
+
+    return result
 
 @app.post("/task")
 def execute_task_route(req: TaskRequest, x_secret: str = Header(None)):
@@ -5265,6 +5386,121 @@ def start_ngrok():
         print(f"\n⚠  ngrok failed: {e} — running locally at http://localhost:8765")
 
 
+
+# ═══════════════════════════════════════════════════════════════════════════
+# WISDOM INTELLIGENCE ENDPOINTS
+# ═══════════════════════════════════════════════════════════════════════════
+
+class EnrollRequest(BaseModel):
+    name:    str
+    role:    str = "family"   # owner | family | friend | blocked
+    n_clips: int = 3
+
+@app.post("/enroll_voice")
+async def enroll_voice_endpoint(req: EnrollRequest):
+    """
+    Enroll a new voice profile interactively.
+    Starts the mic recording flow in the terminal.
+    """
+    if not _voice_biometrics:
+        raise HTTPException(503, "voice_biometrics module not loaded")
+    threading.Thread(
+        target=_voice_biometrics.interactive_enroll,
+        args=(req.name, req.role, req.n_clips),
+        daemon=True,
+    ).start()
+    return {"status": "started", "message": f"Enrollment for '{req.name}' started in terminal"}
+
+
+@app.get("/voice_profiles")
+async def list_voice_profiles():
+    """List all enrolled voice profiles."""
+    if not _voice_biometrics:
+        return {"profiles": [], "error": "biometrics not loaded"}
+    return {"profiles": _voice_biometrics.list_profiles()}
+
+
+@app.delete("/voice_profiles/{name}")
+async def delete_voice_profile(name: str):
+    """Remove a voice profile."""
+    if not _voice_biometrics:
+        raise HTTPException(503, "biometrics not loaded")
+    ok = _voice_biometrics.delete_profile(name)
+    return {"deleted": ok, "name": name}
+
+
+class VisionQueryRequest(BaseModel):
+    question: str = ""
+    watch:    str = ""   # object name to watch for
+    stop_watch: str = ""
+
+@app.post("/vision/query")
+async def vision_query(req: VisionQueryRequest):
+    """
+    Ask Wisdom what it sees (camera + screen combined).
+    Question examples: 'what am I doing', 'what's on my desk', 'describe my screen'
+    """
+    if not _vision_module:
+        raise HTTPException(503, "vision_module not loaded")
+    if req.watch:
+        result = _vision_module.watch_for(req.watch)
+        return {"response": result}
+    if req.stop_watch:
+        result = _vision_module.stop_watching(req.stop_watch)
+        return {"response": result}
+    result = _vision_module.on_demand_analysis(req.question)
+    return {"response": result}
+
+
+@app.get("/vision/context")
+async def vision_context():
+    """Get current vision context (objects, activity, screen)."""
+    if not _vision_module:
+        return {"context": "vision not loaded"}
+    return {
+        "context":    _vision_module.get_current_context(),
+        "objects":    _vision_module._state.get("last_objects", []),
+        "activity":   _vision_module._state.get("last_activity", ""),
+        "screen":     _vision_module._state.get("last_screen", ""),
+        "at_desk":    _vision_module._state.get("user_at_desk"),
+        "alerts":     _vision_module.get_pending_alerts(),
+    }
+
+
+@app.get("/memory/stats")
+async def memory_stats():
+    """Get learning database statistics."""
+    if not _memory_db:
+        return {"error": "memory_db not loaded"}
+    return _memory_db.get_stats()
+
+
+@app.get("/memory/context")
+async def memory_context():
+    """Get the personalised context block for this user."""
+    if not _memory_db:
+        return {"context": ""}
+    return {"context": _memory_db.get_context_block()}
+
+
+@app.post("/memory/export_finetune")
+async def export_finetune():
+    """Export fine-tuning data accumulated since last export."""
+    if not _command_learner:
+        raise HTTPException(503, "command_learner not loaded")
+    n = _command_learner.run_weekly_export()
+    return {"exported": n}
+
+
+@app.get("/task/history")
+async def task_history(query: str = ""):
+    """Get history of past task attempts for debugging."""
+    if not _memory_db:
+        return {"history": []}
+    history = _memory_db.get_task_history(query or "click", limit=10)
+    return {"history": history}
+
+
 if __name__ == "__main__":
     print(f"\n🤖 WISDOM Jarvis Agent starting...")
     print(f"   Platform  : {PLATFORM}")
@@ -5272,17 +5508,20 @@ if __name__ == "__main__":
     print(f"   Monitoring : {'✓' if PSUTIL_OK else '✗  pip install psutil'}")
     print(f"   Clipboard  : {'✓' if PYPERCLIP_OK else '✗  pip install pyperclip'}")
 
+    # Load all Wisdom intelligence modules
+    _load_wisdom_modules()
+
     # Check phone
     ok, out = adb(["devices"])
     print(f"   Phone (ADB): {'✓ connected' if 'device' in out else '✗  run: adb connect <phone-ip>:5555'}")
 
     threading.Thread(target=start_ngrok, daemon=True).start()
 
-    # Floating orb — tkinter circle runs fine in a background thread on Windows
+    # Floating orb — always-on, no button click needed
     if os.getenv("WISDOM_FLOATING_ORB", "1") != "0":
         try:
             _floating_orb_show()
-            print("   Floating orb: ✓ started (set WISDOM_FLOATING_ORB=0 to disable)")
+            print("   Floating orb: ✓ started — say 'Hey Wisdom' anytime")
         except Exception as e:
             print(f"   Floating orb: ✗ {e}")
 
