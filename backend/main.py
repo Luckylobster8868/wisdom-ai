@@ -27,6 +27,15 @@ async def lifespan(app: FastAPI):
     for w in validate_config(): logger.warning(f"Config warning: {w}")
     app.state.pipeline = SentientPipelineV2()
     logger.info("Pipeline ready — True Textbook AI online.")
+
+    # Start autonomous self-learning on Render (no laptop/GPU needed)
+    try:
+        from auto_learner import start_background_learning
+        start_background_learning()
+        logger.info("Auto-learner started — scraping web every 6h for training data")
+    except Exception as e:
+        logger.warning(f"Auto-learner not started: {e}")
+
     yield
 
 app = FastAPI(
