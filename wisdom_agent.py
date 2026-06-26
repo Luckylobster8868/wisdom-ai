@@ -5387,14 +5387,321 @@ def start_ngrok():
 
 
 
+AGENT_PORT = int(os.getenv("AGENT_PORT", "8765"))
+
 # ═══════════════════════════════════════════════════════════════════════════
-# WISDOM INTELLIGENCE ENDPOINTS
+# JARVIS HUD ENDPOINTS
 # ═══════════════════════════════════════════════════════════════════════════
+
+from fastapi.responses import HTMLResponse
+
+@app.get("/hud", response_class=HTMLResponse)
+def serve_hud():
+    """Serve the JARVIS HUD dashboard HTML."""
+    try:
+        from jarvis_hud import HUD_HTML
+        return HTMLResponse(content=HUD_HTML)
+    except Exception as e:
+        return HTMLResponse(content=f"<h1>HUD Error: {e}</h1>")
+
+
+@app.get("/hud/data")
+def hud_data():
+    """Return ALL live data for the HUD — system, finance, news, tasks, space, AI stats."""
+    import concurrent.futures
+    from startup_greeting import get_briefing_data, _get_news, _get_weather
+    from datetime import datetime
+
+    result = {}
+
+    def _base():
+        try:
+            return get_briefing_data()
+        except Exception:
+            return {}
+
+    def _system():
+        try:
+            import psutil
+            cpu   = psutil.cpu_percent(interval=0.3)
+            ram   = psutil.virtual_memory()
+            disk  = psutil.disk_usage("/")
+            bat   = psutil.sensors_battery()
+            net   = psutil.net_io_counters()
+            return {
+                "cpu_pct":    cpu,
+                "ram_pct":    round(ram.percent, 1),
+                "ram_used_gb": round(ram.used / 1e9, 1),
+                "ram_total_gb": round(ram.total / 1e9, 1),
+                "disk_pct":   round(disk.percent, 1),
+                "disk_free_gb": round(disk.free / 1e9, 1),
+                "battery_pct": round(bat.percent) if bat else None,
+                "battery_charging": bat.power_plugged if bat else None,
+                "net_sent_mb": round(net.bytes_sent / 1e6, 1),
+                "net_recv_mb": round(net.bytes_recv / 1e6, 1),
+            }
+        except Exception as e:
+            return {"error": str(e)}
+
+    def _finance():
+        try:
+            if not HTTPX_OK:
+                return {}
+            data = {}
+            # CoinGecko — free, no API key
+            r = httpx.get(
+                "https://api.coingecko.com/api/v3/simple/price",
+                params={"ids": "bitcoin,ethereum", "vs_currencies": "usd,inr"},
+                timeout=8,
+            )
+            if r.status_code == 200:
+                cg = r.json()
+                data["btc_usd"]  = cg.get("bitcoin", {}).get("usd")
+                data["btc_inr"]  = cg.get("bitcoin", {}).get("inr")
+                data["eth_usd"]  = cg.get("ethereum", {}).get("usd")
+
+            # USD/INR — exchangerate-api (free)
+            r2 = httpx.get(
+                "https://open.er-api.com/v6/latest/USD",
+                timeout=8,
+            )
+            if r2.status_code == 200:
+                d = r2.json()
+                data["usd_inr"] = round(d.get("rates", {}).get("INR", 0), 2)
+
+            # NSE India (Sensex/Nifty via Yahoo Finance unofficial)
+            try:
+                r3 = httpx.get(
+                    "https://query1.finance.yahoo.com/v8/finance/chart/%5EBSESN",
+                    params={"interval": "1d", "range": "1d"},
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=8,
+                )
+                if r3.status_code == 200:
+                    meta = r3.json()["chart"]["result"][0]["meta"]
+                    data["sensex"] = round(meta.get("regularMarketPrice", 0))
+                    data["sensex_prev"] = round(meta.get("previousClose", 0))
+                    data["sensex_chg_pct"] = round(
+                        (data["sensex"] - data["sensex_prev"]) / data["sensex_prev"] * 100, 2
+                    ) if data.get("sensex_prev") else None
+            except Exception:
+                pass
+
+            try:
+                r4 = httpx.get(
+                    "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI",
+                    params={"interval": "1d", "range": "1d"},
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=8,
+                )
+                if r4.status_code == 200:
+                    meta = r4.json()["chart"]["result"][0]["meta"]
+                    data["nifty"] = round(meta.get("regularMarketPrice", 0))
+                    data["nifty_chg_pct"] = round(
+                        (meta.get("regularMarketPrice", 0) - meta.get("previousClose", 1))
+                        / meta.get("previousClose", 1) * 100, 2
+                    )
+            except Exception:
+                pass
+
+            return data
+        except Exception as e:
+            return {"error": str(e)}
+
+    def _space():
+        try:
+            if not HTTPX_OK:
+                return {}
+            data = {}
+            # Next rocket launches — Launch Library 2 (free)
+            r = httpx.get(
+                "https://lldev.thespacedevs.com/2.2.0/launch/upcoming/",
+                params={"limit": 3, "format": "json"},
+                timeout=8,
+            )
+            if r.status_code == 200:
+                launches = r.json().get("results", [])
+                data["launches"] = [
+                    {
+                        "name": l.get("name", ""),
+                        "date": l.get("net", "")[:16].replace("T", " "),
+                        "provider": l.get("launch_service_provider", {}).get("name", ""),
+                    }
+                    for l in launches[:3]
+                ]
+
+            # ISS position
+            try:
+                r2 = httpx.get("http://api.open-notify.org/iss-now.json", timeout=6)
+                if r2.status_code == 200:
+                    pos = r2.json().get("iss_position", {})
+                    data["iss_lat"] = pos.get("latitude")
+                    data["iss_lon"] = pos.get("longitude")
+                    # People in space
+                    r3 = httpx.get("http://api.open-notify.org/astros.json", timeout=6)
+                    if r3.status_code == 200:
+                        data["people_in_space"] = r3.json().get("number", 0)
+            except Exception:
+                pass
+
+            return data
+        except Exception as e:
+            return {"error": str(e)}
+
+    def _github():
+        try:
+            if not HTTPX_OK:
+                return {}
+            token = os.getenv("GITHUB_TOKEN", "")
+            repo  = os.getenv("GH_REPO", "")
+            if not token or not repo:
+                return {}
+            h = {"Authorization": f"token {token}", "User-Agent": "WisdomAI/2.0"}
+            # Recent commits
+            r = httpx.get(
+                f"https://api.github.com/repos/{repo}/commits",
+                params={"per_page": 5},
+                headers=h, timeout=8,
+            )
+            commits = []
+            if r.status_code == 200:
+                for c in r.json()[:5]:
+                    commits.append({
+                        "msg":    c["commit"]["message"].split("\n")[0][:60],
+                        "author": c["commit"]["author"]["name"],
+                        "date":   c["commit"]["author"]["date"][:10],
+                    })
+            # Open issues
+            r2 = httpx.get(
+                f"https://api.github.com/repos/{repo}/issues",
+                params={"state": "open", "per_page": 3},
+                headers=h, timeout=8,
+            )
+            issues = []
+            if r2.status_code == 200:
+                for i in r2.json()[:3]:
+                    issues.append({"title": i["title"][:60], "number": i["number"]})
+            return {"commits": commits, "open_issues": issues}
+        except Exception as e:
+            return {"error": str(e)}
+
+    def _render_status():
+        try:
+            if not HTTPX_OK:
+                return {"online": None}
+            backend = os.getenv("WISDOM_BACKEND_URL", "https://wisdom-ai-99q1.onrender.com")
+            r = httpx.get(f"{backend}/health", timeout=8)
+            return {
+                "online":  r.status_code == 200,
+                "latency": r.elapsed.microseconds // 1000,
+            }
+        except Exception:
+            return {"online": False, "latency": None}
+
+    def _wisdom_stats():
+        try:
+            from memory_db import get_stats, get_activity_summary
+            stats    = get_stats()
+            activity = get_activity_summary(days=1)
+            return {**stats, "activity_today": activity}
+        except Exception:
+            return {}
+
+    def _weather_forecast():
+        try:
+            if not HTTPX_OK:
+                return []
+            city    = os.getenv("WISDOM_USER_CITY", "Nagaur")
+            wkey    = os.getenv("OPENWEATHER_API_KEY", "")
+            if not wkey:
+                return []
+            r = httpx.get(
+                "https://api.openweathermap.org/data/2.5/forecast",
+                params={"q": f"{city},IN", "appid": wkey,
+                        "units": "metric", "cnt": "24"},
+                timeout=8,
+            )
+            if r.status_code != 200:
+                return []
+            items = r.json().get("list", [])
+            # One entry per day
+            seen_days = set()
+            forecast  = []
+            for item in items:
+                date = item["dt_txt"][:10]
+                if date not in seen_days and len(forecast) < 5:
+                    seen_days.add(date)
+                    forecast.append({
+                        "date":  datetime.strptime(date, "%Y-%m-%d").strftime("%a %d"),
+                        "temp":  round(item["main"]["temp"]),
+                        "feels": round(item["main"]["feels_like"]),
+                        "desc":  item["weather"][0]["description"],
+                        "humidity": item["main"]["humidity"],
+                    })
+            return forecast[1:]   # skip today, return next 4 days
+        except Exception:
+            return []
+
+    def _quote():
+        try:
+            if not HTTPX_OK:
+                return {}
+            r = httpx.get("https://zenquotes.io/api/random", timeout=6)
+            if r.status_code == 200:
+                q = r.json()[0]
+                return {"text": q.get("q", ""), "author": q.get("a", "")}
+        except Exception:
+            pass
+        return {"text": "The only way to do great work is to love what you do.", "author": "Steve Jobs"}
+
+    # Run all data fetches in parallel
+    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+        f_base     = ex.submit(_base)
+        f_system   = ex.submit(_system)
+        f_finance  = ex.submit(_finance)
+        f_space    = ex.submit(_space)
+        f_github   = ex.submit(_github)
+        f_render   = ex.submit(_render_status)
+        f_wisdom   = ex.submit(_wisdom_stats)
+        f_forecast = ex.submit(_weather_forecast)
+        f_quote    = ex.submit(_quote)
+
+    base = f_base.result()
+    result = {
+        **base,
+        "system":    f_system.result(),
+        "finance":   f_finance.result(),
+        "space":     f_space.result(),
+        "github":    f_github.result(),
+        "render":    f_render.result(),
+        "wisdom_stats": f_wisdom.result(),
+        "forecast":  f_forecast.result(),
+        "quote":     f_quote.result(),
+        "agent_port": AGENT_PORT,
+        "ts": datetime.now().isoformat(),
+    }
+    return result
+
+
+@app.get("/admin/learning_stats")
+def learning_stats():
+    """Return auto-learner statistics."""
+    try:
+        from auto_learner import get_stats
+        return get_stats()
+    except Exception as e:
+        return {"error": str(e)}
+
 
 class EnrollRequest(BaseModel):
     name:    str
-    role:    str = "family"   # owner | family | friend | blocked
+    role:    str = "family"
     n_clips: int = 3
+
+class VisionQueryRequest(BaseModel):
+    question:   str = ""
+    watch:      str = ""
+    stop_watch: str = ""
 
 @app.post("/enroll_voice")
 async def enroll_voice_endpoint(req: EnrollRequest):
@@ -5428,11 +5735,6 @@ async def delete_voice_profile(name: str):
     ok = _voice_biometrics.delete_profile(name)
     return {"deleted": ok, "name": name}
 
-
-class VisionQueryRequest(BaseModel):
-    question: str = ""
-    watch:    str = ""   # object name to watch for
-    stop_watch: str = ""
 
 @app.post("/vision/query")
 async def vision_query(req: VisionQueryRequest):
@@ -5525,5 +5827,22 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"   Floating orb: ✗ {e}")
 
+    # Register HUD global hotkey Ctrl+Alt+H
+    try:
+        from jarvis_hud import register_global_hotkey
+        threading.Thread(target=register_global_hotkey, daemon=True).start()
+    except Exception:
+        pass
+
+    # Startup greeting + HUD (runs in background after 3s)
+    try:
+        from startup_greeting import run_startup_briefing
+        run_startup_briefing(open_hud=True)
+        print("   Startup briefing: ✓ scheduled (speaks in 3s)")
+    except Exception as e:
+        print(f"   Startup briefing: ✗ {e}")
+
     time.sleep(2)
-    uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning")
+    print(f"\n   HUD available at: http://localhost:{AGENT_PORT}/hud")
+    print(f"   Toggle HUD: Ctrl+Alt+H\n")
+    uvicorn.run(app, host="0.0.0.0", port=AGENT_PORT, log_level="warning")
