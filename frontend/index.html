@@ -245,6 +245,16 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .icard:hover{border-color:var(--border2)}
 .icard img{width:100%;height:90px;object-fit:cover;display:block;background:var(--surface2)}
 .icap{padding:4px 6px;font-size:9px;color:var(--text3);font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:var(--surface2)}
+.aigen-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin:12px 0}
+.aigen-card{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--surface)}
+.aigen-card img{width:100%;display:block;cursor:zoom-in}
+.aigen-card img:hover{opacity:.92}
+.aigen-actions{display:flex;gap:6px;padding:8px 10px;background:var(--surface2);flex-wrap:wrap}
+.aigen-btn{padding:5px 10px;border-radius:6px;font-size:11px;cursor:pointer;border:1px solid var(--border);background:var(--surface);color:var(--text2);text-decoration:none;display:inline-flex;align-items:center;gap:4px}
+.aigen-btn:hover{background:var(--border);color:var(--text)}
+.aigen-btn.canva{background:#7d2ae8;border-color:#7d2ae8;color:#fff}
+.aigen-btn.canva:hover{background:#6a24c4}
+.aigen-meta{padding:4px 10px 8px;font-size:10px;color:var(--text3);font-family:var(--mono)}
 .lightbox{position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:9999;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px}
 .lightbox img{max-width:90vw;max-height:80vh;object-fit:contain;border-radius:8px}
 .lbcap{color:var(--text3);font-size:11px;font-family:var(--mono)}
@@ -1332,7 +1342,17 @@ function addAI(data){
     bub.appendChild(g);
   }
 
-  // ── THINKING STEPS (code generation / agent steps) ──────────────
+  // ── AI Generated Images (image_b64 from /images/* endpoints) ─────
+  // Renders with Download + Open in Canva + Upscale buttons
+  if(data.generated_images?.length > 0){
+    renderAIImages(bub, data.generated_images, {
+      title:       data.gen_title || data.title || "Generated Image",
+      style:       data.gen_style || "",
+      design_type: data.gen_design_type || "poster",
+    });
+  }
+
+
   // Rendered before the file cards, animated progressively
   if(data.thinking_steps && data.thinking_steps.length > 0){
     const stepsWrap = document.createElement("div");
@@ -1452,6 +1472,147 @@ function showLightbox(url,title,source){
   const i=document.createElement("img");i.src=url;i.alt=title||"";
   const cap=document.createElement("div");cap.className="lbcap";cap.textContent=[title,source].filter(Boolean).join(" · ");
   lb.appendChild(c);lb.appendChild(i);lb.appendChild(cap);document.body.appendChild(lb);
+}
+
+// ── AI Generated Image Cards ──────────────────────────────
+// Renders image_b64 results from /images/generate and /images/design
+// with Download, Open in Canva, Zoom buttons.
+
+function renderAIImages(container, imageResults, meta){
+  if(!imageResults || !imageResults.length) return;
+  const grid = document.createElement("div");
+  grid.className = "aigen-grid";
+
+  imageResults.forEach((img, idx) => {
+    if(!img || !img.image_b64) return;
+
+    const b64   = img.image_b64;
+    const mime  = "image/jpeg";
+    const dataUrl = `data:${mime};base64,${b64}`;
+    const title   = meta?.title || `Generated ${idx+1}`;
+    const style   = meta?.style || "";
+    const provider= img.provider || "";
+
+    const card = document.createElement("div");
+    card.className = "aigen-card";
+
+    // Image
+    const imgEl = document.createElement("img");
+    imgEl.src    = dataUrl;
+    imgEl.alt    = title;
+    imgEl.loading = "lazy";
+    imgEl.onclick = () => showLightbox(dataUrl, title, `${style} · ${provider}`);
+    card.appendChild(imgEl);
+
+    // Action buttons
+    const actions = document.createElement("div");
+    actions.className = "aigen-actions";
+
+    // Download button
+    const dlBtn = document.createElement("a");
+    dlBtn.className = "aigen-btn";
+    dlBtn.textContent = "↓ Download";
+    dlBtn.href     = dataUrl;
+    dlBtn.download = `wisdom_${title.replace(/\s+/g,"_")}_${idx+1}.jpg`;
+    actions.appendChild(dlBtn);
+
+    // Open in Canva button
+    const canvaBtn = document.createElement("button");
+    canvaBtn.className   = "aigen-btn canva";
+    canvaBtn.textContent = "✦ Open in Canva";
+    canvaBtn.onclick = async () => {
+      canvaBtn.textContent = "Sending...";
+      canvaBtn.disabled    = true;
+      try {
+        const designType = meta?.design_type || _guessDesignType(style);
+        const r    = await fetch(`${API}/images/send_to_canva`, {
+          method:  "POST",
+          headers: {"Content-Type":"application/json"},
+          body:    JSON.stringify({
+            image_b64:   b64,
+            design_type: designType,
+            title:       title,
+          })
+        });
+        const data = await r.json();
+        if(data.edit_url){
+          // Open Canva editor directly
+          window.open(data.edit_url, "_blank");
+          canvaBtn.textContent = "✓ Opened in Canva";
+        } else if(data.fallback_url){
+          // Not connected — open Canva with right size + show toast
+          showToast("Canva not connected — opening Canva. Upload the downloaded image as background.");
+          dlBtn.click();   // auto-download
+          setTimeout(() => window.open(data.fallback_url, "_blank"), 500);
+          canvaBtn.textContent = "↗ Canva (manual)";
+        } else {
+          showToast(data.message || data.error || "Canva send failed");
+          canvaBtn.textContent = "✦ Open in Canva";
+          canvaBtn.disabled    = false;
+        }
+      } catch(e) {
+        showToast("Canva error: " + e.message);
+        canvaBtn.textContent = "✦ Open in Canva";
+        canvaBtn.disabled    = false;
+      }
+    };
+    actions.appendChild(canvaBtn);
+
+    // Edit/Upscale button
+    const editBtn = document.createElement("button");
+    editBtn.className   = "aigen-btn";
+    editBtn.textContent = "⟳ Upscale 4x";
+    editBtn.onclick = async () => {
+      editBtn.textContent = "Upscaling...";
+      editBtn.disabled    = true;
+      try {
+        const r = await fetch(`${API}/images/upscale`, {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body: JSON.stringify({image_b64: b64, scale: 4})
+        });
+        const data = await r.json();
+        if(data.image_b64){
+          const upUrl = `data:image/jpeg;base64,${data.image_b64}`;
+          imgEl.src   = upUrl;
+          dlBtn.href  = upUrl;
+          editBtn.textContent = "✓ Upscaled";
+          showToast("Image upscaled to 4x resolution");
+        } else {
+          showToast(data.error || "Upscale failed — check FAL_KEY in .env");
+          editBtn.textContent = "⟳ Upscale 4x";
+          editBtn.disabled    = false;
+        }
+      } catch(e){
+        showToast("Upscale error: " + e.message);
+        editBtn.textContent = "⟳ Upscale 4x";
+        editBtn.disabled    = false;
+      }
+    };
+    actions.appendChild(editBtn);
+    card.appendChild(actions);
+
+    // Meta info
+    if(provider || img.elapsed_s){
+      const metaEl = document.createElement("div");
+      metaEl.className   = "aigen-meta";
+      metaEl.textContent = [provider, img.elapsed_s ? `${img.elapsed_s}s` : ""].filter(Boolean).join(" · ");
+      card.appendChild(metaEl);
+    }
+
+    grid.appendChild(card);
+  });
+
+  container.appendChild(grid);
+}
+
+function _guessDesignType(style){
+  if(!style) return "poster";
+  const s = style.toLowerCase();
+  if(s.includes("logo"))       return "logo";
+  if(s.includes("banner"))     return "banner";
+  if(s.includes("backdrop"))   return "backdrop";
+  if(s.includes("invitation")) return "invitation";
+  return "poster";
 }
 
 // ── TYPING / PROGRESS STEPS ──────────────────────────────
@@ -1731,6 +1892,108 @@ async function sendMessage(){
 
   loading=true;btn.disabled=true;box.value="";box.style.height="auto";
   const _needsSearch = /latest|news|today|current|trending|weather|price|stock|who is|what happened|recent/i.test(txt);
+
+  // ── Image generation intercept ─────────────────────────────────────────
+  // Detect image/design requests and route to /images/* endpoints directly
+  const _imgGenSignals = /\b(generate|create|make|draw|paint|design|illustrate)\b.*\b(image|photo|picture|tasveer|logo|poster|banner|backdrop|invitation|flyer|certificate)\b|\b(image|photo|picture|tasveer)\s*(of|banao|bana|karo)|ghibli|anime.*convert|style.*transfer/i;
+  const _imgEditSignals = /\b(ghibli|anime|painting|watercolor|pencil|3d)\s*(mein|style|convert|karo|transform)\b/i;
+
+  if(_imgGenSignals.test(txt)){
+    addUser(txt);
+    showTyping(false, txt);
+
+    // Extract count ("generate 4 images" -> 4)
+    const countM = txt.match(/\b(\d+)\s*(?:image|photo|tasveer)s?\b/i);
+    const count  = countM ? Math.min(parseInt(countM[1]), 8) : 1;
+
+    // Detect design type
+    const isDesign = /\b(logo|poster|banner|backdrop|invitation|flyer|certificate)\b/i.test(txt);
+    const designM  = txt.match(/\b(logo|poster|banner|backdrop|invitation|flyer|certificate)\b/i);
+    const designType = designM ? designM[1].toLowerCase() : "poster";
+
+    // Detect style transfer
+    const isStyleTransfer = /\b(ghibli|anime|painting|watercolor|pencil|3d)\s*(mein|style|convert|karo|transform|banana|bana)\b/i.test(txt);
+    const styleM = txt.match(/\b(ghibli|anime|painting|watercolor|pencil|3d)\b/i);
+    const targetStyle = styleM ? styleM[1].toLowerCase() : null;
+
+    try{
+      let endpoint, payload;
+
+      if(isDesign){
+        // Design generation (logos, posters, banners with correct text)
+        const titleM = txt.match(/(?:named?|called?|titled?)\s+"?([^"]+)"?/i);
+        endpoint = `${API}/images/design`;
+        payload  = {
+          design_type: designType,
+          title:       titleM ? titleM[1] : txt.replace(/make|create|design|generate|a |an /gi,"").trim().slice(0,80),
+          theme:       txt,
+          style:       /tech|digital|futuristic/i.test(txt) ? "tech"
+                     : /elegant|luxury|premium/i.test(txt)  ? "elegant"
+                     : /minimal|clean|simple/i.test(txt)    ? "minimal"
+                     : /bold|impact/i.test(txt)             ? "bold" : "modern",
+          count:       Math.min(count, 4),
+          width:       designType==="banner" ? 1500 : designType==="backdrop" ? 1920 : 1024,
+          height:      designType==="banner" ? 500  : designType==="backdrop" ? 1080 : 1024,
+        };
+      } else if(isStyleTransfer && imgB64){
+        // Style transfer on uploaded image
+        endpoint = `${API}/images/style_transfer`;
+        payload  = {
+          image_b64:         imgB64,
+          target_style:      targetStyle || "anime",
+          preserve_identity: true,
+        };
+      } else {
+        // Regular image generation
+        const styleDetect = /\b(photo|painting|watercolor|pencil|anime|ghibli|3d|concept|portrait)\b/i.exec(txt);
+        endpoint = `${API}/images/generate`;
+        payload  = {
+          prompt:  txt,
+          style:   styleDetect ? styleDetect[1].toLowerCase() : null,
+          count:   count,
+          quality: /high|detailed|professional|ultra|best/i.test(txt) ? "ultra"
+                 : /fast|quick|preview/i.test(txt) ? "fast" : "high",
+        };
+      }
+
+      const res    = await fetch(endpoint, {method:"POST",
+        headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload),
+        signal:AbortSignal.timeout(180000)});
+      rmTyping();
+      const data   = await res.json();
+      const imgs   = data.images?.filter(i=>i?.image_b64) || [];
+      const count_ = imgs.length;
+
+      const responseText = count_ > 0
+        ? `Generated ${count_} image${count_>1?"s":""} — style: ${data.style||designType}. ${isDesign?"Use ✦ Open in Canva to edit text, logos, and details on top.":""}`
+        : (data.error || "Image generation failed — check your API keys in .env");
+
+      addAI({
+        response:           responseText,
+        generated_images:   imgs,
+        gen_title:          data.title || txt.slice(0,60),
+        gen_style:          data.style || designType,
+        gen_design_type:    designType,
+        verified:           true,
+        verification_score: 1,
+        revision_count:     0,
+        latency_ms:         0,
+        memory_hits:        0,
+        layer_timings:      {},
+      });
+      _ttsSpeak(responseText);
+
+    } catch(e) {
+      rmTyping();
+      addAI({response:`Image generation error: ${e.message}`,
+        verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
+    }
+    if(imgB64){imgClear();}
+    loading=false; btn.disabled=false; box.focus();
+    return;
+  }
+  // ── End image generation intercept ────────────────────────────────────
+
   addUser(txt);showTyping(_needsSearch, txt);
   history.push({role:"user",content:txt});
   const _last=txt, body=buildBody(txt);
@@ -1742,6 +2005,7 @@ async function sendMessage(){
     }else{
       const data=await res.json();data._userMsg=_last;
     // Render AI bubble, then stream the text word-by-word
+
     addAI(data);
     if(data.response && !data.blocked){
       // Find the last AI bubble text container and stream into it
@@ -4757,92 +5021,6 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
 </script>
 
 
-<script>
-// ── Draggable Wisdom Orb ──────────────────────────────────────────────
-// Lets the user reposition the floating orb anywhere on screen so it
-// never sits on top of content they're working with. Position persists
-// across sessions via localStorage.
-(function(){
-  const orb = document.getElementById('jOrb');
-  if(!orb) return;
-
-  const STORAGE_KEY = 'wisdom_orb_pos';
-  const DRAG_THRESHOLD = 6; // px — below this, treat as a click not a drag
-
-  // Restore saved position (overrides default bottom/right CSS placement)
-  try{
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-    if(saved && typeof saved.left === 'number' && typeof saved.top === 'number'){
-      applyPosition(saved.left, saved.top);
-    }
-  }catch(e){}
-
-  function applyPosition(left, top){
-    const w = orb.offsetWidth || 52;
-    const h = orb.offsetHeight || 52;
-    const maxLeft = window.innerWidth  - w - 4;
-    const maxTop  = window.innerHeight - h - 4;
-    left = Math.max(4, Math.min(left, maxLeft));
-    top  = Math.max(4, Math.min(top,  maxTop));
-    orb.style.left   = left + 'px';
-    orb.style.top    = top  + 'px';
-    orb.style.right  = 'auto';
-    orb.style.bottom = 'auto';
-  }
-
-  let startX, startY, startLeft, startTop, dragging = false, moved = false;
-
-  function pointerDown(e){
-    const p = e.touches ? e.touches[0] : e;
-    const rect = orb.getBoundingClientRect();
-    startX = p.clientX; startY = p.clientY;
-    startLeft = rect.left; startTop = rect.top;
-    dragging = true; moved = false;
-    orb.classList.add('dragging');
-    document.addEventListener('mousemove', pointerMove);
-    document.addEventListener('mouseup', pointerUp);
-    document.addEventListener('touchmove', pointerMove, {passive:false});
-    document.addEventListener('touchend', pointerUp);
-  }
-
-  function pointerMove(e){
-    if(!dragging) return;
-    const p = e.touches ? e.touches[0] : e;
-    const dx = p.clientX - startX;
-    const dy = p.clientY - startY;
-    if(Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD) moved = true;
-    if(moved){
-      e.preventDefault && e.preventDefault();
-      applyPosition(startLeft + dx, startTop + dy);
-    }
-  }
-
-  function pointerUp(){
-    dragging = false;
-    orb.classList.remove('dragging');
-    document.removeEventListener('mousemove', pointerMove);
-    document.removeEventListener('mouseup', pointerUp);
-    document.removeEventListener('touchmove', pointerMove);
-    document.removeEventListener('touchend', pointerUp);
-    if(moved){
-      _orbWasDragged = true; // suppresses the click->jToggle that follows
-      const rect = orb.getBoundingClientRect();
-      try{ localStorage.setItem(STORAGE_KEY, JSON.stringify({left: rect.left, top: rect.top})); }catch(e){}
-    }
-  }
-
-  orb.addEventListener('mousedown', pointerDown);
-  orb.addEventListener('touchstart', pointerDown, {passive:true});
-
-  // Keep orb on-screen if window is resized after being dragged
-  window.addEventListener('resize', () => {
-    try{
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-      if(saved) applyPosition(saved.left, saved.top);
-    }catch(e){}
-  });
-})();
-</script>
 
 </body>
 </html>
