@@ -15,6 +15,7 @@ from backend.routers.generate  import router as generate_router
 from backend.routers.stream    import router as stream_router
 from backend.routers.quantum   import router as quantum_router
 from backend.routers.transcribe import router as transcribe_router
+from backend.routers.images    import router as images_router
 from backend.connectors        import router as connectors_router
 from backend.routers.agent_progress import router as agent_progress_router
 from monitoring.logger import get_logger, metrics
@@ -71,6 +72,7 @@ app.include_router(admin_router,  prefix="/admin")
 app.include_router(docs_router)
 app.include_router(generate_router)
 app.include_router(transcribe_router)
+app.include_router(images_router)
 app.include_router(connectors_router, prefix="/connectors")
 app.include_router(agent_progress_router)
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
