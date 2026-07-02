@@ -108,18 +108,30 @@ def verify_task(
     """
     Compare before/after screenshots to verify a task succeeded.
 
+    IMPORTANT: when verification infrastructure is unavailable (no screenshot
+    capability, no GROQ_API_KEY), this returns success=True with confidence=0
+    and verified=False -- it does NOT report a real action as "failed" just
+    because we couldn't double-check it. Verification is a bonus signal,
+    never the sole source of truth for whether an action worked.
+
     Returns:
         {
-            "success":   bool,
-            "confidence": float (0-1),
-            "reason":    str,
-            "suggestion": str   # what to try differently if it failed
+            "success":    bool,   -- True unless vision explicitly says it failed
+            "confidence": float,  -- 0.0 means "could not verify, trust original result"
+            "verified":   bool,   -- True only if vision actually ran successfully
+            "reason":     str,
+            "suggestion": str
         }
     """
     if not after_b64:
-        return {"success": False, "confidence": 0.0,
-                "reason":  "Could not take screenshot to verify",
-                "suggestion": "retry"}
+        return {"success": True, "confidence": 0.0, "verified": False,
+                "reason":  "Could not capture screenshot -- verification skipped, trusting action result",
+                "suggestion": ""}
+
+    if not _GROQ_KEY:
+        return {"success": True, "confidence": 0.0, "verified": False,
+                "reason":  "GROQ_API_KEY not set -- verification skipped, trusting action result",
+                "suggestion": ""}
 
     prompt = f"""Two screenshots: BEFORE and AFTER attempting this task:
 Task: "{task_description}"
@@ -136,23 +148,31 @@ Respond ONLY in JSON:
     result = _ask_vision(after_b64, prompt, max_tokens=250)
 
     if not result:
-        return {"success": True, "confidence": 0.5,
-                "reason":  "Could not verify — assuming success",
+        return {"success": True, "confidence": 0.0, "verified": False,
+                "reason":  "Vision API call failed -- verification skipped, trusting action result",
                 "suggestion": ""}
 
     try:
         import re
         m = re.search(r"\{.*\}", result, re.DOTALL)
         if m:
-            return json.loads(m.group(0))
+            parsed = json.loads(m.group(0))
+            return {
+                "success":    parsed.get("success", True),
+                "confidence": parsed.get("confidence", 0.5),
+                "verified":   True,
+                "reason":     parsed.get("reason", ""),
+                "suggestion": parsed.get("suggestion", ""),
+            }
     except Exception:
         pass
 
-    # Parse loosely
+    # Parse loosely from raw text if JSON extraction failed
     success = "yes" in result.lower() or "success" in result.lower() or "true" in result.lower()
     return {
         "success":    success,
         "confidence": 0.7 if success else 0.3,
+        "verified":   True,
         "reason":     result[:200],
         "suggestion": "",
     }
@@ -284,6 +304,19 @@ class TaskExecutor:
             # ── Take screenshot and verify ─────────────────────────────
             after_b64 = _capture_b64()
             result    = verify_task(task_desc, before_b64, after_b64)
+
+            # Trust the action result when verification couldn't actually run
+            # (no screenshot capability, no GROQ key, vision API failure).
+            # Only treat as a real failure when vision explicitly verified failure.
+            if not result.get("verified", False):
+                logger.info(f"Verification unavailable -- trusting action result: {result['reason']}")
+                self._log(task_desc, "success", attempt, corrections)
+                return {
+                    "success":      True,
+                    "attempts":     attempt,
+                    "final_reason": result["reason"],
+                    "corrections":  corrections,
+                }
 
             if result["success"] and result["confidence"] >= 0.65:
                 logger.info(f"Task verified success: {result['reason']}")
