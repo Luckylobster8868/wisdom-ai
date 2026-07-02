@@ -5387,6 +5387,60 @@ def start_ngrok():
 
 
 
+
+# ═══════════════════════════════════════════════════════════════════════════
+# CANVA OAUTH ENDPOINTS
+# ═══════════════════════════════════════════════════════════════════════════
+
+from fastapi.responses import RedirectResponse
+
+@app.get("/canva/auth")
+def canva_auth():
+    """Start Canva OAuth flow. Open this in browser to connect Canva."""
+    try:
+        from canva_connector import get_auth_url
+        auth_url = get_auth_url(redirect_uri=f"http://localhost:{AGENT_PORT}/canva/callback")
+        if not auth_url:
+            return {"error": "CANVA_CLIENT_ID not set in .env — see canva_connector.py for setup"}
+        return RedirectResponse(url=auth_url)
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.get("/canva/callback")
+def canva_callback(code: str = "", error: str = ""):
+    """Canva OAuth callback — saves token automatically."""
+    if error:
+        return {"success": False, "error": error}
+    if not code:
+        return {"success": False, "error": "No code received"}
+    try:
+        from canva_connector import exchange_code_for_token
+        result = exchange_code_for_token(
+            code, redirect_uri=f"http://localhost:{AGENT_PORT}/canva/callback"
+        )
+        if "access_token" in result:
+            return HTMLResponse("""
+<html><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1228;color:#a78bfa">
+<h1 style="color:#10b981">✓ Canva Connected!</h1>
+<p>Wisdom AI can now push images directly to your Canva designs.</p>
+<p style="color:#666">You can close this tab.</p>
+</body></html>""")
+        return {"success": False, "error": result.get("error", "Unknown error")}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+@app.get("/canva/status")
+def canva_status():
+    """Check Canva connection status."""
+    try:
+        from canva_connector import connection_status
+        return connection_status()
+    except Exception as e:
+        return {"connected": False, "error": str(e)}
+
+
 AGENT_PORT = int(os.getenv("AGENT_PORT", "8765"))
 
 # ═══════════════════════════════════════════════════════════════════════════
