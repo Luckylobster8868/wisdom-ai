@@ -89,7 +89,7 @@ def get_auth_url(redirect_uri: str = "http://127.0.0.1:8765/canva/callback") -> 
 
 def exchange_code_for_token(
     code:         str,
-    redirect_uri: str = "http://localhost:8765/canva/callback",
+    redirect_uri: str = "http://127.0.0.1:8765/canva/callback",
 ) -> dict:
     """Exchange OAuth code for access token. Saves to .env automatically."""
     if not CANVA_CLIENT_ID or not CANVA_CLIENT_SECRET:
