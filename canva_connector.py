@@ -72,7 +72,7 @@ DESIGN_SIZES = {
 
 # -- OAuth helpers -----------------------------------------------------------
 
-def get_auth_url(redirect_uri: str = "http://localhost:8765/canva/callback") -> str:
+def get_auth_url(redirect_uri: str = "http://127.0.0.1:8765/canva/callback") -> str:
     """Get the Canva OAuth authorization URL."""
     if not CANVA_CLIENT_ID:
         return ""
