@@ -5396,37 +5396,50 @@ from fastapi.responses import RedirectResponse
 
 @app.get("/canva/auth")
 def canva_auth():
-    """Start Canva OAuth flow. Open this in browser to connect Canva."""
+    """Start Canva OAuth flow with PKCE. Open http://127.0.0.1:8765/canva/auth in browser."""
     try:
         from canva_connector import get_auth_url
-        auth_url = get_auth_url(redirect_uri=f"http://localhost:{AGENT_PORT}/canva/callback")
+        auth_url = get_auth_url()   # PKCE-aware, uses 127.0.0.1 internally
         if not auth_url:
-            return {"error": "CANVA_CLIENT_ID not set in .env — see canva_connector.py for setup"}
+            return {"error": "CANVA_CLIENT_ID not set in .env"}
         return RedirectResponse(url=auth_url)
     except Exception as e:
         return {"error": str(e)}
 
 
 @app.get("/canva/callback")
-def canva_callback(code: str = "", error: str = ""):
-    """Canva OAuth callback — saves token automatically."""
+def canva_callback(code: str = "", state: str = "", error: str = ""):
+    """Canva OAuth callback with PKCE. Canva redirects here automatically after approval."""
     if error:
-        return {"success": False, "error": error}
+        return HTMLResponse(f"""
+<html><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1228;color:#ef4444">
+<h1>Canva Auth Error</h1><p>{error}</p>
+<p>Close this tab and try <a href="http://127.0.0.1:8765/canva/auth" style="color:#a78bfa">again</a>.</p>
+</body></html>""")
     if not code:
-        return {"success": False, "error": "No code received"}
+        return HTMLResponse("""
+<html><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1228;color:#ef4444">
+<h1>No Code Received</h1>
+<p>This page should not be opened directly.</p>
+<p>Start the flow at: <a href="http://127.0.0.1:8765/canva/auth" style="color:#a78bfa">http://127.0.0.1:8765/canva/auth</a></p>
+</body></html>""")
     try:
         from canva_connector import exchange_code_for_token
-        result = exchange_code_for_token(
-            code, redirect_uri=f"http://localhost:{AGENT_PORT}/canva/callback"
-        )
+        result = exchange_code_for_token(code, state=state)
         if "access_token" in result:
             return HTMLResponse("""
 <html><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1228;color:#a78bfa">
-<h1 style="color:#10b981">✓ Canva Connected!</h1>
+<h1 style="color:#10b981;font-size:48px">✓</h1>
+<h2 style="color:#10b981">Canva Connected!</h2>
 <p>Wisdom AI can now push images directly to your Canva designs.</p>
-<p style="color:#666">You can close this tab.</p>
+<p style="margin-top:20px;font-size:13px;color:#666">Token saved to .env automatically. You can close this tab.</p>
 </body></html>""")
-        return {"success": False, "error": result.get("error", "Unknown error")}
+        err = result.get("error", "Unknown error")
+        return HTMLResponse(f"""
+<html><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1228;color:#ef4444">
+<h1>Connection Failed</h1><p>{err}</p>
+<p>Try <a href="http://127.0.0.1:8765/canva/auth" style="color:#a78bfa">reconnecting</a>.</p>
+</body></html>""")
     except Exception as e:
         return {"success": False, "error": str(e)}
 
