@@ -1,36 +1,16 @@
 """
-Wisdom AI -- Canva Connector
-=============================
-Pushes AI-generated images directly into Canva so you can edit
-text, logos, sponsor images, QR codes, colors on top of the AI background.
+Wisdom AI -- Canva Connector (PKCE-compliant)
+==============================================
+Implements OAuth 2.0 with PKCE (S256) as required by Canva Connect API.
 
 Flow:
-  1. Wisdom generates the background / visual with AI
-  2. This connector uploads it to your Canva asset library
-  3. Returns a direct link to open a new Canva design with it as background
-  4. You edit text, colors, add QR code, logos in Canva (2-3 clicks)
-  5. Download/share from Canva
-
-Requires Canva Connect API credentials:
-  CANVA_CLIENT_ID     -- from https://www.canva.com/developers/
-  CANVA_CLIENT_SECRET -- same
-  CANVA_ACCESS_TOKEN  -- user access token after OAuth (stored in .env after first auth)
-
-Setup (one-time):
-  1. Go to https://www.canva.com/developers/ and create an app
-  2. Add CANVA_CLIENT_ID and CANVA_CLIENT_SECRET to your .env
-  3. Visit http://localhost:8765/canva/auth to start OAuth flow
-  4. Approve in Canva, token is saved automatically
-  5. All future uploads work automatically
-
-Design size support:
-  poster      -> A4 Portrait (794 x 1123 px)
-  banner      -> Wide banner (1500 x 500 px)
-  backdrop    -> Full HD (1920 x 1080 px)
-  logo        -> Square (500 x 500 px)
-  invitation  -> A5 (559 x 794 px)
-  instagram   -> Square (1080 x 1080 px)
-  presentation-> Widescreen (1920 x 1080 px)
+  1. GET /canva/auth  ->  generates code_verifier + code_challenge,
+                          redirects to Canva OAuth page
+  2. User approves in Canva
+  3. Canva redirects to /canva/callback?code=xxx
+  4. We exchange code + code_verifier for access_token
+  5. Token saved to .env automatically
+  6. All future pushes work until token expires
 """
 
 from __future__ import annotations
@@ -39,333 +19,356 @@ import os
 import io
 import json
 import base64
+import hashlib
+import secrets
 import time
 import httpx
 from monitoring.logger import get_logger
 
 logger = get_logger("sentient.canva")
 
-CANVA_CLIENT_ID     = os.getenv("CANVA_CLIENT_ID", "")
+# ── Config ──────────────────────────────────────────────────────────────────
+CANVA_CLIENT_ID     = os.getenv("CANVA_CLIENT_ID",     "")
 CANVA_CLIENT_SECRET = os.getenv("CANVA_CLIENT_SECRET", "")
-CANVA_ACCESS_TOKEN  = os.getenv("CANVA_ACCESS_TOKEN", "")
+CANVA_ACCESS_TOKEN  = os.getenv("CANVA_ACCESS_TOKEN",  "")
 
 CANVA_API       = "https://api.canva.com/rest/v1"
 CANVA_AUTH_URL  = "https://www.canva.com/api/oauth/authorize"
 CANVA_TOKEN_URL = "https://www.canva.com/api/oauth/token"
 
-# Design size presets (width x height in pixels)
+REDIRECT_URI = "http://127.0.0.1:8765/canva/callback"
+
+# Scopes visible in your Canva portal (asset rw + design content rw + design meta r)
+SCOPES = "asset:read asset:write design:content:read design:content:write design:meta:read"
+
+# In-memory PKCE state (lives for the duration of one auth session)
+_pkce_state: dict = {}   # {state_token: code_verifier}
+
+# ── Design size presets ──────────────────────────────────────────────────────
 DESIGN_SIZES = {
-    "poster":        {"width": 794,  "height": 1123, "label": "A4 Portrait"},
-    "banner":        {"width": 1500, "height": 500,  "label": "Wide Banner"},
-    "backdrop":      {"width": 1920, "height": 1080, "label": "Full HD"},
-    "logo":          {"width": 500,  "height": 500,  "label": "Logo Square"},
-    "invitation":    {"width": 559,  "height": 794,  "label": "A5 Invitation"},
-    "instagram":     {"width": 1080, "height": 1080, "label": "Instagram Square"},
-    "presentation":  {"width": 1920, "height": 1080, "label": "Presentation"},
-    "facebook":      {"width": 1200, "height": 630,  "label": "Facebook Cover"},
-    "linkedin":      {"width": 1584, "height": 396,  "label": "LinkedIn Banner"},
-    "certificate":   {"width": 1123, "height": 794,  "label": "Certificate Landscape"},
-    "flyer":         {"width": 794,  "height": 1123, "label": "A4 Flyer"},
-    "square":        {"width": 1080, "height": 1080, "label": "Square"},
+    "poster":       {"width": 794,  "height": 1123, "label": "A4 Portrait"},
+    "banner":       {"width": 1500, "height": 500,  "label": "Wide Banner"},
+    "backdrop":     {"width": 1920, "height": 1080, "label": "Full HD"},
+    "logo":         {"width": 500,  "height": 500,  "label": "Logo Square"},
+    "invitation":   {"width": 559,  "height": 794,  "label": "A5 Invitation"},
+    "instagram":    {"width": 1080, "height": 1080, "label": "Instagram Square"},
+    "presentation": {"width": 1920, "height": 1080, "label": "Presentation"},
+    "facebook":     {"width": 1200, "height": 630,  "label": "Facebook Cover"},
+    "linkedin":     {"width": 1584, "height": 396,  "label": "LinkedIn Banner"},
+    "certificate":  {"width": 1123, "height": 794,  "label": "Certificate Landscape"},
+    "flyer":        {"width": 794,  "height": 1123, "label": "A4 Flyer"},
+    "square":       {"width": 1080, "height": 1080, "label": "Square"},
 }
 
 
-# -- OAuth helpers -----------------------------------------------------------
+# ── PKCE helpers ─────────────────────────────────────────────────────────────
 
-def get_auth_url(redirect_uri: str = "http://127.0.0.1:8765/canva/callback") -> str:
-    """Get the Canva OAuth authorization URL."""
+def _pkce_pair() -> tuple[str, str]:
+    """
+    Generate (code_verifier, code_challenge) for PKCE S256.
+    code_verifier  = 96-char URL-safe random string
+    code_challenge = BASE64URL(SHA256(code_verifier)) without padding
+    """
+    verifier  = secrets.token_urlsafe(72)          # 96 URL-safe chars
+    digest    = hashlib.sha256(verifier.encode()).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def _url_encode(params: dict) -> str:
+    import urllib.parse
+    return "&".join(f"{k}={urllib.parse.quote(str(v), safe='')}"
+                    for k, v in params.items())
+
+
+# ── OAuth ────────────────────────────────────────────────────────────────────
+
+def get_auth_url() -> str:
+    """
+    Build the Canva OAuth URL with PKCE.
+    Stores the code_verifier in memory keyed by state token.
+    Returns the full authorization URL to redirect the user to.
+    """
     if not CANVA_CLIENT_ID:
         return ""
+
+    verifier, challenge = _pkce_pair()
+    state = secrets.token_urlsafe(16)
+
+    # Store verifier so callback can retrieve it
+    _pkce_state[state] = verifier
+    # Keep at most 10 pending states (prevent memory leak)
+    if len(_pkce_state) > 10:
+        oldest = next(iter(_pkce_state))
+        del _pkce_state[oldest]
+
     params = {
-        "response_type": "code",
-        "client_id":     CANVA_CLIENT_ID,
-        "redirect_uri":  redirect_uri,
-        "scope":         "asset:read asset:write design:content:read design:content:write design:meta:read",
-        "state":         "wisdom_canva_auth",
+        "response_type":         "code",
+        "client_id":             CANVA_CLIENT_ID,
+        "redirect_uri":          REDIRECT_URI,
+        "scope":                 SCOPES,
+        "state":                 state,
+        "code_challenge_method": "S256",
+        "code_challenge":        challenge,
     }
-    qs = "&".join(f"{k}={v}" for k, v in params.items())
-    return f"{CANVA_AUTH_URL}?{qs}"
+    return f"{CANVA_AUTH_URL}?{_url_encode(params)}"
 
 
-def exchange_code_for_token(
-    code:         str,
-    redirect_uri: str = "http://127.0.0.1:8765/canva/callback",
-) -> dict:
-    """Exchange OAuth code for access token. Saves to .env automatically."""
-    if not CANVA_CLIENT_ID or not CANVA_CLIENT_SECRET:
-        return {"error": "CANVA_CLIENT_ID or CANVA_CLIENT_SECRET not set in .env"}
+def exchange_code_for_token(code: str, state: str = "") -> dict:
+    """
+    Exchange the authorization code for an access token using PKCE.
+    The code_verifier is retrieved from memory using the state token.
+    """
+    if not CANVA_CLIENT_ID:
+        return {"error": "CANVA_CLIENT_ID not set in .env"}
+
+    # Retrieve verifier from memory
+    verifier = _pkce_state.pop(state, "") if state else ""
+    if not verifier:
+        # Fallback: try the most recent pending verifier
+        if _pkce_state:
+            _, verifier = _pkce_state.popitem()
+        else:
+            return {"error": "PKCE code_verifier not found -- please restart the auth flow from /canva/auth"}
+
+    payload = {
+        "grant_type":    "authorization_code",
+        "code":          code,
+        "redirect_uri":  REDIRECT_URI,
+        "client_id":     CANVA_CLIENT_ID,
+        "code_verifier": verifier,
+    }
+
+    # Canva Connect API uses Basic Auth for confidential clients
+    # If client_secret is provided, include it
+    auth = None
+    if CANVA_CLIENT_SECRET:
+        import base64 as _b64
+        creds = _b64.b64encode(
+            f"{CANVA_CLIENT_ID}:{CANVA_CLIENT_SECRET}".encode()
+        ).decode()
+        auth = {"Authorization": f"Basic {creds}"}
+
     try:
+        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        if auth:
+            headers.update(auth)
+
         r = httpx.post(
             CANVA_TOKEN_URL,
-            data={
-                "grant_type":    "authorization_code",
-                "code":          code,
-                "redirect_uri":  redirect_uri,
-                "client_id":     CANVA_CLIENT_ID,
-                "client_secret": CANVA_CLIENT_SECRET,
-            },
-            timeout=15,
+            content=_url_encode(payload).encode(),
+            headers=headers,
+            timeout=20,
         )
+
         if r.status_code == 200:
-            data = r.json()
+            data  = r.json()
             token = data.get("access_token", "")
             if token:
-                # Save to .env file automatically
                 _save_token_to_env(token)
                 os.environ["CANVA_ACCESS_TOKEN"] = token
                 global CANVA_ACCESS_TOKEN
                 CANVA_ACCESS_TOKEN = token
-                logger.info("Canva access token saved successfully")
+                logger.info("Canva access token saved")
             return data
-        return {"error": f"Token exchange failed: {r.status_code} {r.text[:100]}"}
+
+        logger.warning(f"Canva token exchange {r.status_code}: {r.text[:200]}")
+        return {"error": f"Token exchange failed ({r.status_code}): {r.text[:120]}"}
+
     except Exception as e:
+        logger.error(f"Canva token exchange: {e}")
         return {"error": str(e)}
 
 
 def _save_token_to_env(token: str) -> None:
-    """Append or update CANVA_ACCESS_TOKEN in .env file."""
-    env_path = os.path.join(os.path.dirname(__file__), "..", ".env")
-    try:
-        lines = []
+    """Update CANVA_ACCESS_TOKEN in the .env file."""
+    # Try both common locations
+    for env_path in [
+        os.path.join(os.path.dirname(__file__), ".env"),
+        os.path.join(os.path.dirname(__file__), "..", ".env"),
+    ]:
         if os.path.exists(env_path):
             with open(env_path, "r") as f:
                 lines = f.readlines()
-
-        # Update existing or append
-        found = False
-        for i, line in enumerate(lines):
-            if line.startswith("CANVA_ACCESS_TOKEN="):
-                lines[i] = f"CANVA_ACCESS_TOKEN={token}\n"
-                found = True
-                break
-        if not found:
-            lines.append(f"CANVA_ACCESS_TOKEN={token}\n")
-
-        with open(env_path, "w") as f:
-            f.writelines(lines)
-    except Exception as e:
-        logger.debug(f"Could not save token to .env: {e}")
+            found = False
+            for i, line in enumerate(lines):
+                if line.startswith("CANVA_ACCESS_TOKEN="):
+                    lines[i] = f"CANVA_ACCESS_TOKEN={token}\n"
+                    found = True
+                    break
+            if not found:
+                lines.append(f"CANVA_ACCESS_TOKEN={token}\n")
+            with open(env_path, "w") as f:
+                f.writelines(lines)
+            logger.info(f"Token saved to {env_path}")
+            return
+    logger.warning("Could not find .env file to save token")
 
 
 def _get_token() -> str:
-    """Get current access token (from env or module-level var)."""
     return os.getenv("CANVA_ACCESS_TOKEN", "") or CANVA_ACCESS_TOKEN
 
 
-def _headers() -> dict:
+def _auth_headers() -> dict:
     return {
         "Authorization": f"Bearer {_get_token()}",
         "Content-Type":  "application/json",
     }
 
 
-# -- Asset upload ------------------------------------------------------------
+# ── Asset upload ─────────────────────────────────────────────────────────────
 
 def upload_image(
-    image_b64:   str,
-    name:        str = "Wisdom AI Generated",
-    mime_type:   str = "image/jpeg",
+    image_b64: str,
+    name:      str = "Wisdom AI Generated",
+    mime_type: str = "image/jpeg",
 ) -> dict:
-    """
-    Upload a base64 image to Canva asset library.
-    Returns {"asset_id": str, "url": str, "success": bool}
-    """
+    """Upload a base64 image to the Canva asset library."""
     token = _get_token()
     if not token:
         return {"success": False,
-                "error": "Not authenticated. Visit /canva/auth to connect Canva."}
-
+                "error": "Not authenticated -- visit http://127.0.0.1:8765/canva/auth first"}
     try:
-        # Step 1: Start upload job
         img_bytes = base64.b64decode(image_b64)
-        img_size  = len(img_bytes)
+        metadata  = json.dumps({
+            "name_base64": base64.b64encode(name.encode()).decode(),
+            "mime_type":   mime_type,
+        })
 
         r = httpx.post(
             f"{CANVA_API}/asset-uploads",
-            headers={**_headers(), "Asset-Upload-Metadata": json.dumps({
-                "name_base64": base64.b64encode(name.encode()).decode(),
-                "mime_type":   mime_type,
-            })},
+            headers={**_auth_headers(), "Asset-Upload-Metadata": metadata},
             content=img_bytes,
-            timeout=60,
+            timeout=90,
         )
 
-        if r.status_code == 200:
-            data     = r.json()
-            job_id   = data.get("job", {}).get("id", "")
+        if r.status_code not in (200, 201):
+            return {"success": False,
+                    "error": f"Upload failed {r.status_code}: {r.text[:120]}"}
 
-            # Step 2: Poll for completion
-            for _ in range(20):
-                time.sleep(1)
-                status_r = httpx.get(
-                    f"{CANVA_API}/asset-uploads/{job_id}",
-                    headers=_headers(),
-                    timeout=15,
-                )
-                if status_r.status_code == 200:
-                    job_data = status_r.json().get("job", {})
-                    if job_data.get("status") == "success":
-                        asset = job_data.get("asset", {})
-                        logger.info(f"Canva asset uploaded: {asset.get('id')}")
-                        return {
-                            "success":  True,
-                            "asset_id": asset.get("id", ""),
-                            "name":     name,
-                        }
-                    elif job_data.get("status") == "failed":
-                        return {"success": False, "error": "Upload job failed on Canva"}
+        job_id = r.json().get("job", {}).get("id", "")
 
-            return {"success": False, "error": "Upload timed out"}
+        # Poll for upload completion (max 30s)
+        for _ in range(30):
+            time.sleep(1)
+            sr = httpx.get(f"{CANVA_API}/asset-uploads/{job_id}",
+                           headers=_auth_headers(), timeout=15)
+            if sr.status_code == 200:
+                job = sr.json().get("job", {})
+                if job.get("status") == "success":
+                    asset = job.get("asset", {})
+                    logger.info(f"Asset uploaded: {asset.get('id')}")
+                    return {"success": True, "asset_id": asset.get("id", ""), "name": name}
+                if job.get("status") == "failed":
+                    return {"success": False, "error": "Canva rejected the upload"}
 
-        return {"success": False, "error": f"Upload failed: {r.status_code} {r.text[:100]}"}
+        return {"success": False, "error": "Upload timed out (30s)"}
 
     except Exception as e:
-        logger.error(f"Canva upload: {e}")
         return {"success": False, "error": str(e)}
 
 
-# -- Design creation ---------------------------------------------------------
+# ── Design creation ───────────────────────────────────────────────────────────
 
 def create_design_with_background(
     asset_id:    str,
     design_type: str = "poster",
     title:       str = "Wisdom AI Design",
 ) -> dict:
-    """
-    Create a new Canva design with the uploaded asset as background.
-    Returns {"design_id": str, "edit_url": str, "success": bool}
-    """
-    token = _get_token()
-    if not token:
+    """Create a new Canva design using the uploaded asset as background."""
+    if not _get_token():
         return {"success": False, "error": "Not authenticated"}
 
     size = DESIGN_SIZES.get(design_type, DESIGN_SIZES["poster"])
-
     try:
         r = httpx.post(
             f"{CANVA_API}/designs",
-            headers=_headers(),
+            headers=_auth_headers(),
             json={
-                "design_type": {
-                    "type":   "custom",
-                    "width":  size["width"],
-                    "height": size["height"],
-                },
-                "title":  title,
-                "asset_id": asset_id,   # set as background
+                "design_type": {"type": "custom",
+                                "width": size["width"],
+                                "height": size["height"]},
+                "title":    title,
+                "asset_id": asset_id,
             },
-            timeout=15,
+            timeout=20,
         )
-
-        if r.status_code == 200:
+        if r.status_code in (200, 201):
             data      = r.json().get("design", {})
             design_id = data.get("id", "")
-            edit_url  = data.get("urls", {}).get("edit_url", "")
-
-            if not edit_url and design_id:
-                edit_url = f"https://www.canva.com/design/{design_id}/edit"
-
-            logger.info(f"Canva design created: {design_id}")
-            return {
-                "success":   True,
-                "design_id": design_id,
-                "edit_url":  edit_url,
-                "size":      size,
-            }
-
-        return {"success": False, "error": f"Design creation failed: {r.status_code} {r.text[:100]}"}
-
+            edit_url  = data.get("urls", {}).get("edit_url",
+                        f"https://www.canva.com/design/{design_id}/edit")
+            return {"success": True, "design_id": design_id,
+                    "edit_url": edit_url, "size": size}
+        return {"success": False,
+                "error": f"Design creation failed {r.status_code}: {r.text[:120]}"}
     except Exception as e:
-        logger.error(f"Canva design: {e}")
         return {"success": False, "error": str(e)}
 
 
-# -- Main function: upload + create design -----------------------------------
+# ── Full push flow ────────────────────────────────────────────────────────────
 
 def push_to_canva(
     image_b64:   str,
     design_type: str = "poster",
     title:       str = "Wisdom AI Design",
 ) -> dict:
-    """
-    Full flow: upload image -> create Canva design -> return edit URL.
-    One call to push any AI-generated image to Canva for further editing.
-
-    Returns:
-        {"success": True, "edit_url": "...", "design_id": "...", "asset_id": "..."}
-    """
-    # Upload image asset
+    """Upload image + create Canva design in one call. Returns edit_url."""
     upload = upload_image(image_b64, name=title)
     if not upload["success"]:
         return upload
 
-    asset_id = upload["asset_id"]
-
-    # Create design with it as background
-    design = create_design_with_background(asset_id, design_type, title)
+    design = create_design_with_background(upload["asset_id"], design_type, title)
     if not design["success"]:
-        return {**design, "asset_id": asset_id}
+        return {**design, "asset_id": upload["asset_id"]}
 
     return {
         "success":   True,
         "edit_url":  design["edit_url"],
         "design_id": design["design_id"],
-        "asset_id":  asset_id,
+        "asset_id":  upload["asset_id"],
         "size":      design.get("size", {}),
-        "message":   f"Design ready in Canva! Click edit_url to open and add your text, logos, QR codes.",
+        "message":   "Design ready! Click edit_url to open in Canva and add text, logos, QR codes.",
     }
 
 
-# -- No-auth fallback: generate Canva import URL ----------------------------
-
-def get_canva_import_url(design_type: str = "poster") -> str:
-    """
-    Generate a Canva URL that opens the right design size.
-    User manually uploads the downloaded image as background.
-    Works without any API credentials.
-    """
-    size     = DESIGN_SIZES.get(design_type, DESIGN_SIZES["poster"])
-    w, h     = size["width"], size["height"]
-    # Canva custom size URL
-    return f"https://www.canva.com/design/new?size={w}x{h}&units=px"
-
+# ── Status helpers ────────────────────────────────────────────────────────────
 
 def is_connected() -> bool:
-    """Check if Canva is authenticated and connected."""
     return bool(_get_token()) and bool(CANVA_CLIENT_ID)
 
 
-def connection_status() -> dict:
-    """Full status check for the /canva/status endpoint."""
-    token     = bool(_get_token())
-    client_id = bool(CANVA_CLIENT_ID)
-    client_sc = bool(CANVA_CLIENT_SECRET)
+def get_canva_import_url(design_type: str = "poster") -> str:
+    """Fallback: open Canva at the right canvas size (no auth needed)."""
+    s = DESIGN_SIZES.get(design_type, DESIGN_SIZES["poster"])
+    return f"https://www.canva.com/design/new?size={s['width']}x{s['height']}&units=px"
 
-    if token and client_id:
-        # Quick API test
+
+def connection_status() -> dict:
+    token = bool(_get_token())
+    cid   = bool(CANVA_CLIENT_ID)
+    csc   = bool(CANVA_CLIENT_SECRET)
+
+    if token and cid:
         try:
-            r = httpx.get(f"{CANVA_API}/users/me", headers=_headers(), timeout=8)
+            r = httpx.get(f"{CANVA_API}/users/me",
+                          headers=_auth_headers(), timeout=8)
             if r.status_code == 200:
                 user = r.json().get("user", {})
-                return {
-                    "connected":   True,
-                    "user_id":     user.get("id", ""),
-                    "has_token":   True,
-                    "has_creds":   client_id and client_sc,
-                }
+                return {"connected": True, "user_id": user.get("id", ""),
+                        "has_token": True, "has_creds": cid and csc}
         except Exception:
             pass
 
     return {
         "connected":    False,
         "has_token":    token,
-        "has_creds":    client_id and client_sc,
-        "setup_url":    "/canva/auth",
+        "has_creds":    cid and csc,
+        "setup_url":    "http://127.0.0.1:8765/canva/auth",
         "instructions": [
-            "1. Go to https://www.canva.com/developers/ and create an app",
-            "2. Add CANVA_CLIENT_ID and CANVA_CLIENT_SECRET to your .env",
-            "3. Restart wisdom_agent.py",
-            "4. Visit http://localhost:8765/canva/auth to authorize",
-            "5. Done -- images push directly to Canva",
+            "1. Make sure wisdom_agent.py is running",
+            "2. Open http://127.0.0.1:8765/canva/auth in your browser",
+            "3. Log in to Canva and click Allow",
+            "4. You will see 'Canva Connected!' -- done",
         ],
     }
