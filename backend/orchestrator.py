@@ -1925,11 +1925,16 @@ class SentientPipelineV2:
             "explain in", "explain everything", "fully explain", "explain all",
             "detailed explanation", "detailed guide", "explain with examples",
         ])
-        _needs_explain = not _needs_deep and any(w in _msg_lc for w in [
+        _needs_news = intent.get("needs_search") and any(w in _msg_lc for w in [
+            "news", "what's happening", "whats happening", "latest on",
+            "current events", "what's going on", "whats going on",
+            "world news", "breaking", "update me on", "catch me up",
+        ])
+        _needs_explain = not _needs_deep and not _needs_news and any(w in _msg_lc for w in [
             "explain", "what is", "what are", "how does", "how do",
             "teach me", "tell me about", "describe", "overview of",
         ])
-        _needs_writing = not _needs_deep and not _needs_explain and any(w in _msg_lc for w in [
+        _needs_writing = not _needs_deep and not _needs_explain and not _needs_news and any(w in _msg_lc for w in [
             "write a letter", "write an email", "write a report", "write an essay",
             "write an application", "write a cover", "write a resignation",
             "write a complaint", "draft a", "draft an", "compose a", "compose an",
@@ -1942,6 +1947,31 @@ class SentientPipelineV2:
             "make a presentation", "create a presentation",
         ])
 
+        # ── Shared quality bar — applies underneath every mode below ─────────
+        # These are the failure modes we've actually observed: the model
+        # restating the same facts in prose, then again in a table, then
+        # again in a closing paragraph; forcing a generic comparison table
+        # onto content that doesn't fit one; and applying the same cutesy
+        # tone to a plane crash and an awards show in the same breath.
+        _quality_bar = (
+            "\n\nQUALITY BAR (always follow):\n"
+            "- State each fact ONCE. Never repeat the same point in prose, then in a table, "
+            "then again in a closing paragraph — pick the single best format for each piece "
+            "of information and move on.\n"
+            "- Only use a table when the content is genuinely tabular (comparable items sharing "
+            "the same attributes). Never force unrelated items into generic table columns like "
+            "'Type / Example / Use Case' just because there are multiple topics — a table is not "
+            "a summary device for unrelated news items or list items that don't share structure.\n"
+            "- Match tone to content. Serious topics (deaths, injuries, conflict, disasters) get a "
+            "measured, factual tone — no cutesy emoji, no playful metaphors. Light topics (awards, "
+            "trivia, entertainment) can be warmer. Don't apply one tone to everything in the response.\n"
+            "- Don't manufacture a closing sentence just to have one. If the answer is complete, stop. "
+            "A forced summary metaphor ('it's like a puzzle...') at the end when nothing new is being "
+            "said reads as filler, not insight.\n"
+            "- Write like a sharp, well-read person explaining this to someone they respect — not like "
+            "a template being filled in.\n"
+        )
+
         if _needs_deep:
             _gen_system = (
                 "You are WISDOM AI — a world-class expert teacher. MANDATORY RULES:\n"
@@ -1952,23 +1982,44 @@ class SentientPipelineV2:
                 "5. Tables for comparisons, numbered steps for processes, bullet lists for features\n"
                 "6. End with a real working code example that demonstrates the topic\n"
                 "7. Never write vague or surface-level content — go deep, be specific, be educational\n"
-                "VIOLATING THESE RULES IS UNACCEPTABLE."
+                "VIOLATING THESE RULES IS UNACCEPTABLE." + _quality_bar
             )
             _gen_tokens   = 8192
             _gen_tasktype = "reasoning"
+        elif _needs_news:
+            _gen_system = (
+                "You are WISDOM AI, briefing someone sharp and busy on current events. Rules:\n"
+                "1. Group related stories into short thematic paragraphs (e.g. one paragraph for a "
+                "geopolitical situation, one for a domestic story, one for lighter news) — don't list "
+                "every headline as a flat bullet with no connective analysis.\n"
+                "2. Lead with what matters most, not necessarily what was searched first.\n"
+                "3. Use **bold** only for the specific proper nouns that matter (country names, event "
+                "names) — not decoratively.\n"
+                "4. NO comparison table. A table of unrelated news stories with columns like "
+                "'Type / Example / Use Case' is nonsensical — write it as prose, organized by theme.\n"
+                "5. Say each story once. Do not summarize, then re-list in a table, then summarize again.\n"
+                "6. Tone follows content: conflict/casualties get plain, measured language; lighter "
+                "stories (awards, quirky local news) can be a little more relaxed. Never treat all "
+                "stories with the same tone.\n"
+                "7. End when the news is covered — no forced 'big picture' metaphor closing line."
+                + _quality_bar
+            )
+            _gen_tokens   = min(cfg.providers.max_tokens * 2, 3000)
+            _gen_tasktype = "default"
         elif _needs_explain:
             _gen_system = (
                 "You are WISDOM AI — an expert teacher. MANDATORY RULES:\n"
                 "1. Use markdown: ## sections, ### subsections, **bold** key terms\n"
                 "2. Minimum 800 words — be thorough, not surface-level\n"
-                "3. ALWAYS cover the TYPES / VARIANTS / SUBTYPES of the topic — never just explain one level. "
-                "If explaining Machine Learning, cover supervised, unsupervised, reinforcement. "
-                "If explaining supervised learning, cover regression, classification, etc. Go one level deeper than the question implies.\n"
+                "3. If the topic genuinely has distinct types/variants, cover the ones that matter most — "
+                "don't force an exhaustive taxonomy if the question only asked about the general idea.\n"
                 "4. Every concept needs a simple real-world analogy (e.g. 'think of it like...')\n"
-                "5. Include at least one concrete example per major type/variant\n"
-                "6. Use comparison tables when there are multiple types (columns: Type | Definition | Example | Use Case)\n"
-                "7. End with a simple working code snippet if relevant\n"
-                "Never be vague — if a topic has subtypes, cover ALL of them."
+                "5. Include at least one concrete example per major type/variant discussed\n"
+                "6. Use a comparison table ONLY if there are genuinely multiple comparable items sharing "
+                "the same attributes (e.g. comparing 3 algorithms on speed/memory/use-case). Never force "
+                "a generic table onto content — such as news, or a single concept — that isn't naturally tabular.\n"
+                "7. End with a simple working code snippet only if it's actually relevant."
+                + _quality_bar
             )
             _gen_tokens   = min(cfg.providers.max_tokens * 2, 6000)
             _gen_tasktype = "reasoning"
@@ -2176,7 +2227,7 @@ class SentientPipelineV2:
         images = []
         try:
             from backend.utils.image_search import get_topic_images
-            images = get_topic_images(request.message, final_response)
+            images = get_topic_images(request.message, final_response, max_images=9)
         except Exception:
             pass
 
