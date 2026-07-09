@@ -13,6 +13,7 @@ import time
 import uuid
 import os
 import re
+import json
 import httpx
 from typing import Optional
 
@@ -243,12 +244,29 @@ def _web_search(query: str, num_results: int = 6) -> str:
 
 def _needs_search(message: str) -> bool:
     msg = message.lower()
+
+    # Code/build requests must NEVER be routed into web-search mode — the
+    # "answer ONLY from search results, ignore training data" instruction
+    # actively sabotages code generation, and the code pipeline has its own
+    # gating below. Bail out immediately so a phrase like "add an update
+    # endpoint" or "build this now" can't hijack a build request.
+    if _is_code_request(message):
+        return False
+
+    # ── Narrow, specific triggers only ──────────────────────────────────
+    # Previous version included bare single words like "update", "now",
+    # "version", "current" which fire on completely unrelated, everyday
+    # phrasing (e.g. "update the design", "do this now") and silently
+    # nuked responses by forcing them into search mode. Triggers below are
+    # phrases specific enough to actually mean "look this up live".
     triggers = [
-        "update", "news", "latest", "recent", "today", "current",
-        "price", "score", "release", "version", "patch", "now",
-        "2024", "2025", "2026", "what happened", "announce",
-        "coming", "trailer", "launch", "find online", "search",
-        "check online", "look up", "find out", "tell me about latest",
+        "news", "latest news", "recent news", "today's", "current price",
+        "current news", "current events", "stock price", "share price",
+        "price of", "score", "latest version", "new release", "just released",
+        "patch notes", "what happened", "announce", "announced",
+        "coming out", "trailer", "release date", "find online", "search for",
+        "check online", "look up", "find out if", "tell me about latest",
+        "is there a new", "has there been", "any updates on",
     ]
     no_search = [
         "explain", "how does", "how do", "teach me", "what is a",
@@ -1810,12 +1828,24 @@ class SentientPipelineV2:
             cog_context=cog_ctx, goal_context=goal_ctx, history=request.history,
         )
 
+
+        # ══════════════════════════════════════════════════════════════════
+        # INTENT CLASSIFICATION — one call decides both search + code-gen
+        # ══════════════════════════════════════════════════════════════════
+        t0 = time.time()
+        intent = self._classify_intent(request.message)
+        timings["intent_classify"] = int((time.time() - t0) * 1000)
+        logger.info(
+            f"Intent: is_code={intent['is_code']} scale={intent['code_scale']} "
+            f"needs_search={intent['needs_search']} source={intent.get('_source')}"
+        )
+
         # ══════════════════════════════════════════════════════════════════
         # FIX 2: WEB SEARCH — direct DuckDuckGo, injected into prompt
         # ══════════════════════════════════════════════════════════════════
         web_context = ""
         t0 = time.time()
-        if _needs_search(request.message):
+        if intent["needs_search"]:
             logger.info(f"Searching web for: {request.message[:80]}")
             search_output = _web_search(request.message, num_results=6)
             if search_output and len(search_output) > 100:
@@ -1841,9 +1871,13 @@ class SentientPipelineV2:
         #   simple  → inline code block + explanation in chat bubble
         #   medium  → file cards (single-pass), optional ZIP
         #   large   → full multi-pass parallel generation, always ZIP
+        #
+        # Gated purely on the intent classifier now — never coupled to
+        # web_context, so a code request can never be silently downgraded
+        # to a generic one-shot chat answer.
         # ══════════════════════════════════════════════════════════════════
-        if _is_code_request(request.message) and not web_context:
-            code_scale = _detect_code_scale(request.message)
+        if intent["is_code"]:
+            code_scale = intent["code_scale"] if intent["code_scale"] != "none" else "medium"
             t0 = time.time()
             loop = asyncio.get_event_loop()
             code_result = await loop.run_in_executor(
@@ -3137,6 +3171,93 @@ PROJECT TO BUILD:
 
 Now output the folder tree, then every file in full. Do not stop early.
 """
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # INTENT CLASSIFICATION — replaces brittle keyword lists
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def _classify_intent(self, message: str) -> dict:
+        """
+        LLM-based intent classification for a request: is this a code/build
+        request (and at what scale), does it genuinely need live web search,
+        and what domain is it.
+
+        This replaces keyword-list heuristics (_is_code_request,
+        _detect_code_scale, _needs_search) as the primary decision path.
+        Keyword lists cannot resolve real ambiguity — "add an update button"
+        vs "what's the latest update on X" both contain "update" but mean
+        opposite things. A model reading the sentence can tell them apart;
+        a keyword list cannot.
+
+        Caching: near-identical phrasing hits SmartSemanticCache and skips
+        the LLM round-trip entirely (fast + free on repeats).
+
+        Safety: on ANY failure (LLM error, bad JSON, missing keys) this
+        falls back to the original keyword heuristics further down in this
+        file. Classification can degrade gracefully — it can never hard-fail
+        a request.
+        """
+        cache_key = f"intent::{message.strip().lower()}"
+        cached = self.smart_cache.get(cache_key, domain="intent_classify")
+        if cached:
+            try:
+                result = json.loads(cached)
+                result["_source"] = "cache"
+                return result
+            except Exception:
+                pass  # fall through and reclassify
+
+        prompt = f"""Classify this message for an AI assistant that can chat, answer \
+questions, write/build code or software projects, or search the live web.
+
+MESSAGE: "{message}"
+
+Return ONLY this exact JSON shape, nothing else:
+{{
+  "is_code": true or false,
+  "code_scale": "simple" or "medium" or "large" or "none",
+  "needs_search": true or false,
+  "domain": "coding" or "writing" or "science" or "math" or "data" or "general"
+}}
+
+Field meanings:
+- is_code: true if the user wants a script, function, app, tool, bot, website, \
+or any software project built or written. False for everything else \
+(including requests to write a letter/email/essay/document — those are writing, not code).
+- code_scale (only meaningful if is_code is true): "simple" = one function/snippet, \
+"medium" = a small multi-file tool (2-10 files), "large" = a full project/platform \
+(10+ files, auth, database, deployment). Use "none" if is_code is false.
+- needs_search: true ONLY if answering correctly requires real-time information \
+the model cannot already know (breaking news, today's prices, a release that \
+happened recently, "what happened with X today"). This should be false for the \
+large majority of messages. A message containing words like "update", "current", \
+or "now" in an ordinary sentence does NOT need search — judge the actual meaning.
+- If is_code is true, needs_search should almost always be false — code requests \
+are built from the model's own knowledge, not live search results.
+"""
+        try:
+            result = self.router.generate_json(
+                prompt, task_type="fast", temperature=0.0, domain="classification",
+            )
+            if result and "is_code" in result:
+                result.setdefault("code_scale", "none")
+                result.setdefault("needs_search", False)
+                result.setdefault("domain", "general")
+                self.smart_cache.set(cache_key, json.dumps(result), domain="intent_classify")
+                result["_source"] = "llm"
+                return result
+        except Exception as e:
+            logger.warning(f"Intent classification failed, using keyword fallback: {e}")
+
+        # ── Fallback: original keyword heuristics — always available ───────
+        is_code = _is_code_request(message)
+        return {
+            "is_code":      is_code,
+            "code_scale":   _detect_code_scale(message) if is_code else "none",
+            "needs_search": _needs_search(message),
+            "domain":       "coding" if is_code else "general",
+            "_source":      "fallback_keywords",
+        }
 
     # ══════════════════════════════════════════════════════════════════════════
     # INTELLIGENCE CONTEXT
