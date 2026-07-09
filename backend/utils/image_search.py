@@ -104,6 +104,44 @@ def should_search_images(query: str, response_text: str = "") -> bool:
     return False
 
 
+_GENERIC_QUERY_WORDS = {
+    "news", "world", "latest", "update", "updates", "today", "breaking",
+    "happening", "current", "events", "story", "stories", "recent",
+    "around", "globally", "global", "international",
+}
+
+
+def _extract_entity_query(response_text: str) -> Optional[str]:
+    """
+    Pull a concrete, searchable entity out of the response body — used when
+    the user's literal phrasing is too generic to search images against
+    (e.g. "tell me about the latest world news" produces a vague/branded
+    query like "world news" that returns tabloid-masthead images instead
+    of anything about the actual events being discussed).
+
+    Prefers, in order: the first **bolded** markdown term, then the first
+    capitalized multi-word phrase (likely a proper noun / place / event
+    name) that isn't just a sentence-starting word.
+    """
+    if not response_text:
+        return None
+
+    bold = re.findall(r'\*\*([A-Z][^*]{2,40})\*\*', response_text)
+    for term in bold:
+        term = term.strip()
+        if term and term.lower() not in _GENERIC_QUERY_WORDS:
+            return term
+
+    # Capitalized phrase not at the very start of a sentence (avoids
+    # grabbing generic sentence-initial capitals)
+    caps = re.findall(r'(?<![\.\!\?]\s)(?<!^)([A-Z][a-z]+(?:\s[A-Z][a-z]+){0,3})', response_text)
+    for term in caps:
+        if term.lower() not in _GENERIC_QUERY_WORDS and len(term) > 3:
+            return term
+
+    return None
+
+
 def _clean_query(query: str) -> Optional[str]:
     """
     Strip question words to get a concrete image search query.
@@ -133,7 +171,7 @@ def _clean_query(query: str) -> Optional[str]:
     return q or None
 
 
-def _search_wikimedia(query: str, max_images: int = 3) -> list[dict]:
+def _search_wikimedia(query: str, max_images: int = 6) -> list[dict]:
     """
     Free Wikimedia/Wikipedia image search — no API key required, no rate limits.
     Great for educational topics.
@@ -145,10 +183,10 @@ def _search_wikimedia(query: str, max_images: int = 3) -> list[dict]:
                 "action": "query",
                 "generator": "search",
                 "gsrsearch": query,
-                "gsrlimit": 5,
+                "gsrlimit": max(5, max_images + 2),
                 "prop": "pageimages|info",
                 "piprop": "thumbnail|original",
-                "pithumbsize": 400,
+                "pithumbsize": 800,
                 "inprop": "url",
                 "format": "json",
                 "origin": "*",
@@ -182,7 +220,7 @@ def _search_wikimedia(query: str, max_images: int = 3) -> list[dict]:
         return []
 
 
-def _search_ddg_images(query: str, max_images: int = 3) -> list[dict]:
+def _search_ddg_images(query: str, max_images: int = 6) -> list[dict]:
     """
     DuckDuckGo image search fallback — may be rate-limited.
     Falls back to Wikimedia if unavailable.
@@ -196,7 +234,7 @@ def _search_ddg_images(query: str, max_images: int = 3) -> list[dict]:
         with DDGS() as ddgs:
             results = list(ddgs.images(
                 query,
-                max_results  = max_images + 3,
+                max_results  = max_images + 4,
                 safesearch   = "moderate",
             ))
         for r in results:
@@ -216,25 +254,54 @@ def _search_ddg_images(query: str, max_images: int = 3) -> list[dict]:
         return _search_wikimedia(query, max_images)
 
 
-def get_topic_images(query: str, response_text: str = "", max_images: int = 3) -> list[dict]:
+def get_topic_images(
+    query: str,
+    response_text: str = "",
+    max_images: int = 6,
+) -> list[dict]:
     """
     Search for relevant images. Returns [] if topic doesn't need visuals.
     Priority: Serper (paid, best) → DuckDuckGo (free) → Wikimedia (free, educational).
     Never crashes the response pipeline.
+
+    max_images: caller-adjustable, up to 9. Multi-topic responses (news
+    roundups, "types of X" explainers with several subtypes) should pass a
+    higher count — one image per topic reads much better than 3 crammed in
+    regardless of how many distinct things were actually discussed.
     """
+    max_images = max(1, min(max_images, 9))
+
     if not should_search_images(query, response_text):
         return []
 
+    # Prefer a concrete entity pulled from the actual response content over
+    # the raw literal query — "tell me about the latest world news" cleans
+    # down to the generic phrase "latest world news", which search engines
+    # match against branded/tabloid results (e.g. the "News of the World"
+    # newspaper) instead of anything about the actual events discussed.
     search_query = _clean_query(query)
+    if search_query:
+        cleaned_words = [
+            w for w in search_query.split()
+            if w not in _GENERIC_QUERY_WORDS
+        ]
+        if len(cleaned_words) == 0:
+            entity = _extract_entity_query(response_text)
+            if entity:
+                search_query = entity
+
     if not search_query or len(search_query.strip()) < 3:
-        return []
+        entity = _extract_entity_query(response_text)
+        if not entity:
+            return []
+        search_query = entity
 
     serper_key = os.getenv("SERPER_API_KEY", "")
     if serper_key:
         try:
             resp = httpx.post(
                 "https://google.serper.dev/images",
-                json={"q": search_query, "num": max_images + 2, "gl": "us", "hl": "en"},
+                json={"q": search_query, "num": max_images + 3, "gl": "us", "hl": "en"},
                 headers={
                     "X-API-KEY": serper_key,
                     "Content-Type": "application/json",
