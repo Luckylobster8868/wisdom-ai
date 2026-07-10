@@ -878,19 +878,48 @@ def _rule_based_intent(message: str) -> dict:
     return {}  # no rule matched
 
 def _review_code_file_bugs(groq_key: str, file_info: dict) -> dict:
+    """
+    Fast first-pass bug review, run on every generated file before the
+    deeper Phase 4 refinement passes.
+
+    FIXED: this used to send only the first 3000 chars of the file for
+    review, cap the response at 2048 tokens, and then directly overwrite
+    the ENTIRE original file with whatever partial fragment came back —
+    silently truncating any file longer than a couple hundred lines the
+    moment a bug was flagged. Now matches the safe pattern used in
+    _refine_file_pass: preview what doesn't fit in the token budget, but
+    reattach the untouched tail of the file so nothing gets destroyed.
+    Also upgraded from the weak 8B model to the same 70B model the later
+    refinement passes use — the 8B model was prone to false-positive bug
+    reports on code it only partially understood.
+    """
     if not groq_key: return {"has_bugs": False}
     import json as _j, re as _r
-    prompt = ("Review this " + file_info["language"] + " code for bugs.\nFILE: " + file_info["name"] +
-              "\n```" + file_info["language"] + "\n" + file_info["content"][:3000] + "\n```\n" +
-              'Respond ONLY in JSON: {"has_bugs":true/false,"issues":["issue"],"fixed_content":"complete fixed code"}')
+
+    PREVIEW_CHARS = 6000
+    content = file_info["content"]
+    content_preview = content[:PREVIEW_CHARS]
+    truncated = len(content) > PREVIEW_CHARS
+
+    prompt = (
+        "Review this " + file_info["language"] + " code for bugs.\nFILE: " + file_info["name"] + "\n"
+        + ("[NOTE: showing first 6000 chars of a larger file — only flag/fix issues you can actually see]\n" if truncated else "")
+        + "```" + file_info["language"] + "\n" + content_preview + "\n```\n"
+        + 'Respond ONLY in JSON: {"has_bugs":true/false,"issues":["issue"],"fixed_content":"complete corrected code for the shown portion"}'
+    )
     try:
         resp = httpx.post("https://api.groq.com/openai/v1/chat/completions",
-            json={"model":"llama-3.1-8b-instant","messages":[{"role":"user","content":prompt}],"max_tokens":2048,"temperature":0.1},
-            headers={"Authorization":"Bearer "+groq_key,"Content-Type":"application/json"}, timeout=20)
+            json={"model":"llama-3.3-70b-versatile","messages":[{"role":"user","content":prompt}],"max_tokens":8192,"temperature":0.1},
+            headers={"Authorization":"Bearer "+groq_key,"Content-Type":"application/json"}, timeout=30)
         resp.raise_for_status()
         raw = resp.json()["choices"][0]["message"]["content"].strip()
         m = _r.search(r"\{.*\}", raw, _r.DOTALL)
-        if m: return _j.loads(m.group(0))
+        if m:
+            result = _j.loads(m.group(0))
+            if truncated and result.get("fixed_content"):
+                original_tail = content[PREVIEW_CHARS:]
+                result["fixed_content"] = result["fixed_content"] + "\n" + original_tail
+            return result
     except Exception: pass
     return {"has_bugs": False}
 
@@ -2766,7 +2795,10 @@ Quality standards:
         # =========================================================
         thinking_steps.append({"step": "Planning project architecture and file manifest...", "status": "active"})
 
-        plan_prompt = f"""You are a principal engineer. Plan a COMPLETE, LARGE-SCALE production codebase.
+        plan_prompt = f"""You are a principal engineer. Plan a COMPLETE, production-grade codebase for the
+project below. This is a "{scale}"-scale request (rough guide: {target_files} files is a reasonable
+ballpark for something this size), but the actual file count and size of each file should be
+driven by what this specific project genuinely needs — not by hitting a number.
 
 PROJECT: {message}
 DEFAULT LANGUAGE: {default_lang}
@@ -2788,12 +2820,19 @@ Output ONLY a JSON object - no markdown fences, no explanation, just raw JSON:
 }}
 
 RULES:
-- Plan EXACTLY {target_files} files minimum - this is a large production codebase
-- Every file must be substantial: minimum 200 lines, aim for 500-2000 lines each
-- Include ALL of: main app, routers/routes, models, services, middleware, database,
-  config, utils, tests (one test file per major module), README.md, .env.example,
-  requirements.txt or package.json, .gitignore, Dockerfile, docker-compose.yml
+- Plan as many files as this project genuinely requires to be complete and well-organized —
+  roughly {target_files} is typical for a project of this scope, but use your judgment. Do NOT
+  pad the file count or split things up artificially just to hit a number.
+- Each file should be exactly as long as a correct, clean implementation requires. Do not
+  inflate line counts, add filler, or over-engineer for size. A well-written 150-line file that
+  does its one job cleanly is better than a bloated 800-line file padded with boilerplate.
+- Include what the project actually needs from: main app, routers/routes, models, services,
+  middleware, database, config, utils, tests (for modules with real logic worth testing),
+  README.md, .env.example, requirements.txt or package.json, .gitignore, Dockerfile,
+  docker-compose.yml — skip anything that isn't relevant to this specific project.
 - Each file has a single clear responsibility
+- Favor efficient, well-chosen algorithms and data structures — optimize for correct time and
+  space complexity, not for volume of code
 - estimated_lines should be realistic (a full auth service is 400+ lines)"""
 
         plan_raw = self.router.generate(
@@ -2878,7 +2917,9 @@ YOUR TASK: Write the complete contents of this file:
   Path:        {fpath}
   Language:    {flang}
   Purpose:     {fdesc}
-  Target size: {fest} lines minimum{imports_note}
+  Rough scope: ~{fest} lines is a reasonable ballpark for this file's purpose, but write however
+               many lines correct, clean code actually needs — do not pad to hit that number,
+               and do not artificially compress genuinely necessary logic to write less.{imports_note}
 
 OUTPUT FORMAT:
 - Output ONLY the raw file content, nothing else
@@ -2889,10 +2930,14 @@ MANDATORY:
 - ZERO placeholders - no "# TODO", no "pass", no "...", no stub functions
 - ZERO truncation - write every single line, never skip or abbreviate
 - Full type annotations on everything
-- Comprehensive error handling
-- Complete docstrings on every class and function
-- Input validation on all external inputs
-- Write {fest} lines minimum - write more if needed
+- Proper error handling where operations can genuinely fail — not a wrapping try/except around
+  every line for its own sake
+- Docstrings on public functions/classes where they add real information beyond the name
+- Input validation on all external/untrusted inputs
+- Choose efficient algorithms and data structures for this file's job — optimize for correct
+  time and space complexity, not for line count
+- Match the function/class names and signatures implied by the file's dependencies exactly —
+  consistency with the rest of the project matters more than any individual file's size
 
 BEGIN FILE NOW:"""
 
