@@ -603,6 +603,65 @@ def _detect_code_scale(message: str) -> str:
     return "simple"
 
 
+def _check_syntax(language: str, content: str) -> Optional[str]:
+    """
+    Deterministic syntax validation — a real parser, not an LLM guess.
+    Returns an error description string if the code is syntactically broken,
+    or None if it's valid (or if no checker is available for this language,
+    which is a silent no-op rather than a false failure).
+
+    Coverage:
+      - Python: ast.parse (stdlib, always available)
+      - JSON:   json.loads (stdlib, always available)
+      - YAML:   PyYAML if installed (optional — skips cleanly if not)
+      - JS/TS:  pyjsparser if installed (optional — skips cleanly if not).
+                Note: pyjsparser is JS-only; TS-specific syntax (interfaces,
+                type annotations) will false-positive, so TS is skipped here
+                until a proper TS-aware checker is added.
+
+    Languages without a checker (Go, Rust, Java, C/C++, HTML, CSS, etc.)
+    return None — not validated, but never blocks generation either.
+    """
+    lang = (language or "").lower()
+
+    if lang in ("python", "py"):
+        import ast as _ast
+        try:
+            _ast.parse(content)
+            return None
+        except SyntaxError as se:
+            return f"{type(se).__name__}: {se.msg} (line {se.lineno})"
+
+    if lang == "json":
+        try:
+            json.loads(content)
+            return None
+        except json.JSONDecodeError as je:
+            return f"JSONDecodeError: {je.msg} (line {je.lineno}, col {je.colno})"
+
+    if lang in ("yaml", "yml"):
+        try:
+            import yaml as _yaml
+        except ImportError:
+            return None  # PyYAML not installed — skip, don't block
+        try:
+            _yaml.safe_load(content)
+            return None
+        except Exception as ye:
+            return f"YAML error: {ye}"
+
+    if lang == "javascript":
+        try:
+            import pyjsparser as _pyjsparser
+        except ImportError:
+            return None  # optional dependency not installed — skip
+        try:
+            _pyjsparser.parse(content)
+            return None
+        except Exception as jse:
+            return f"JS syntax error: {jse}"
+
+    return None  # no checker available for this language — not validated
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1217,9 +1276,32 @@ Return ONLY this JSON, nothing before or after:
             except Exception as e:
                 logger.warning(f"Stage 1 failed: {e}")
 
-        # If own model unavailable, still run API — but log clearly why
+        # If own model unavailable, draft with a fast API call instead so the
+        # refinement/humanization pass (Stage 2 below) still runs. Previously
+        # this skipped straight to a raw, unpolished direct-API response —
+        # meaning Stage 2's humanization never ran AT ALL while the own model
+        # is down (which, per production logs, is currently permanent — it
+        # 400s on every call). That silently disabled the entire quality-polish
+        # step for every general response.
         if not raw_response or len(raw_response.split()) < 5:
-            logger.info("Own model unavailable — direct API generation (no refinement this request)")
+            try:
+                raw_response = self.router.generate(
+                    prompt,
+                    task_type   = "fast",
+                    temperature = temperature,
+                    max_tokens  = min(max_tok, 1024),
+                    domain      = domain,
+                    no_cache    = no_cache,
+                )
+                if raw_response:
+                    logger.info(f"Stage 1 fallback OK: {len(raw_response.split())} words from fast API draft")
+            except Exception as e:
+                logger.warning(f"Stage 1 fallback draft failed: {e}")
+
+        # If even the fallback draft failed, there's genuinely nothing to
+        # refine — fall back to one direct, fully-instructed generation
+        if not raw_response or len(raw_response.split()) < 5:
+            logger.info("No draft available from any source — direct API generation (no refinement this request)")
             return self.router.generate(
                 prompt,
                 task_type   = task_type,
@@ -2906,6 +2988,53 @@ RULES:
             "status": "active"
         })
 
+        def _looks_like_reasoning_not_code(text: str) -> bool:
+            """
+            Detects when a model dumped its chain-of-thought/planning monologue
+            instead of actual source code — confirmed in production: files like
+            auth_service.py and index.js came back containing literal text like
+            "We need to output the raw file content... Let's design... Now we
+            need to ensure we have proper docstrings" instead of code. This
+            happens with reasoning-style models whose deliberation isn't
+            stripped before being treated as the final answer.
+            """
+            tell_tales = [
+                "we need to", "let's design", "let's craft", "let's write",
+                "now we need", "i'll design", "i need to", "let me think",
+                "we'll need to", "we can just", "let's produce", "we should",
+            ]
+            sample = text[:2000].lower()
+            hits = sum(1 for t in tell_tales if t in sample)
+            # Two or more of these phrases in the opening of a "file" is not
+            # a coincidence — real source files don't narrate themselves.
+            return hits >= 2
+
+        def _has_degenerate_repetition(text: str, max_repeats: int = 12) -> Optional[int]:
+            """
+            Detects a runaway repetition loop — confirmed in production: a
+            .gitignore file and part of an index.js file degenerated into the
+            exact same line repeated hundreds of times until the token budget
+            ran out. Returns the character index where repetition begins
+            (so the caller can truncate there), or None if the file is clean.
+            """
+            lines = text.split("\n")
+            run_start_idx = 0
+            prev_line = None
+            run_len = 1
+            char_pos = 0
+            for i, line in enumerate(lines):
+                stripped = line.strip()
+                if stripped and stripped == prev_line:
+                    run_len += 1
+                    if run_len > max_repeats:
+                        return run_start_idx
+                else:
+                    run_len = 1
+                    run_start_idx = char_pos
+                prev_line = stripped
+                char_pos += len(line) + 1
+            return None
+
         def generate_one_file(file_info, idx):
             fpath = file_info.get("path", f"file_{idx}.txt")
             flang = file_info.get("language", default_lang)
@@ -2947,19 +3076,96 @@ MANDATORY:
 BEGIN FILE NOW:"""
 
             try:
-                content = self.router.generate(
-                    prompt=file_prompt,
-                    task_type="coding",
-                    temperature=0.05,
-                    max_tokens=max_file_tok,
-                    no_cache=True,   # each file MUST be uniquely generated — see router.generate() docstring
-                )
+                def _do_generate(strict: bool) -> str:
+                    prompt = file_prompt
+                    if strict:
+                        prompt += (
+                            "\n\nCRITICAL: Your previous attempt failed validation. Output ONLY "
+                            "compilable source code — no reasoning, no narration, no phrases like "
+                            "'we need to' or 'let's design'. If you catch yourself explaining your "
+                            "plan instead of writing code, stop and write the code instead. Do not "
+                            "repeat any line more than a few times — write real, varied logic."
+                        )
+                    return self.router.generate(
+                        prompt=prompt,
+                        task_type="coding",
+                        temperature=0.05,
+                        max_tokens=max_file_tok,
+                        no_cache=True,   # each file MUST be uniquely generated — see router.generate() docstring
+                    )
+
+                content = _do_generate(strict=False)
                 if not content or len(content.strip()) < 50:
                     return None
                 content = content.strip()
                 if content.startswith("```"):
                     content = _re.sub(r"^```[^\n]*\n?", "", content)
                     content = _re.sub(r"\n?```\s*$", "", content).strip()
+
+                # ── Validate: reject reasoning-dumps and repetition loops ────
+                needs_retry = False
+                if _looks_like_reasoning_not_code(content):
+                    logger.warning(f"File {fpath}: generation looked like reasoning, not code — retrying")
+                    needs_retry = True
+                repeat_at = _has_degenerate_repetition(content)
+                if repeat_at is not None:
+                    logger.warning(f"File {fpath}: degenerate repetition detected at char {repeat_at} — retrying")
+                    needs_retry = True
+
+                if needs_retry:
+                    retry_content = _do_generate(strict=True)
+                    if retry_content and len(retry_content.strip()) >= 50:
+                        retry_content = retry_content.strip()
+                        if retry_content.startswith("```"):
+                            retry_content = _re.sub(r"^```[^\n]*\n?", "", retry_content)
+                            retry_content = _re.sub(r"\n?```\s*$", "", retry_content).strip()
+                        # Only use the retry if it's actually better than the original
+                        if not _looks_like_reasoning_not_code(retry_content):
+                            content = retry_content
+                            repeat_at = _has_degenerate_repetition(content)
+                    # If still repeating, truncate at the last point before it degenerated
+                    # rather than shipping hundreds of duplicate lines
+                    if repeat_at is not None and repeat_at > 200:
+                        content = content[:repeat_at].rstrip()
+
+                # ── Deterministic syntax check (multi-language) ─────────────
+                # Unlike the checks above (pattern-matching for obvious junk),
+                # this is a real parser where one's available, not a guess —
+                # it either succeeds or it doesn't. Catches actual broken code
+                # with zero false positives, and feeds the exact error back to
+                # the model for a targeted fix instead of a generic "try again".
+                for _syntax_attempt in range(2):
+                    syntax_error = _check_syntax(flang, content)
+                    if syntax_error is None:
+                        break
+                    if _syntax_attempt == 1:
+                        logger.warning(f"File {fpath}: still has a syntax error after fix attempt: {syntax_error}")
+                        break
+                    logger.warning(f"File {fpath}: syntax error {syntax_error} — requesting a targeted fix")
+                    fix_prompt = (
+                        f"{file_prompt}\n\nYour previous attempt has a syntax error:\n"
+                        f"  {syntax_error}\n\n"
+                        f"Here is what you wrote:\n---\n{content}\n---\n\n"
+                        f"Output the COMPLETE corrected file (not just the fix, the whole file), "
+                        f"with this syntax error resolved. Same rules as before: no reasoning, "
+                        f"no narration, no placeholders, just the corrected source code."
+                    )
+                    try:
+                        fixed = self.router.generate(
+                            prompt=fix_prompt, task_type="coding",
+                            temperature=0.05, max_tokens=max_file_tok, no_cache=True,
+                        )
+                        if fixed and len(fixed.strip()) >= 50:
+                            fixed = fixed.strip()
+                            if fixed.startswith("```"):
+                                fixed = _re.sub(r"^```[^\n]*\n?", "", fixed)
+                                fixed = _re.sub(r"\n?```\s*$", "", fixed).strip()
+                            content = fixed
+                        else:
+                            break
+                    except Exception:
+                        break
+
                 line_count = content.count("\n") + 1
                 return {
                     "name":     fpath,
