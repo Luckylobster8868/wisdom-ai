@@ -3270,6 +3270,51 @@ BEGIN FILE NOW:"""
                     except Exception:
                         break
 
+                # ── Complexity / optimization pass ───────────────────────────
+                # Deterministic anti-pattern scan first (Python only, real
+                # findings with line numbers) — if it finds nothing and the
+                # file compiled/parsed cleanly, we don't bother the model with
+                # a vague "optimize this" request that has nothing concrete to
+                # act on. For non-Python files (no static detector available
+                # yet), skip this pass entirely rather than asking the model
+                # to guess at inefficiencies with zero anchoring — that just
+                # invites hallucinated "fixes" that change working code for
+                # no real reason.
+                complexity_issues = _find_complexity_issues(flang, content)
+                if complexity_issues:
+                    logger.info(f"File {fpath}: {len(complexity_issues)} complexity issue(s) found — requesting optimization")
+                    issues_text = "\n".join(f"- {i}" for i in complexity_issues)
+                    optimize_prompt = (
+                        f"Optimize this {flang} file for time and space complexity. "
+                        f"A static scan found these specific concerns:\n{issues_text}\n\n"
+                        f"FILE:\n---\n{content}\n---\n\n"
+                        f"Rules:\n"
+                        f"- Fix ONLY genuine complexity problems from the list above — "
+                        f"don't touch anything else, don't change behavior or output.\n"
+                        f"- If a flagged pattern is actually fine as-is (e.g. the list is "
+                        f"always tiny, or `+=` isn't in a hot loop), leave it alone.\n"
+                        f"- Output the COMPLETE corrected file, no reasoning, no narration, "
+                        f"no partial diffs — just the full corrected source code."
+                    )
+                    try:
+                        optimized = self.router.generate(
+                            prompt=optimize_prompt, task_type="coding",
+                            temperature=0.1, max_tokens=max_file_tok, no_cache=True,
+                        )
+                        if optimized and len(optimized.strip()) >= 50:
+                            optimized = optimized.strip()
+                            if optimized.startswith("```"):
+                                optimized = _re.sub(r"^```[^\n]*\n?", "", optimized)
+                                optimized = _re.sub(r"\n?```\s*$", "", optimized).strip()
+                            # Re-validate: an "optimization" that breaks syntax
+                            # is worse than the original — reject it if so.
+                            if _check_syntax(flang, optimized) is None and not _looks_like_reasoning_not_code(optimized):
+                                content = optimized
+                            else:
+                                logger.warning(f"File {fpath}: optimization pass produced invalid code — keeping original")
+                    except Exception as e:
+                        logger.warning(f"File {fpath}: optimization pass failed: {e}")
+
                 line_count = content.count("\n") + 1
                 return {
                     "name":     fpath,
