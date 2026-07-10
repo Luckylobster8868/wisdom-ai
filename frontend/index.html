@@ -1013,18 +1013,30 @@ function md(text){
   // This prevents # comments inside code from becoming <h1> headings
   const codeMap={};
   
-  // File cards: ## 📄 filename.ext\n```lang\ncode```
-  text=text.replace(/^##\s*(?:📄\s*)?`?([^\n`]+\.[a-zA-Z0-9]+)`?\s*\n```(\w*)\n([\s\S]*?)```/gm,
-    (_,fname,lang,code)=>{
-      fname=fname.trim();
-      const id="__CD"+uid()+"__";
-      const lbl=lang||_ext2lang(fname)||"code";
-      const ext=_ext(lbl), icon=_fileIcon(fname), lc=_langClass(lbl);
-      window._cb[id.replace(/__/g,"")]={code:code.trim(),lang:lbl,ext,name:fname};
-      const cbid=id.replace(/__/g,"");
-      codeMap[id]=`<div class="fcard"><div class="fcard-hdr" onclick="toggleFcard(this)"><div class="fcard-title"><span>${icon}</span><span>${fname}</span><span class="clang-badge ${lc}">${lbl}</span></div><div class="fcard-acts"><button class="cbtn" onclick="event.stopPropagation();cc('${cbid}')">copy</button><button class="cbtn" onclick="event.stopPropagation();dc('${cbid}')">↓</button></div></div><div class="fcard-body"><pre><code>${esc(code.trim())}</code></pre></div></div>`;
-      return id;
-    });
+  // File cards — tolerant of realistic model formatting variance.
+  // Previously required an EXACT literal pattern (## 📄 file.ext immediately
+  // followed by a fence with zero blank lines), so minor, harmless variations
+  // in how the model wrote the heading silently broke card rendering and
+  // dumped the whole response as raw text instead. This now accepts:
+  //   - heading level # through ####
+  //   - optional 📄/📁 emoji, "File:"/"Filename:" prefix, ** bold, backticks
+  //   - any amount of blank space between the heading and the code fence
+  //   - a bold-only filename heading with no # at all (**file.ext**)
+  const FCARD_RE = /^#{1,4}\s*(?:📄|📁)?\s*(?:\*{0,2})(?:File(?:name)?:\s*)?`?([^\n`*]+\.[a-zA-Z0-9]{1,10})`?(?:\*{0,2})\s*\n+```(\w*)\n?([\s\S]*?)```/gm;
+  const FCARD_BOLD_RE = /^\*\*([^\n*]+\.[a-zA-Z0-9]{1,10})\*\*\s*\n+```(\w*)\n?([\s\S]*?)```/gm;
+
+  const _makeFcard = (fname, lang, code) => {
+    fname=fname.trim();
+    const id="__CD"+uid()+"__";
+    const lbl=lang||_ext2lang(fname)||"code";
+    const ext=_ext(lbl), icon=_fileIcon(fname), lc=_langClass(lbl);
+    window._cb[id.replace(/__/g,"")]={code:code.trim(),lang:lbl,ext,name:fname};
+    const cbid=id.replace(/__/g,"");
+    codeMap[id]=`<div class="fcard"><div class="fcard-hdr" onclick="toggleFcard(this)"><div class="fcard-title"><span>${icon}</span><span>${fname}</span><span class="clang-badge ${lc}">${lbl}</span></div><div class="fcard-acts"><button class="cbtn" onclick="event.stopPropagation();cc('${cbid}')">copy</button><button class="cbtn" onclick="event.stopPropagation();dc('${cbid}')">↓</button></div></div><div class="fcard-body"><pre><code>${esc(code.trim())}</code></pre></div></div>`;
+    return id;
+  };
+  text=text.replace(FCARD_RE, (_,fname,lang,code)=>_makeFcard(fname,lang,code));
+  text=text.replace(FCARD_BOLD_RE, (_,fname,lang,code)=>_makeFcard(fname,lang,code));
 
   // Regular code blocks
   text=text.replace(/```(\w*)\n?([\s\S]*?)```/g,(_,lang,code)=>{
@@ -1998,7 +2010,7 @@ async function sendMessage(){
   history.push({role:"user",content:txt});
   const _last=txt, body=buildBody(txt);
   try{
-    const res=await fetch(`${API}/chat`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+    const res=await fetch(`${API}/chat`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(600000)});
     rmTyping();
     if(res.status===429){
       addAI({response:"Too many requests — please wait.",blocked:true,block_reason:"Rate limit",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
