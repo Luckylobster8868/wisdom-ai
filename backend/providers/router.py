@@ -93,8 +93,13 @@ class OwnModelProvider:
     Falls back to API providers if HF is unavailable or cold-starting.
     """
 
-    # HF Inference API endpoints (try both — new router is more reliable)
-    _HF_URL        = "https://api-inference.huggingface.co/models/{repo}"
+    # HF Inference API endpoint.
+    # NOTE: _HF_URL (the old "classic" api-inference.huggingface.co endpoint)
+    # has been removed from the attempt list — confirmed in production logs
+    # that this domain no longer resolves at all (NameResolutionError on every
+    # single call), so trying it was pure wasted latency on every generation.
+    # HuggingFace has fully migrated to the router endpoint below.
+    _HF_URL        = "https://api-inference.huggingface.co/models/{repo}"  # kept for reference, not used
     _HF_ROUTER_URL = "https://router.huggingface.co/hf-inference/models/{repo}"
 
     def __init__(self) -> None:
@@ -165,10 +170,10 @@ class OwnModelProvider:
 
         repo  = cfg.providers.own_model_repo
         token = cfg.providers.own_model_token
-        # Try the newer HF router URL first (more reliable), fall back to classic
+        # Only the router URL — the classic endpoint is confirmed dead (DNS
+        # no longer resolves), so there is no working fallback URL to try.
         urls  = [
             self._HF_ROUTER_URL.format(repo=repo),
-            self._HF_URL.format(repo=repo),
         ]
 
         system_msg = system or (
@@ -241,6 +246,21 @@ class OwnModelProvider:
                     if resp.status_code in (401, 403):
                         logger.warning(f"Own model auth error {resp.status_code} — check HF_TOKEN")
                         self._failed = True
+                        return None
+
+                    if resp.status_code == 400:
+                        # "Model not supported by provider hf-inference" is a
+                        # permanent configuration problem, not a transient one —
+                        # confirmed in production logs to fail identically on
+                        # every single call. Trip the cooldown immediately
+                        # instead of burning a failed request on every future
+                        # generation until the natural failure counter climbs.
+                        logger.warning(
+                            f"Own model HTTP 400 on {url}: {resp.text[:150]} — "
+                            f"treating as permanent, cooling down for 10 min"
+                        )
+                        self._consecutive_failures = self._max_failures
+                        self._last_failure_time = _time.time()
                         return None
 
                     logger.warning(f"Own model HTTP {resp.status_code} on {url}: {resp.text[:150]}")
@@ -876,6 +896,7 @@ class AIRouter:
         max_tokens:  int   = 0,
         system:      str   = "",
         domain:      str   = "general",
+        no_cache:    bool  = False,
     ) -> str:
         """
         Generate text using best available provider.
@@ -891,6 +912,18 @@ class AIRouter:
             max_tokens:  Override max tokens (0 = use config default)
             system:      Optional system message
             domain:      Task domain for training data categorization
+            no_cache:    Bypass the semantic cache entirely (get AND set).
+                         MUST be True for any caller generating multiple
+                         distinct outputs from prompts that share a large
+                         common prefix — e.g. per-file code generation
+                         within one project, where every file's prompt
+                         shares the same project_context block. The cache's
+                         TF-IDF similarity check has no way to know two
+                         such prompts are asking for *different files*; it
+                         only sees ~90% token overlap and returns file A's
+                         cached content for file B's request. Confirmed in
+                         production logs: 18 consecutive "Cache hit" events
+                         during a single multi-file generation run.
 
         Returns:
             Generated text string
@@ -899,7 +932,7 @@ class AIRouter:
         t_start = time.time()
 
         # ── Cache check — skip API entirely for repeated questions ───────────
-        cached = self._cache.get(prompt, task_type)
+        cached = None if no_cache else self._cache.get(prompt, task_type)
         if cached:
             logger.info("Cache hit — skipping API call", extra={"task_type": task_type})
             return cached
@@ -950,7 +983,8 @@ class AIRouter:
                 metrics.increment("teacher_quality_total", quality)
 
                 # Cache successful response to avoid burning quota on repeats
-                self._cache.set(prompt, task_type, result.text, quality)
+                if not no_cache:
+                    self._cache.set(prompt, task_type, result.text, quality)
 
                 logger.info(
                     "Generation complete",
