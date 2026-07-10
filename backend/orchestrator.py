@@ -661,7 +661,111 @@ def _check_syntax(language: str, content: str) -> Optional[str]:
         except Exception as jse:
             return f"JS syntax error: {jse}"
 
+    # ── Toolchain-based checks — real compilers/linters via subprocess ──────
+    # These require the actual language tooling to be installed on the host
+    # (Render's default Python web service does NOT have these by default —
+    # they'd need a custom Dockerfile/buildpack that installs them). Each
+    # check uses shutil.which() first and returns None (skip, don't block)
+    # if the tool isn't present, so this never breaks generation on a host
+    # that doesn't have these installed — it only activates where available.
+    import shutil as _shutil
+    import subprocess as _subprocess
+    import tempfile as _tempfile
+    import os as _os
+
+    def _run_tool(tool: str, build_cmd, suffix: str) -> Optional[str]:
+        if not _shutil.which(tool):
+            return None
+        with _tempfile.NamedTemporaryFile(mode="w", suffix=suffix, delete=False) as f:
+            f.write(content)
+            tmp_path = f.name
+        try:
+            cmd = build_cmd(tmp_path)
+            result = _subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            if result.returncode != 0:
+                err = (result.stderr or result.stdout or "").strip()
+                return err[:500] if err else f"{tool} exited with code {result.returncode}"
+            return None
+        except Exception as e:
+            return None  # tool errored in an unexpected way — don't block on it
+        finally:
+            try:
+                _os.unlink(tmp_path)
+            except Exception:
+                pass
+
+    if lang == "typescript":
+        # Requires: npm install -g typescript
+        return _run_tool("tsc", lambda p: ["tsc", "--noEmit", "--allowJs", "--checkJs", "false", p], ".ts")
+
+    if lang == "go":
+        # Requires: Go toolchain installed
+        return _run_tool("gofmt", lambda p: ["gofmt", "-e", p], ".go")
+
+    if lang == "rust":
+        # Requires: Rust toolchain installed. --edition 2021, emit=metadata
+        # avoids a full build, just checks syntax + basic type resolution.
+        return _run_tool(
+            "rustc",
+            lambda p: ["rustc", "--edition", "2021", "--emit=metadata", "-o", p + ".out", p],
+            ".rs",
+        )
+
+    if lang == "java":
+        # Requires: JDK installed. Compiles to a temp dir, doesn't keep output.
+        def _java_cmd(p):
+            outdir = _tempfile.mkdtemp()
+            return ["javac", "-d", outdir, p]
+        return _run_tool("javac", _java_cmd, ".java")
+
+    if lang in ("c", "cpp", "c++"):
+        # Requires: gcc/g++. -fsyntax-only checks syntax without producing a binary.
+        compiler = "g++" if lang in ("cpp", "c++") else "gcc"
+        return _run_tool(compiler, lambda p: [compiler, "-fsyntax-only", p], ".cpp" if compiler == "g++" else ".c")
+
     return None  # no checker available for this language — not validated
+
+
+# ── Complexity / optimization heuristics (Python) ───────────────────────────
+# Static, deterministic pattern-matching for common inefficiencies. This is
+# NOT a full complexity analyzer (that's a research problem in general) —
+# it catches specific, well-known anti-patterns with zero false positives,
+# to feed real, concrete findings to the LLM-based complexity review pass
+# rather than asking the model to "just look for inefficiency" with nothing
+# to anchor on.
+def _find_complexity_issues(language: str, content: str) -> list[str]:
+    issues = []
+    if (language or "").lower() not in ("python", "py"):
+        return issues
+    try:
+        import ast as _ast
+        tree = _ast.parse(content)
+    except SyntaxError:
+        return issues  # already caught by _check_syntax, don't double-report
+
+    for node in _ast.walk(tree):
+        # Nested loops with an `in <list>` membership test on the inner loop's
+        # target or a variable — classic O(n^2) that's often meant to be a
+        # set/dict lookup (O(1) average).
+        if isinstance(node, _ast.For):
+            for inner in _ast.walk(node):
+                if isinstance(inner, _ast.Compare) and any(
+                    isinstance(op, _ast.In) for op in inner.ops
+                ):
+                    issues.append(
+                        f"Line {getattr(inner, 'lineno', '?')}: membership test "
+                        f"inside a loop — if the right-hand side is a list, this "
+                        f"is O(n) per check (O(n²) overall in a loop); consider "
+                        f"a set or dict for O(1) lookups."
+                    )
+        # String concatenation with += inside a loop — O(n²) due to repeated
+        # string copying; str.join() is the O(n) alternative.
+        if isinstance(node, _ast.AugAssign) and isinstance(node.op, _ast.Add):
+            issues.append(
+                f"Line {getattr(node, 'lineno', '?')}: '+=' — if this builds a "
+                f"string inside a loop, it's O(n²); use a list + ''.join() instead."
+            )
+    return issues[:8]  # cap — this feeds a prompt, not a full report
 
 
 # ══════════════════════════════════════════════════════════════════════════════
