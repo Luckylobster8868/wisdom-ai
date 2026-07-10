@@ -12,3 +12,6 @@ httpcore==1.*
 duckduckgo-search==6.2.6
 Pillow==10.4.0
 
+# Multi-language code-gen syntax validation (see backend/orchestrator.py _check_syntax)
+PyYAML==6.0.2
+pyjsparser==2.7.1
