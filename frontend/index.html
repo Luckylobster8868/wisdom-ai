@@ -804,6 +804,7 @@ html.widget-mode .jp-msgs{
 .sett-danger-btn:hover{opacity:.7}
 
 </style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 </head>
 <body>
 <div class="app">
@@ -991,7 +992,7 @@ function handleKey(e){if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendMe
 
 // ── HELPERS ───────────────────────────────────────────────
 const _EXT={python:"py",javascript:"js",typescript:"ts",bash:"sh",shell:"sh",html:"html",css:"css",json:"json",sql:"sql",rust:"rs",go:"go",java:"java",cpp:"cpp",c:"c",ruby:"rb",php:"php",yaml:"yaml",markdown:"md",text:"txt"};
-const _ICONS={py:"🐍",js:"⚡",ts:"🔷",html:"🌐",css:"🎨",json:"{}",sh:"⚡",sql:"🗄",rs:"🦀",go:"🐹",java:"☕",cpp:"⚙",c:"⚙",rb:"💎",php:"🐘",md:"📝",yaml:"⚙",txt:"📄"};
+const _ICONS={py:"🐍",js:"⚡",ts:"🔷",html:"🌐",css:"🎨",json:"{}",sh:"⚡",sql:"🗄",rs:"🦀",go:"🐹",java:"☕",cpp:"⚙",c:"⚙",rb:"💎",php:"🐘",md:"📝",yaml:"⚙",txt:"📄",pdf:"📄",doc:"📝",docx:"📝",xls:"📊",xlsx:"📊",ppt:"📋",pptx:"📋",csv:"📊",zip:"🗜️",tar:"🗜️",gz:"🗜️",rar:"🗜️","7z":"🗜️",png:"🖼️",jpg:"🖼️",jpeg:"🖼️",gif:"🖼️",svg:"🖼️"};
 const _LANGCLS={python:"lang-python",javascript:"lang-javascript",js:"lang-js",typescript:"lang-typescript",ts:"lang-ts",html:"lang-html",css:"lang-css",json:"lang-json",bash:"lang-bash",sh:"lang-sh",sql:"lang-sql",rust:"lang-rust",go:"lang-go",java:"lang-java",cpp:"lang-cpp",c:"lang-c"};
 
 function _fileIcon(name){
@@ -1113,7 +1114,7 @@ function addUser(text){
   const msgs=document.getElementById("msgs");
   const row=document.createElement("div");row.className="mrow";
   const bub=document.createElement("div");bub.className="ubub";bub.textContent=text;
-  row.appendChild(bub);msgs.appendChild(row);scrollBot();
+  row.appendChild(bub);msgs.appendChild(row);scrollBot(true);
 }
 
 // ── WHO IS / WHAT IS — Image Lookup ────────────────────────────────────
@@ -1398,7 +1399,7 @@ function addAI(data){
           <span style="color:var(--text2)">${fc} file${fc!==1?'s':''}</span>
           ${tl ? `<span style="color:var(--text3)">·</span><span style="color:var(--text2)">${tl.toLocaleString()} lines</span>` : ""}
           <span style="color:var(--text3)">·</span>
-          <button onclick="genZip(this.closest('.aibub').dataset.usermsg||'')" style="background:none;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--text2);padding:2px 8px;cursor:pointer;font-size:10px;font-family:var(--mono)">↓ Download ZIP</button>
+          <button onclick="genZip(this.closest('.aibub').dataset.usermsg||'', this.closest('.aibub'))" style="background:none;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--text2);padding:2px 8px;cursor:pointer;font-size:10px;font-family:var(--mono)">↓ Download ZIP</button>
         `;
         stepsWrap.appendChild(sumEl);
         scrollBot();
@@ -1423,20 +1424,19 @@ function addAI(data){
         <span style="color:var(--text3)">·</span>
         <span style="color:var(--text2)">${totalLines.toLocaleString()} lines</span>
         <span style="color:var(--text3)">·</span>
-        <button onclick="genZip('${(data._userMsg||'').replace(/'/g,"\'")}');" style="background:none;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--text2);padding:2px 8px;cursor:pointer;font-size:10px;font-family:var(--mono)">↓ Download ZIP</button>
+        <button onclick="genZip('${(data._userMsg||'').replace(/'/g,"\'")}', this.closest('.aibub'));" style="background:none;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--text2);padding:2px 8px;cursor:pointer;font-size:10px;font-family:var(--mono)">↓ Download ZIP</button>
       `;
       bub.insertBefore(sumBar, bub.firstChild);
     }
   }
 
-  // ZIP button only if user explicitly requested a download/zip
+  // ZIP button for any raw code-block response (no fcards were parsed out,
+  // but there's still a code block worth offering as a download)
   {
-    const userMsg=(data._userMsg||"").toLowerCase();
-    const wantsZip=userMsg.includes("zip")||userMsg.includes("download")||userMsg.includes("save as")||userMsg.includes("export");
-    if(wantsZip && bub.querySelector(".cblock") && !bub.querySelector(".fcard")){
+    if(bub.querySelector(".cblock") && !bub.querySelector(".fcard")){
       const zb=document.createElement("a");zb.className="zipbtn";zb.href="#";
       zb.innerHTML=`<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download as ZIP`;
-      zb.onclick=e=>{e.preventDefault();genZip(data._userMsg||"");};
+      zb.onclick=e=>{e.preventDefault();genZip(data._userMsg||"", bub);};
       bub.appendChild(zb);
     }
   }
@@ -1463,7 +1463,21 @@ function addAI(data){
   const acts=document.createElement("div");acts.className="macts";
   const raw=data.response||"";
   function ab(l,fn){const b=document.createElement("button");b.className="abtn";b.textContent=l;b.onclick=fn;return b;}
-  const cpb=ab("Copy",()=>{navigator.clipboard.writeText(raw).then(()=>{cpb.textContent="Copied!";setTimeout(()=>cpb.textContent="Copy",1800);});});
+  // Strip markdown formatting for copy/share so pasted text doesn't carry
+  // literal #, ##, **, ` characters — keeps code block contents intact,
+  // just removes the fence markers themselves.
+  function _toPlainText(md){
+    return md
+      .replace(/^#{1,6}\s+/gm, "")          // headers
+      .replace(/\*\*(.+?)\*\*/g, "$1")      // bold
+      .replace(/\*(.+?)\*/g, "$1")          // italic
+      .replace(/```(\w*)\n?/g, "")          // code fence open (with optional lang)
+      .replace(/```/g, "")                  // code fence close
+      .replace(/`([^`]+)`/g, "$1")          // inline code
+      .trim();
+  }
+  const plain=_toPlainText(raw);
+  const cpb=ab("Copy",()=>{navigator.clipboard.writeText(plain).then(()=>{cpb.textContent="Copied!";setTimeout(()=>cpb.textContent="Copy",1800);});});
   let speaking=false;
   const spb=ab("Read",()=>{
     if(speaking){speechSynthesis.cancel();speaking=false;spb.textContent="Read";return;}
@@ -1472,7 +1486,7 @@ function addAI(data){
     const vs=speechSynthesis.getVoices();const pv=vs.find(v=>v.name.includes("Google")&&v.lang==="en-US")||vs.find(v=>v.lang==="en-US")||vs[0];
     if(pv)u.voice=pv;u.onend=()=>{speaking=false;spb.textContent="Read";};speechSynthesis.speak(u);speaking=true;spb.textContent="Stop";
   });
-  const shb=ab("Share",()=>{if(navigator.share)navigator.share({title:"Wisdom",text:raw.substring(0,400)}).catch(()=>{});else{navigator.clipboard.writeText(raw);showToast("Copied");}});
+  const shb=ab("Share",()=>{if(navigator.share)navigator.share({title:"Wisdom",text:plain.substring(0,400)}).catch(()=>{});else{navigator.clipboard.writeText(plain);showToast("Copied");}});
   acts.appendChild(cpb);acts.appendChild(spb);acts.appendChild(shb);
   cont.appendChild(acts);
   wrap.appendChild(av);wrap.appendChild(cont);row.appendChild(wrap);msgs.appendChild(row);scrollBot();
@@ -1764,11 +1778,50 @@ function _streamRenderText(el, text, onDone){
 }
 
 // ── ZIP GENERATION ────────────────────────────────────────
-async function genZip(description){
+// Collects {path, content} for every file card rendered in a given bubble,
+// using the code already stored in window._cb by the fcard renderer.
+function _filesFromBubble(bubEl){
+  if(!bubEl) return [];
+  const out=[];
+  bubEl.querySelectorAll(".fcard").forEach(card=>{
+    const btn=card.querySelector(".cbtn");
+    if(!btn) return;
+    const m=(btn.getAttribute("onclick")||"").match(/cc\('([^']+)'\)/);
+    if(!m) return;
+    const cbid=m[1];
+    const entry=window._cb && window._cb[cbid];
+    if(entry && entry.code){
+      out.push({path: entry.name || (cbid+"."+(entry.ext||"txt")), content: entry.code});
+    }
+  });
+  return out;
+}
+
+async function genZip(description, bubEl){
+  // Prefer zipping what's actually on screen — instant, and guaranteed to
+  // match exactly what the user reviewed. Only falls back to a fresh server
+  // generation if this response genuinely has no file cards to work with
+  // (e.g. a raw, un-carded code dump).
+  const files = _filesFromBubble(bubEl);
+  if(files.length > 0 && window.JSZip){
+    showToast("Zipping files...");
+    try{
+      const zip=new JSZip();
+      files.forEach(f=>zip.file(f.path, f.content));
+      const blob=await zip.generateAsync({type:"blob"});
+      const name=(description||"project").replace(/[^a-z0-9\s]/gi,"").trim().split(" ").slice(0,4).join("_").toLowerCase()||"project";
+      const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name+".zip";a.click();
+      showToast(`Downloaded ${name}.zip · ${files.length} files`);
+      return;
+    }catch(e){
+      showToast("Zip failed — trying full regeneration instead");
+    }
+  }
+  // Fallback: no file cards available client-side, regenerate on the server
   showToast("Generating ZIP...");
   try{
-    const name=description.replace(/[^a-z0-9\s]/gi,"").trim().split(" ").slice(0,4).join("_").toLowerCase()||"project";
-    const lang=description.toLowerCase().includes("react")||description.toLowerCase().includes("javascript")?"javascript":"python";
+    const name=(description||"project").replace(/[^a-z0-9\s]/gi,"").trim().split(" ").slice(0,4).join("_").toLowerCase()||"project";
+    const lang=(description||"").toLowerCase().includes("react")||(description||"").toLowerCase().includes("javascript")?"javascript":"python";
     const res=await fetch(`${API}/generate/project`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({description,project_name:name,language:lang})});
     if(!res.ok)throw new Error(res.status);
     const blob=await res.blob();
@@ -2062,7 +2115,19 @@ async function sendFeedback(rid,rating,up,dn){
   catch{showToast("Feedback not saved");}
 }
 
-function scrollBot(){const m=document.getElementById("msgs");m.scrollTop=m.scrollHeight;}
+function scrollBot(force){
+  const m=document.getElementById("msgs");
+  if(!m) return;
+  // Only auto-scroll if the user is already near the bottom, or this call is
+  // explicitly forced (e.g. the user just sent their own message). Without
+  // this check, every appended chunk during a long response — fake step
+  // ticks, streamed tokens, each file card — yanked the view back to the
+  // bottom, making it impossible to scroll up to read earlier content.
+  const nearBottom = (m.scrollHeight - m.scrollTop - m.clientHeight) < 120;
+  if(force || nearBottom){
+    m.scrollTop = m.scrollHeight;
+  }
+}
 function showToast(msg){const t=document.getElementById("toast");t.textContent=msg;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),3000);}
 
 
