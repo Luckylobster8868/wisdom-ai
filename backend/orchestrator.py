@@ -1184,6 +1184,7 @@ Return ONLY this JSON, nothing before or after:
         domain:      str   = "general",
         timeout:     float = 25.0,
         system:      str   = "",    # ← System message enforces structure/format
+        no_cache:    bool  = False,
     ) -> str:
         """
         Entry point — called by orchestrator.
@@ -1226,6 +1227,7 @@ Return ONLY this JSON, nothing before or after:
                 max_tokens  = max_tok,
                 domain      = domain,
                 system      = system,   # ← Pass system message through
+                no_cache    = no_cache,
             )
 
         logger.info("Own model stage 1 complete", extra={"words": len(raw_response.split())})
@@ -1250,6 +1252,7 @@ Return ONLY this JSON, nothing before or after:
                 max_tokens  = max_tok,
                 domain      = domain,
                 system      = self._REFINE_SYSTEM,
+                no_cache    = no_cache,
             )
 
             # Parse JSON response
@@ -1294,6 +1297,7 @@ Return ONLY this JSON, nothing before or after:
             max_tokens  = max_tok,
             domain      = domain,
             system      = system,   # ← Pass system message through here too
+            no_cache    = no_cache,
         )
 
     def _save_training_pair(
@@ -2726,7 +2730,7 @@ Quality standards:
             thinking_steps.append({"step": "Generating project files...", "status": "active"})
             raw_code = self.parallel.run_parallel(
                 prompt=gen_prompt, task_type="coding",
-                temperature=0.1, max_tokens=max_tok, domain="coding"
+                temperature=0.1, max_tokens=max_tok, domain="coding", no_cache=True,
             )
             files = _parse_code_files(raw_code)
             file_count  = len(files)
@@ -2840,6 +2844,7 @@ RULES:
             task_type="coding",
             temperature=0.2,
             max_tokens=4096,
+            no_cache=True,
         )
 
         file_manifest = []
@@ -2862,7 +2867,7 @@ RULES:
             max_tok = min(cfg.providers.max_tokens * 2, 32000)
             raw_code = self.parallel.run_parallel(
                 prompt=gen_prompt, task_type="coding",
-                temperature=0.1, max_tokens=max_tok, domain="coding"
+                temperature=0.1, max_tokens=max_tok, domain="coding", no_cache=True,
             )
             files = _parse_code_files(raw_code)
             file_count  = len(files)
@@ -2947,6 +2952,7 @@ BEGIN FILE NOW:"""
                     task_type="coding",
                     temperature=0.05,
                     max_tokens=max_file_tok,
+                    no_cache=True,   # each file MUST be uniquely generated — see router.generate() docstring
                 )
                 if not content or len(content.strip()) < 50:
                     return None
