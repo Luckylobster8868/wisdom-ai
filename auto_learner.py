@@ -690,6 +690,16 @@ def run_scraping_cycle() -> dict:
     Called every 6 hours.
     Returns summary of what was collected.
     """
+    from backend.utils.activity_lock import wait_until_idle
+    # Defer starting if a live user request is currently in flight — this
+    # cycle makes its own Groq/Gemini/OpenRouter calls against the same
+    # shared, rate-limited free-tier quota a real user's request needs.
+    # Confirmed in production: a cycle started mid-request and directly
+    # competed for quota during an active code-generation run.
+    if not wait_until_idle(max_wait_seconds=120):
+        logger.info("Skipping this auto-learning cycle — system still busy after waiting")
+        return {"skipped": "system busy"}
+
     start = time.time()
     logger.info("=== Auto-learning cycle started ===")
     results = {}
