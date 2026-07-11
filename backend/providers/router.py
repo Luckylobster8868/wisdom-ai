@@ -792,12 +792,23 @@ class ResponseCache:
 # Provider and model registry — Cerebras first (30k TPM free, zero 429s in practice)
 _PROVIDER_MODELS: list[ModelCandidate] = [
     # Cerebras — ultra-fast, 30k TPM free, PRIMARY for 24/7
-    ModelCandidate("cerebras", "llama-3.3-70b",       ["default","reasoning","agent","coding","planning"], False, 128_000),
-    ModelCandidate("cerebras", "llama-3.1-8b",         ["fast","planning"],                                 False, 128_000),
+    ModelCandidate("cerebras", "llama3.1-70b",       ["default","reasoning","agent","coding","planning"], False, 128_000),
+    ModelCandidate("cerebras", "llama3.1-8b",         ["fast","planning"],                                 False, 128_000),
     # Groq — 30 RPM free — secondary
     ModelCandidate("groq", "llama-3.3-70b-versatile",  ["default","reasoning","agent","coding"],            False, 32_768),
     ModelCandidate("groq", "llama-3.1-8b-instant",     ["fast","planning"],                                 False, 8_192),
     ModelCandidate("groq", "gemma2-9b-it",              ["fast","planning","default"],                       False, 8_192),
+    # Together — Qwen2.5-Coder-32B is a CODE-SPECIALIZED model, promoted here
+    # for coding tasks specifically (only tagged "coding", so this has zero
+    # effect on chat/reasoning/planning ordering or cost). It used to sit
+    # dead last, behind an entire chain of generic non-code-specialized free
+    # chat models — meaning it was almost never actually used even though
+    # it's plausibly the best available code-quality option in this list.
+    # Note: unlike everything above, this is a paid (cheap) API — using it
+    # this early means it's used regularly for code, not just as a rare
+    # last-resort fallback. Move it back down if you'd rather keep cost at
+    # effectively zero and only use free models for code too.
+    ModelCandidate("together", "Qwen/Qwen2.5-Coder-32B-Instruct",              ["coding"],      False, 32_768),
     # Gemini free — 15 RPM
     ModelCandidate("gemini", "gemini-2.0-flash",        ["vision","multimodal","fast","default"],            True,  1_000_000),
     ModelCandidate("gemini", "gemini-2.0-flash-lite",   ["reasoning","long_context","coding","default"],     True,  1_000_000),
@@ -817,9 +828,8 @@ _PROVIDER_MODELS: list[ModelCandidate] = [
     ModelCandidate("openrouter", "poolside/laguna-m.1:free",                           ["coding"],                                       False, 262_144),
     ModelCandidate("openrouter", "nvidia/nemotron-nano-9b-v2:free",                    ["fast","planning"],                              False, 128_000),
     ModelCandidate("openrouter", "nvidia/nemotron-nano-12b-v2-vl:free",                ["vision","default"],                             True,  128_000),
-    # Together AI — paid but cheap, deep last-resort fallback
+    # Together AI — paid but cheap, deep last-resort fallback for non-coding tasks
     ModelCandidate("together", "meta-llama/Meta-Llama-3.1-405B-Instruct-Turbo", ["reasoning"],  False, 32_768),
-    ModelCandidate("together", "Qwen/Qwen2.5-Coder-32B-Instruct",              ["coding"],      False, 32_768),
     ModelCandidate("together", "meta-llama/Llama-3.2-3B-Instruct-Turbo",       ["fast"],        False, 8_192),
 ]
 
