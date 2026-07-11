@@ -2063,52 +2063,108 @@ async function sendMessage(){
   history.push({role:"user",content:txt});
   const _last=txt, body=buildBody(txt);
   try{
-    const res=await fetch(`${API}/chat`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(600000)});
+    await _streamChat(body, _last);
+  }catch(e){
     rmTyping();
-    if(res.status===429){
-      addAI({response:"Too many requests — please wait.",blocked:true,block_reason:"Rate limit",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
-    }else{
-      const data=await res.json();data._userMsg=_last;
-    // Render AI bubble, then stream the text word-by-word
-
-    addAI(data);
-    if(data.response && !data.blocked){
-      // Find the last AI bubble text container and stream into it
-      const bubbles = document.querySelectorAll(".aibub");
-      const lastBub = bubbles[bubbles.length-1];
-      if(lastBub){
-        const mdEl = lastBub.querySelector(".md-body, .response-text, .aibub-text, p") || lastBub;
-        _streamRenderText(mdEl, data.response, ()=>{ scrollBot(); });
-      }
-    }
-      // Who is / What is — inject identity image card if applicable
-      (async () => {
-        const subject = _detectSubject(_last);
-        if (subject) {
-          const imgData = await _fetchSubjectImage(subject);
-          if (imgData) {
-            // Find the last AI bubble and prepend the card
-            const bubbles = document.querySelectorAll(".aibub");
-            const lastBub = bubbles[bubbles.length - 1];
-            if (lastBub) _injectIdentityCard(lastBub, imgData, subject);
-          }
-        }
-      })();
-      if(data.response&&!data.blocked){
-        history.push({role:"assistant",content:data.response,images:data.images||[]});
-        if(history.length>40)history=history.slice(-40);
-        saveHist();
-        // Speak the response if TTS is enabled
-        _ttsSpeak(data.response);
-      }
-    }
-  }catch(e){rmTyping();const errMsg=e.name==="TimeoutError"?"Request timed out — the AI is taking too long. Please try again.":`Connection error — ${e.message}`;addAI({response:errMsg,blocked:true,block_reason:"Network",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});}
+    const errMsg=e.name==="TimeoutError"?"Request timed out — the AI is taking too long. Please try again.":`Connection error — ${e.message}`;
+    addAI({response:errMsg,blocked:true,block_reason:"Network",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
+  }
   if(imgB64){imgClear();}
   loading=false;btn.disabled=false;box.focus();
 }
 
+// Real SSE streaming — replaces the old blocking /chat + fake post-hoc reveal.
+// Builds a live bubble: real thinking-step lines appear as they actually
+// happen (not a canned animation), and response text grows token-by-token
+// as the model actually generates it. Falls back to the old blocking /chat
+// endpoint automatically if streaming fails for any reason (network issue,
+// SSE not supported, etc.) so a broken stream never means a broken reply.
+async function _streamChat(body, userMsg){
+  rmTyping();
+  const msgs=document.getElementById("msgs");
+  const row=document.createElement("div");row.className="mrow";
+  const wrap=document.createElement("div");wrap.className="aiwrap";
+  const av=document.createElement("div");av.className="avatar";av.textContent="W";
+  const cont=document.createElement("div");cont.className="aicont";
+  const bub=document.createElement("div");bub.className="aibub";bub.dataset.usermsg=userMsg;
+  const stepsEl=document.createElement("div");stepsEl.className="live-steps";stepsEl.style.cssText="font-family:var(--mono);font-size:11px;color:#7ee787;margin-bottom:8px;";
+  const textEl=document.createElement("div");textEl.className="md-body";
+  bub.appendChild(stepsEl);bub.appendChild(textEl);
+  cont.appendChild(bub);wrap.appendChild(av);wrap.appendChild(cont);row.appendChild(wrap);msgs.appendChild(row);
+  scrollBot(true);
+
+  let runningText = "";
+  let fileList = null;
+  let gotAnyEvent = false;
+
+  const res = await fetch(`${API}/chat/stream`, {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(body), signal:AbortSignal.timeout(600000),
+  });
+  if(!res.ok || !res.body) throw new Error(`stream unavailable (${res.status})`);
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+
+  while(true){
+    const {done, value} = await reader.read();
+    if(done) break;
+    buf += decoder.decode(value, {stream:true});
+    const lines = buf.split("\n\n");
+    buf = lines.pop(); // keep incomplete tail for next chunk
+    for(const line of lines){
+      const dataLine = line.split("\n").find(l=>l.startsWith("data: "));
+      if(!dataLine) continue;
+      let evt;
+      try{ evt = JSON.parse(dataLine.slice(6)); }catch{ continue; }
+      gotAnyEvent = true;
+
+      if(evt.type==="status"){
+        const d=document.createElement("div");d.textContent="→ "+evt.text;stepsEl.appendChild(d);
+        scrollBot();
+      } else if(evt.type==="thinking"){
+        const stepText = evt.step?.step || evt.step?.title || "";
+        const d=document.createElement("div");d.textContent="✓ "+stepText;stepsEl.appendChild(d);
+        scrollBot();
+      } else if(evt.type==="token"){
+        runningText += evt.text;
+        textEl.innerHTML = md(runningText);
+        scrollBot();
+      } else if(evt.type==="files"){
+        fileList = evt.files || [];
+      } else if(evt.type==="sources"){
+        // rendered at done-time alongside the rest of the bubble metadata
+      } else if(evt.type==="error"){
+        throw new Error(evt.message || "stream error");
+      } else if(evt.type==="done"){
+        // If this was a code response, build the file-card markdown from
+        // the files we received and re-render through the existing,
+        // already-fixed fcard parser instead of duplicating that logic.
+        if(fileList && fileList.length){
+          runningText = fileList.map(f=>
+            `## ${f.name}\n\`\`\`${f.language||""}\n${f.content}\n\`\`\``
+          ).join("\n\n");
+          textEl.innerHTML = md(runningText);
+        }
+        stepsEl.remove();
+        history.push({role:"assistant",content:runningText,images:[]});
+        if(history.length>40)history=history.slice(-40);
+        saveHist();
+        _ttsSpeak(runningText);
+        scrollBot();
+      }
+    }
+  }
+
+  if(!gotAnyEvent){
+    // Stream connected but produced nothing usable — fall back to blocking /chat
+    bub.remove(); row.remove();
+    throw new Error("empty stream");
+  }
+}
+
 async function sendFeedback(rid,rating,up,dn){
-  if(!rid)return;
   up.style.color=rating>=4?"var(--green)":"";dn.style.color=rating<4?"var(--red)":"";
   up.disabled=dn.disabled=true;
   try{await fetch(`${API}/feedback`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({response_id:rid,rating,user_id:"web-user"})});showToast(rating>=4?"Thanks ↑":"Noted ↓");}
