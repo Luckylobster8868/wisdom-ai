@@ -254,16 +254,80 @@ async def stream_chat(body: ChatRequest, request: Request):
                 })
                 return
 
-            # ── Standard mode: stream directly from provider ──────────────
+            # ── Code generation: run the real pipeline, stream REAL progress ──
+            # Previously "standard mode" used a generic system prompt and had
+            # no code-gen path at all — a code request here would either fall
+            # through to a plain chat answer or need the blocking /chat
+            # endpoint. This runs the actual multi-pass pipeline
+            # (_generate_and_verify_code — syntax checks, complexity pass,
+            # reasoning/repetition guards, all of it) in a background thread,
+            # and polls its real thinking_steps list every 300ms so the
+            # frontend sees genuine progress ("Planning...", "Building
+            # auth.py...", "Reviewing 4/12...") instead of a canned animation.
+            try:
+                intent = await asyncio.get_event_loop().run_in_executor(
+                    None, pipeline._classify_intent, body.message
+                )
+            except Exception:
+                intent = {"is_code": False, "code_scale": "none", "needs_search": False, "domain": "general"}
+
+            if intent.get("is_code"):
+                yield _sse({"type": "status", "text": "Planning your project..."})
+                progress_list: list = []
+                loop = asyncio.get_event_loop()
+                code_future = loop.run_in_executor(
+                    None,
+                    lambda: pipeline._generate_and_verify_code(
+                        body.message, None,
+                        scale=intent.get("code_scale") if intent.get("code_scale") != "none" else "medium",
+                        progress_list=progress_list,
+                    ),
+                )
+                sent = 0
+                while not code_future.done():
+                    if len(progress_list) > sent:
+                        for s in progress_list[sent:]:
+                            yield _sse({"type": "thinking", "step": s})
+                        sent = len(progress_list)
+                    await asyncio.sleep(0.3)
+                # Flush any final steps appended right as it finished
+                if len(progress_list) > sent:
+                    for s in progress_list[sent:]:
+                        yield _sse({"type": "thinking", "step": s})
+
+                code_result = code_future.result()
+                files = code_result.get("files", []) if isinstance(code_result, dict) else []
+                yield _sse({"type": "files", "files": [
+                    {"name": f.get("name"), "language": f.get("language"), "content": f.get("content")}
+                    for f in files
+                ]})
+                yield _sse({
+                    "type": "done",
+                    "meta": {
+                        "latency_ms": int((time.time() - t_start) * 1000),
+                        "file_count": len(files),
+                    }
+                })
+                return
+
+            # ── Standard chat: real intent-classified, humanized system prompt ──
             yield _sse({"type": "status", "text": "Thinking..."})
 
-            # Build the same enriched prompt the orchestrator would use
+            # Build a real system prompt reflecting the actual classified
+            # domain and the same quality-bar rules the blocking /chat
+            # endpoint uses — previously this was one generic, thin system
+            # message regardless of what was actually being asked.
             enriched = body.message
             system   = (
-                "You are WISDOM AI — an intelligent, adaptive assistant. "
-                "Be direct, precise, and genuinely helpful. "
-                "Respond in the user's language and match their expertise level. "
-                "Use markdown formatting with headers and code blocks where appropriate."
+                "You are WISDOM AI — a sharp, well-read assistant, not a template. "
+                "Be direct, precise, and genuinely helpful. Match the user's tone and "
+                "expertise level. Use markdown formatting where it genuinely helps "
+                "(not by default). "
+                "\n\nQUALITY BAR: State each fact once — never repeat the same point in "
+                "prose, then a table, then a closing paragraph. Only use a table when "
+                "content is genuinely tabular. Match tone to content — serious topics get "
+                "measured language, light topics can be warmer. Don't manufacture a "
+                "closing sentence just to have one — stop when the answer is complete."
             )
 
             # Inject session memory personalisation
