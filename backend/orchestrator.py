@@ -1192,12 +1192,14 @@ If no issues found: {{"changed": false, "issues": [], "fixed_content": ""}}"""
     return {"changed": False, "content": file_info["content"], "issues": []}
 
 
-def _cross_file_consistency_check(groq_key: str, files: list, project_name: str) -> list:
+def _cross_file_consistency_check(router, files: list, project_name: str) -> list:
     """
     Check that imports and function signatures are consistent across files.
-    Returns list of issues found (strings).
+    Returns list of {"files": [...], "description": "..."} dicts — structured
+    so a fix pass can know exactly which files to reconcile, instead of a
+    prose string with no actionable target.
     """
-    if not groq_key or len(files) < 2:
+    if not files or len(files) < 2:
         return []
 
     import json as _j, re as _r
@@ -1222,31 +1224,102 @@ Find ALL consistency issues:
 - Type mismatches between what one file passes and another expects
 - Missing __init__.py or index files for modules that are imported
 - Circular imports
+- Mixed sync/async patterns for the same underlying resource (e.g. one file
+  uses an async DB session, another uses a sync one for the same database)
+
+For EACH issue, name the EXACT file(s) involved using their filenames from
+the manifest above.
 
 Respond ONLY in JSON:
-{{"issues": ["description of issue 1", "description of issue 2"]}}
+{{"issues": [{{"files": ["exact/path/one.py", "exact/path/two.py"], "description": "specific description"}}]}}
 If no issues: {{"issues": []}}"""
 
     try:
-        resp = httpx.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            json={
-                "model": "llama-3.1-8b-instant",
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 1024,
-                "temperature": 0.1,
-            },
-            headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-            timeout=25,
+        raw = router.generate(
+            prompt=prompt, task_type="coding", temperature=0.1, max_tokens=1024, no_cache=True,
         )
-        resp.raise_for_status()
-        raw = resp.json()["choices"][0]["message"]["content"].strip()
         m = _r.search(r"\{.*\}", raw, _r.DOTALL)
         if m:
-            return _j.loads(m.group(0)).get("issues", [])
+            parsed = _j.loads(m.group(0)).get("issues", [])
+            # Tolerate the old plain-string format too, just in case
+            return [
+                i if isinstance(i, dict) else {"files": [], "description": str(i)}
+                for i in parsed
+            ]
     except Exception:
         pass
     return []
+
+
+def _fix_consistency_issues(router, files: list, issues: list) -> tuple[list, int]:
+    """
+    Actually fixes cross-file consistency issues instead of just reporting
+    them. For each issue with identifiable files, sends the FULL content of
+    those files together with the specific problem, and asks for corrected
+    versions. Re-validates syntax before accepting any fix — a "fix" that
+    breaks syntax is rejected and the original file is kept.
+
+    Returns (updated_files, fix_count).
+    """
+    import re as _re
+    by_name = {f["name"]: f for f in files}
+    fixed_count = 0
+
+    for issue in issues:
+        target_names = [n for n in issue.get("files", []) if n in by_name]
+        if not target_names or len(target_names) > 3:
+            # No identifiable target, or suspiciously many files (likely a
+            # vague/global issue) — skip rather than guess and risk damage
+            continue
+
+        targets = [by_name[n] for n in target_names]
+        files_block = "\n\n".join(
+            f"=== {t['name']} ===\n```{t['language']}\n{t['content']}\n```" for t in targets
+        )
+        fix_prompt = (
+            f"These files have a cross-file consistency issue:\n\n"
+            f"ISSUE: {issue.get('description', '')}\n\n"
+            f"{files_block}\n\n"
+            f"Fix the issue by reconciling these files with each other — for example, "
+            f"if one imports something the other doesn't export, either add the export "
+            f"or fix the import to match what's actually there. Change as little as "
+            f"possible; only touch what's needed to resolve this specific issue.\n\n"
+            f"Output EACH corrected file using exactly this format, one after another:\n"
+            f"=== filename ===\n```language\n<complete file content>\n```\n\n"
+            f"Include ALL {len(targets)} files listed above, even if only one needed changes. "
+            f"No reasoning, no narration — just the file blocks."
+        )
+        try:
+            result = router.generate(
+                prompt=fix_prompt, task_type="coding", temperature=0.1, max_tokens=8000, no_cache=True,
+            )
+        except Exception:
+            continue
+        if not result or len(result.strip()) < 50:
+            continue
+
+        # Parse the "=== filename ===\n```lang\ncontent```" blocks back out
+        blocks = _re.findall(r"===\s*(\S+)\s*===\s*\n```(\w*)\n([\s\S]*?)```", result)
+        applied_any = False
+        for fname, flang, fcontent in blocks:
+            if fname not in by_name:
+                continue
+            fcontent = fcontent.strip()
+            if len(fcontent) < 20:
+                continue
+            # Only accept if it doesn't introduce a new syntax error and
+            # doesn't look like a reasoning dump
+            syntax_err = _check_syntax(by_name[fname]["language"], fcontent)
+            if syntax_err is not None:
+                continue
+            by_name[fname]["content"] = fcontent
+            by_name[fname]["lines"] = fcontent.count("\n") + 1
+            by_name[fname]["size"] = len(fcontent.encode("utf-8"))
+            applied_any = True
+        if applied_any:
+            fixed_count += 1
+
+    return list(by_name.values()), fixed_count
 
 
 # PARALLEL API RUNNER
@@ -1592,6 +1665,8 @@ class SentientPipelineV2:
     # ══════════════════════════════════════════════════════════════════════════
 
     async def process(self, request: ChatRequest) -> ChatResponse:
+        from backend.utils.activity_lock import mark_request_start, mark_request_end
+        mark_request_start()
         t_start  = time.time()
         # QRNG response ID — true quantum randomness (falls back to uuid4 if no qiskit)
         try:
@@ -2470,6 +2545,7 @@ class SentientPipelineV2:
         except Exception:
             pass
 
+        mark_request_end()
         return ChatResponse(
             status             = ResponseStatus.OK,
             response           = final_response,
@@ -2848,7 +2924,7 @@ class SentientPipelineV2:
 
         return {"response": response_text, "screenshot": screenshot_b64}
 
-    def _generate_and_verify_code(self, message: str, plan, scale: str = "large") -> dict:
+    def _generate_and_verify_code(self, message: str, plan, scale: str = "large", progress_list: Optional[list] = None) -> dict:
         """
         Multi-pass parallel code generation.
 
@@ -2861,13 +2937,20 @@ class SentientPipelineV2:
         Phase 3 - Review: Per-file bug-check pass (same as before).
 
         Result: 50 files x 2000 lines = 100,000 lines easily.
+
+        progress_list: optional externally-supplied list. If given, this
+        function appends its real progress steps into THAT list instead of
+        a private one — since lists are passed by reference in Python, a
+        caller running this in a background thread (e.g. the /chat/stream
+        endpoint) can poll the same list object from another thread and see
+        genuine live progress, instead of a canned/fake step animation.
         """
         import re as _re
         import json as _json
         from concurrent.futures import ThreadPoolExecutor, as_completed
         import threading
 
-        thinking_steps = []
+        thinking_steps = progress_list if progress_list is not None else []
 
         def step(label, cmd=None):
             s = {"step": label, "status": "done"}
@@ -3082,7 +3165,17 @@ RULES:
         )
 
         groq_key     = os.getenv("GROQ_API_KEY", "")
-        max_file_tok = min(cfg.providers.max_tokens * 3, 16000)
+        # Capped lower than before (was 16000) — Groq's free tier hard-limits
+        # llama-3.3-70b-versatile to 6000 TOKENS PER MINUTE TOTAL, shared
+        # across every concurrent request. A single 16k-token ask blows
+        # through that budget by itself; with 8 parallel workers each trying
+        # similar sizes, every request was structurally guaranteed to 413 and
+        # cascade to weaker, also-rate-limited free fallback providers —
+        # confirmed directly in production logs (repeated "HTTP 413:
+        # groq/llama-3.3-70b-versatile" followed by a chain of 429s across
+        # every OpenRouter free model). This cap leaves headroom for the
+        # prompt tokens too, which count toward the same budget.
+        max_file_tok = min(cfg.providers.max_tokens * 2, 4000)
         generated_files = []
         generation_errors = []
         files_lock = threading.Lock()
@@ -3327,7 +3420,13 @@ BEGIN FILE NOW:"""
                 logger.error(f"File generation failed for {fpath}: {e}")
                 return None
 
-        workers = min(8, total_planned)
+        # Reduced from 8 — with each worker hitting the same shared 6000 TPM
+        # Groq free-tier budget, 8 simultaneous requests guaranteed most of
+        # them would 413 immediately (each request needs a meaningful chunk
+        # of that budget just for its prompt, before any completion tokens).
+        # 3 concurrent requests gives real parallelism while leaving enough
+        # headroom for most requests to actually clear the TPM limit.
+        workers = min(3, total_planned)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             future_map = {
                 pool.submit(generate_one_file, fi, i): fi
@@ -3420,7 +3519,7 @@ BEGIN FILE NOW:"""
                     return True
                 return False
 
-            with ThreadPoolExecutor(max_workers=8) as pool:
+            with ThreadPoolExecutor(max_workers=3) as pool:
                 futures = {pool.submit(_do_refine, f): f for f in reviewed if f["language"] in review_langs}
                 for future in as_completed(futures):
                     try:
@@ -3443,12 +3542,24 @@ BEGIN FILE NOW:"""
         # PHASE 5 — CROSS-FILE CONSISTENCY CHECK
         # =========================================================
         thinking_steps.append({"step": "Phase 5: Cross-file consistency check...", "status": "active"})
-        consistency_issues = _cross_file_consistency_check(groq_key, reviewed, project_name)
+        consistency_issues = _cross_file_consistency_check(self.router, reviewed, project_name)
         if consistency_issues:
             thinking_steps[-1] = {
-                "step": f"Consistency: {len(consistency_issues)} issue(s) — {consistency_issues[0][:60]}",
-                "status": "done", "cmd": f"consistency: {len(consistency_issues)} issues"
+                "step": f"Consistency: {len(consistency_issues)} issue(s) found — fixing...",
+                "status": "active", "cmd": f"consistency: {len(consistency_issues)} issues"
             }
+            reviewed, fixed_count = _fix_consistency_issues(self.router, reviewed, consistency_issues)
+            if fixed_count > 0:
+                thinking_steps[-1] = {
+                    "step": f"Consistency: fixed {fixed_count}/{len(consistency_issues)} cross-file issue(s)",
+                    "status": "done", "cmd": f"fixed {fixed_count} issues"
+                }
+            else:
+                thinking_steps[-1] = {
+                    "step": f"Consistency: {len(consistency_issues)} issue(s) found, could not auto-fix — "
+                            f"{consistency_issues[0].get('description','')[:60]}",
+                    "status": "done", "cmd": f"unresolved: {len(consistency_issues)} issues"
+                }
         else:
             thinking_steps[-1] = {"step": "Consistency check passed — imports and signatures match", "status": "done"}
 
