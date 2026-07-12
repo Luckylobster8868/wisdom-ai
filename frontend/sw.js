@@ -1,7 +1,16 @@
-// WISDOM Service Worker v1
+// WISDOM Service Worker v2
 // Handles: offline caching, background sync, push notifications
+//
+// FIXED (v2): index.html was cache-first with no expiry — once cached, a
+// user's browser would NEVER re-fetch it from the server again, no matter
+// how many times the deploy changed. Bumped CACHE_NAME (forces this
+// deploy's activate handler to actually clear the old v1 cache, since the
+// cleanup logic only deletes caches with a DIFFERENT name than the current
+// one) and switched index.html specifically to network-first: always try
+// the server first so new deploys show up immediately, only falling back
+// to the cached copy if the network request genuinely fails (offline).
 
-const CACHE_NAME = "wisdom-v1";
+const CACHE_NAME = "wisdom-v2";
 const STATIC_ASSETS = [
   "/static/index.html",
   "/static/manifest.json",
@@ -27,7 +36,7 @@ self.addEventListener("activate", (e) => {
   self.clients.claim();
 });
 
-// ── Fetch — serve from cache, fallback to network ─────────────
+// ── Fetch — network-first for index.html, cache-first for everything else ──
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
 
@@ -36,21 +45,41 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-  // Cache-first for static assets
-  if (e.request.method === "GET") {
+  if (e.request.method !== "GET") return;
+
+  const isAppShell = url.pathname === "/static/index.html" || url.pathname === "/" || e.request.mode === "navigate";
+
+  if (isAppShell) {
+    // Network-first: always get the latest deploy. Cache is only a fallback
+    // for genuine offline use, never the default source of truth.
     e.respondWith(
-      caches.match(e.request).then((cached) => {
-        if (cached) return cached;
-        return fetch(e.request).then((response) => {
+      fetch(e.request)
+        .then((response) => {
           if (response && response.status === 200) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(e.request, clone));
           }
           return response;
-        }).catch(() => caches.match("/static/index.html"));
-      })
+        })
+        .catch(() => caches.match(e.request).then((cached) => cached || caches.match("/static/index.html")))
     );
+    return;
   }
+
+  // Cache-first for everything else (JS/CSS/images) — fine for performance,
+  // since these are versioned/immutable-ish compared to the app shell.
+  e.respondWith(
+    caches.match(e.request).then((cached) => {
+      if (cached) return cached;
+      return fetch(e.request).then((response) => {
+        if (response && response.status === 200) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(e.request, clone));
+        }
+        return response;
+      }).catch(() => caches.match("/static/index.html"));
+    })
+  );
 });
 
 // ── Push Notifications ────────────────────────────────────────
