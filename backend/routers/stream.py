@@ -297,6 +297,39 @@ async def stream_chat(body: ChatRequest, request: Request):
 
                 code_result = code_future.result()
                 files = code_result.get("files", []) if isinstance(code_result, dict) else []
+
+                # ── Summary text before the file cards ──────────────────────
+                # Previously this branch jumped straight from "thinking" events
+                # to the "files" event with zero narrative — the user saw a
+                # pile of file cards with no explanation of what was built.
+                # Emit a short human-readable summary as a token event first,
+                # using the metadata _generate_and_verify_code already returns
+                # (project_name, file_count, total_lines, bugs_fixed).
+                if isinstance(code_result, dict) and files:
+                    project_name = code_result.get("project_name") or "your project"
+                    file_count   = code_result.get("file_count", len(files))
+                    total_lines  = code_result.get("total_lines", 0)
+                    bugs_fixed   = code_result.get("bugs_fixed", 0)
+
+                    summary_lines = [f"Here's **{project_name}** — {file_count} files, {total_lines:,} lines total."]
+                    if bugs_fixed:
+                        summary_lines.append(f"Caught and fixed {bugs_fixed} issue(s) during review.")
+
+                    # Group files by top-level folder for a quick structure overview
+                    top_dirs: dict = {}
+                    for f in files:
+                        name = f.get("name", "")
+                        top = name.split("/")[0] if "/" in name else "(root)"
+                        top_dirs.setdefault(top, 0)
+                        top_dirs[top] += 1
+                    if len(top_dirs) > 1:
+                        parts = ", ".join(f"`{d}/` ({n})" if d != "(root)" else f"{n} root file(s)"
+                                          for d, n in top_dirs.items())
+                        summary_lines.append(f"Structure: {parts}.")
+
+                    summary_text = " ".join(summary_lines) + "\n\n"
+                    yield _sse({"type": "token", "text": summary_text})
+
                 yield _sse({"type": "files", "files": [
                     {"name": f.get("name"), "language": f.get("language"), "content": f.get("content")}
                     for f in files
