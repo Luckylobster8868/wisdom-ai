@@ -232,6 +232,13 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .cblock .nm{color:#82aaff}
 .cblock .fn{color:#82aaff}
 /* file section header — for ## 📄 filename.py style */
+.think-summary{margin-bottom:10px;font-family:var(--mono);font-size:12px;color:var(--text2,#9aa)}
+.think-summary-hdr{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;opacity:.85}
+.think-summary-hdr:hover{opacity:1}
+.think-chevron{display:inline-block;transition:transform .15s ease;font-size:14px}
+.think-summary.open .think-chevron{transform:rotate(90deg)}
+.think-summary-body{display:none;margin:6px 0 0 18px;padding-left:8px;border-left:1px solid var(--border2);color:#7ee787;font-size:11px;line-height:1.6}
+.think-summary.open .think-summary-body{display:block}
 .fcard{margin:16px 0 0;border:1px solid var(--border2);border-radius:12px;overflow:hidden}
 .fcard-hdr{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#111;border-bottom:1px solid #1e1e1e;cursor:pointer}
 .fcard-title{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:12px;color:var(--text2);font-weight:500}
@@ -2171,10 +2178,13 @@ function _sanitizeCode(s){
   return s
     .replace(/[\u2018\u2019\u201A\u201B]/g, "'")   // smart single quotes
     .replace(/[\u201C\u201D\u201E\u201F]/g, '"')   // smart double quotes
-    .replace(/[\u2013\u2014]/g, "-")               // en/em dash
+    .replace(/[\u2012\u2013\u2014\u2015]/g, "-")   // figure/en/em dash, horizontal bar
+    .replace(/\u2212/g, "-")                       // minus sign (U+2212) — NOT ascii '-';
+                                                    // breaks Python/JS arithmetic with a
+                                                    // real SyntaxError, not just cosmetic
     .replace(/\u2026/g, "...")                     // ellipsis
     .replace(/[\u200B\u200C\u200D\uFEFF]/g, "")    // zero-width chars
-    .replace(/\u00A0/g, " ");                      // non-breaking space
+    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " "); // nbsp + all unicode space variants
 }
 
 // Builds the same meta row (score/provider/latency + feedback) and action
@@ -2264,6 +2274,7 @@ async function _streamChat(body, userMsg){
   let runningText = "";
   let fileList = null;
   let gotAnyEvent = false;
+  let stepsData = []; // {type:'status'|'thinking', text}
 
   const res = await fetch(`${API}/chat/stream`, {
     method:"POST", headers:{"Content-Type":"application/json"},
@@ -2290,10 +2301,12 @@ async function _streamChat(body, userMsg){
 
       if(evt.type==="status"){
         const d=document.createElement("div");d.textContent="→ "+evt.text;stepsEl.appendChild(d);
+        stepsData.push({type:"status", text:evt.text});
         scrollBot();
       } else if(evt.type==="thinking"){
         const stepText = evt.step?.step || evt.step?.title || "";
         const d=document.createElement("div");d.textContent="✓ "+stepText;stepsEl.appendChild(d);
+        stepsData.push({type:"thinking", text:stepText});
         scrollBot();
       } else if(evt.type==="token"){
         runningText += evt.text;
@@ -2334,7 +2347,24 @@ async function _streamChat(body, userMsg){
             }
           }
         }
-        stepsEl.remove();
+        // Replace the live scrolling step log with a collapsed summary row
+        // (chevron + one-line label) that expands to show the full step
+        // list — same interaction pattern as the reference screenshots.
+        if(stepsData.length){
+          const lastStep = stepsData[stepsData.length-1]?.text || "Done";
+          const details=document.createElement("div");
+          details.className="think-summary";
+          details.innerHTML =
+            `<div class="think-summary-hdr" onclick="this.parentElement.classList.toggle('open')">`+
+              `<span class="think-chevron">›</span><span class="think-label">${esc(lastStep)}</span>`+
+            `</div>`+
+            `<div class="think-summary-body">`+
+              stepsData.map(s=>`<div>${s.type==="status"?"→":"✓"} ${esc(s.text)}</div>`).join("")+
+            `</div>`;
+          stepsEl.replaceWith(details);
+        } else {
+          stepsEl.remove();
+        }
         // Restore the footer UI (meta row + Copy/Read/Share + zip bar) that
         // was previously only attached in addAI(), never in this streaming
         // path — this was the missing-buttons regression.
