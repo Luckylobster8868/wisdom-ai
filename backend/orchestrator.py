@@ -3033,11 +3033,23 @@ Quality standards:
             raw_response = f"## Project: {project_name}\n\n"
             for f in reviewed:
                 raw_response += f"\n## {f['name']}\n```{f['language']}\n{f['content']}\n```\n"
+            # No manifest-planning stage runs for medium scale (that's a
+            # large-scale-only step), so there's no model-authored description
+            # to draw on. Rather than pay for an extra LLM call just for
+            # narration, synthesize a short one deterministically from the
+            # original request + what was actually generated.
+            langs = sorted({f["language"] for f in reviewed if f.get("language")})
+            lang_str = "/".join(l.capitalize() for l in langs) if langs else "multi-file"
+            trimmed_msg = message.strip()
+            if len(trimmed_msg) > 160:
+                trimmed_msg = trimmed_msg[:157].rsplit(" ", 1)[0] + "..."
+            description = f"A {lang_str} project — {trimmed_msg}"
             return {
                 "files": reviewed, "thinking_steps": thinking_steps,
                 "project_name": project_name, "raw_response": raw_response,
                 "bugs_fixed": len(bugs_found), "file_count": file_count,
                 "total_lines": total_lines, "scale": "medium",
+                "description": description, "architecture_summary": "",
             }
 
         # Detect project type
