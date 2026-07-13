@@ -2079,6 +2079,90 @@ async function sendMessage(){
 // as the model actually generates it. Falls back to the old blocking /chat
 // endpoint automatically if streaming fails for any reason (network issue,
 // SSE not supported, etc.) so a broken stream never means a broken reply.
+// Strips LLM-generated unicode artifacts (smart quotes, em/en-dashes,
+// zero-width spaces, non-breaking spaces) from generated file content so
+// copy/paste and direct execution don't choke on invisible/lookalike chars.
+function _sanitizeCode(s){
+  if(!s) return s;
+  return s
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")   // smart single quotes
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')   // smart double quotes
+    .replace(/[\u2013\u2014]/g, "-")               // en/em dash
+    .replace(/\u2026/g, "...")                     // ellipsis
+    .replace(/[\u200B\u200C\u200D\uFEFF]/g, "")    // zero-width chars
+    .replace(/\u00A0/g, " ");                      // non-breaking space
+}
+
+// Builds the same meta row (score/provider/latency + feedback) and action
+// row (Copy/Read/Share) that addAI() attaches, plus the file-summary/zip
+// bar when there are 2+ files. Used by _streamChat so streamed responses
+// get the same footer UI as non-streamed ones.
+function _finishStreamedBubble(cont, bub, raw, data){
+  data = data || {};
+  const fileCards = bub.querySelectorAll(".fcard");
+  if(fileCards.length >= 2){
+    const sumBar=document.createElement("div");
+    sumBar.style.cssText="margin-bottom:8px;padding:6px 10px;background:rgba(255,255,255,0.04);border-radius:6px;border:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;gap:12px;font-size:11px;font-family:var(--mono)";
+    let totalLines=0;
+    bub.querySelectorAll(".fcard pre code").forEach(c=>{totalLines+=(c.textContent.match(/\n/g)||[]).length+1;});
+    sumBar.innerHTML=`
+      <span style="color:var(--green)">⬡</span>
+      <span style="color:var(--text2)">${fileCards.length} files</span>
+      <span style="color:var(--text3)">·</span>
+      <span style="color:var(--text2)">${totalLines.toLocaleString()} lines</span>
+      <span style="color:var(--text3)">·</span>
+      <button onclick="genZip(this.closest('.aibub').dataset.usermsg||'', this.closest('.aibub'))" style="background:none;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--text2);padding:2px 8px;cursor:pointer;font-size:10px;font-family:var(--mono)">↓ Download ZIP</button>
+    `;
+    bub.insertBefore(sumBar, bub.firstChild);
+  } else if(bub.querySelector(".cblock") && !bub.querySelector(".fcard")){
+    const zb=document.createElement("a");zb.className="zipbtn";zb.href="#";
+    zb.innerHTML=`<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download as ZIP`;
+    zb.onclick=e=>{e.preventDefault();genZip(data._userMsg||bub.dataset.usermsg||"", bub);};
+    bub.appendChild(zb);
+  }
+
+  const meta=document.createElement("div");meta.className="mmeta";
+  const sc=data.verification_score||0;
+  const vc=data.verified?"ok":"warn", vt=data.verified?`✓ ${sc}/10`:`◇ ${sc}/10`;
+  let mh = sc > 0 ? `<span class="mbadge ${vc}">${vt}</span>` : "";
+  if(data.provider_used)mh+=`<span class="mbadge">${data.provider_used}</span>`;
+  if(data.latency_ms && data.latency_ms > 0)mh+=`<span class="mbadge">${data.latency_ms}ms</span>`;
+  meta.innerHTML=mh;
+  const fr=document.createElement("div");fr.style.cssText="display:flex;gap:3px;margin-left:2px";
+  const rid=data.response_id||"";
+  const up=document.createElement("button");up.className="abtn";up.textContent="↑";up.title="Good";
+  const dn=document.createElement("button");dn.className="abtn";dn.textContent="↓";dn.title="Bad";
+  up.onclick=()=>sendFeedback(rid,5,up,dn);dn.onclick=()=>sendFeedback(rid,1,up,dn);
+  fr.appendChild(up);fr.appendChild(dn);meta.appendChild(fr);
+  cont.appendChild(meta);
+
+  const acts=document.createElement("div");acts.className="macts";
+  function ab(l,fn){const b=document.createElement("button");b.className="abtn";b.textContent=l;b.onclick=fn;return b;}
+  function toPlainText(mdtxt){
+    return mdtxt
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/\*\*(.+?)\*\*/g, "$1")
+      .replace(/\*(.+?)\*/g, "$1")
+      .replace(/```(\w*)\n?/g, "")
+      .replace(/```/g, "")
+      .replace(/`([^`]+)`/g, "$1")
+      .trim();
+  }
+  const plain=toPlainText(raw);
+  const cpb=ab("Copy",()=>{navigator.clipboard.writeText(plain).then(()=>{cpb.textContent="Copied!";setTimeout(()=>cpb.textContent="Copy",1800);});});
+  let speaking=false;
+  const spb=ab("Read",()=>{
+    if(speaking){speechSynthesis.cancel();speaking=false;spb.textContent="Read";return;}
+    const clean=raw.replace(/```[\s\S]*?```/g,"[code]").replace(/[#*`]/g,"").trim();
+    const u=new SpeechSynthesisUtterance(clean);u.rate=0.92;
+    const vs=speechSynthesis.getVoices();const pv=vs.find(v=>v.name.includes("Google")&&v.lang==="en-US")||vs.find(v=>v.lang==="en-US")||vs[0];
+    if(pv)u.voice=pv;u.onend=()=>{speaking=false;spb.textContent="Read";};speechSynthesis.speak(u);speaking=true;spb.textContent="Stop";
+  });
+  const shb=ab("Share",()=>{if(navigator.share)navigator.share({title:"Wisdom",text:plain.substring(0,400)}).catch(()=>{});else{navigator.clipboard.writeText(plain);showToast("Copied");}});
+  acts.appendChild(cpb);acts.appendChild(spb);acts.appendChild(shb);
+  cont.appendChild(acts);
+}
+
 async function _streamChat(body, userMsg){
   rmTyping();
   const msgs=document.getElementById("msgs");
@@ -2132,7 +2216,7 @@ async function _streamChat(body, userMsg){
         textEl.innerHTML = md(runningText);
         scrollBot();
       } else if(evt.type==="files"){
-        fileList = evt.files || [];
+        fileList = (evt.files || []).map(f => ({...f, content: _sanitizeCode(f.content)}));
       } else if(evt.type==="sources"){
         // rendered at done-time alongside the rest of the bubble metadata
       } else if(evt.type==="error"){
@@ -2148,6 +2232,10 @@ async function _streamChat(body, userMsg){
           textEl.innerHTML = md(runningText);
         }
         stepsEl.remove();
+        // Restore the footer UI (meta row + Copy/Read/Share + zip bar) that
+        // was previously only attached in addAI(), never in this streaming
+        // path — this was the missing-buttons regression.
+        _finishStreamedBubble(cont, bub, runningText, {...(evt.meta||{}), _userMsg: userMsg});
         history.push({role:"assistant",content:runningText,images:[]});
         if(history.length>40)history=history.slice(-40);
         saveHist();
