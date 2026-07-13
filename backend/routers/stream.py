@@ -310,8 +310,21 @@ async def stream_chat(body: ChatRequest, request: Request):
                     file_count   = code_result.get("file_count", len(files))
                     total_lines  = code_result.get("total_lines", 0)
                     bugs_fixed   = code_result.get("bugs_fixed", 0)
+                    description  = (code_result.get("description") or "").strip()
+                    arch_summary = (code_result.get("architecture_summary") or "").strip()
 
-                    summary_lines = [f"Here's **{project_name}** — {file_count} files, {total_lines:,} lines total."]
+                    summary_lines = []
+                    if description:
+                        summary_lines.append(f"**{project_name}** — {description}")
+                    else:
+                        # Fallback for any code path that doesn't supply a
+                        # description (shouldn't happen now that both medium
+                        # and large scale populate it, but keeps this branch
+                        # safe if a new scale is added later without one).
+                        summary_lines.append(f"Here's **{project_name}** — {file_count} files, {total_lines:,} lines total.")
+                    if arch_summary:
+                        summary_lines.append(arch_summary)
+                    summary_lines.append(f"{file_count} files, {total_lines:,} lines total.")
                     if bugs_fixed:
                         summary_lines.append(f"Caught and fixed {bugs_fixed} issue(s) during review.")
 
