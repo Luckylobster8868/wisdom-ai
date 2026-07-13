@@ -238,6 +238,18 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .fcard-acts{display:flex;gap:5px}
 .fcard-body{background:#0d0d0d}
 .fcard-body pre{padding:16px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.65;color:#dde1f0;margin:0}
+.ftree-wrap{margin:16px 0 8px;border:1px solid var(--border2);border-radius:12px;overflow:hidden}
+.ftree-header{padding:10px 14px;background:#111;border-bottom:1px solid #1e1e1e;font-family:var(--mono);font-size:11.5px;color:var(--text2);font-weight:500;display:flex;align-items:center;justify-content:space-between}
+.ftree-count{color:var(--text3);font-weight:400}
+.ftree-body{background:#0d0d0d;padding:8px 4px;max-height:340px;overflow-y:auto}
+.ftree-row{display:flex;align-items:center;gap:6px;padding:3px 10px;font-family:var(--mono);font-size:12px;color:var(--text2);cursor:pointer;border-radius:5px;white-space:nowrap}
+.ftree-row:hover{background:rgba(255,255,255,0.05);color:var(--text)}
+.ftree-caret{display:inline-block;width:10px;font-size:9px;color:var(--text3);transition:transform .15s}
+.ftree-dir.open .ftree-caret{transform:rotate(90deg)}
+.ftree-icon{flex-shrink:0}
+.ftree-name{overflow:hidden;text-overflow:ellipsis}
+.ftree-children{display:none}
+.ftree-file{color:var(--text2)}
 
 /* IMAGES */
 .igallery{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0 4px}
@@ -998,6 +1010,78 @@ const _LANGCLS={python:"lang-python",javascript:"lang-javascript",js:"lang-js",t
 function _fileIcon(name){
   const ext=name.split(".").pop().toLowerCase();
   return _ICONS[ext]||"📄";
+}
+
+// ── VISUAL FILE TREE ──────────────────────────────────────
+// Replaces the raw ASCII tree the model sometimes writes into READMEs.
+// Takes the flat list of generated files (path + content) and renders a
+// collapsible folder/file tree, matching the fcard visual language
+// (same icons, same mono font, same muted palette). Clicking a file
+// scrolls to and highlights its matching file card below.
+function _buildFileTreeNode(files){
+  const root={__dirs:{}, __files:[]};
+  files.forEach(f=>{
+    const parts=f.name.split("/").filter(Boolean);
+    let node=root;
+    for(let i=0;i<parts.length-1;i++){
+      const seg=parts[i];
+      node.__dirs[seg]=node.__dirs[seg]||{__dirs:{}, __files:[]};
+      node=node.__dirs[seg];
+    }
+    node.__files.push({name:parts[parts.length-1]||f.name, full:f.name});
+  });
+  return root;
+}
+
+function _renderFileTreeNode(node, depth){
+  depth=depth||0;
+  let html="";
+  const dirNames=Object.keys(node.__dirs).sort();
+  dirNames.forEach(dn=>{
+    const uid="ft"+Math.random().toString(36).slice(2,8);
+    html+=`<div class="ftree-row ftree-dir" style="padding-left:${depth*16}px" onclick="toggleFtreeDir(this)">
+      <span class="ftree-caret">▸</span><span class="ftree-icon">📁</span><span class="ftree-name">${dn}</span>
+    </div>`;
+    html+=`<div class="ftree-children" id="${uid}">${_renderFileTreeNode(node.__dirs[dn], depth+1)}</div>`;
+  });
+  node.__files.sort((a,b)=>a.name.localeCompare(b.name)).forEach(f=>{
+    const icon=_fileIcon(f.name);
+    html+=`<div class="ftree-row ftree-file" style="padding-left:${depth*16+16}px" onclick="_jumpToFcard('${f.full.replace(/'/g,"\\'")}')">
+      <span class="ftree-icon">${icon}</span><span class="ftree-name">${f.name}</span>
+    </div>`;
+  });
+  return html;
+}
+
+function toggleFtreeDir(el){
+  const isOpen=el.classList.toggle("open");
+  const kids=el.nextElementSibling;
+  if(kids)kids.style.display=isOpen?"block":"none";
+}
+
+function _jumpToFcard(fullPath){
+  const cards=document.querySelectorAll(".fcard");
+  const short=fullPath.split("/").pop();
+  for(const c of cards){
+    const nameEl=c.querySelector(".fcard-title span:nth-child(2)");
+    if(nameEl && nameEl.textContent.trim()===short){
+      c.scrollIntoView({behavior:"smooth", block:"center"});
+      c.style.transition="background .3s";
+      c.style.background="rgba(34,197,94,0.12)";
+      setTimeout(()=>{c.style.background="";}, 900);
+      break;
+    }
+  }
+}
+
+function _buildFileTreeHTML(files){
+  if(!files || !files.length) return "";
+  const root=_buildFileTreeNode(files);
+  const body=_renderFileTreeNode(root, 0);
+  return `<div class="ftree-wrap">
+    <div class="ftree-header">📂 Project structure <span class="ftree-count">${files.length} files</span></div>
+    <div class="ftree-body">${body}</div>
+  </div>`;
 }
 function _langClass(lang){
   return _LANGCLS[lang?.toLowerCase()]||"lang-default";
@@ -2237,6 +2321,18 @@ async function _streamChat(body, userMsg){
           ).join("\n\n");
           runningText = summaryText ? (summaryText + "\n\n" + filesMd) : filesMd;
           textEl.innerHTML = md(runningText);
+          // Visual file tree, inserted as real DOM (not markdown) right above
+          // the file cards it indexes — replaces any ASCII tree dumped into
+          // a README's "Project Structure" section, which is unreadable at
+          // a glance and unclickable. Only worth it for multi-file projects.
+          if(fileList.length >= 3){
+            const treeHTML = _buildFileTreeHTML(fileList);
+            if(treeHTML){
+              const treeEl=document.createElement("div");
+              treeEl.innerHTML = treeHTML;
+              textEl.insertBefore(treeEl.firstChild, textEl.firstChild);
+            }
+          }
         }
         stepsEl.remove();
         // Restore the footer UI (meta row + Copy/Read/Share + zip bar) that
