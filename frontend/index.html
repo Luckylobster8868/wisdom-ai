@@ -2226,9 +2226,16 @@ async function _streamChat(body, userMsg){
         // the files we received and re-render through the existing,
         // already-fixed fcard parser instead of duplicating that logic.
         if(fileList && fileList.length){
-          runningText = fileList.map(f=>
+          // Previously this OVERWROTE runningText entirely, discarding the
+          // narrative summary that arrives as token events right before the
+          // "files" event (see stream.py) — the user only ever saw a bare
+          // pile of file cards with no explanation. Now we keep that summary
+          // text and append the file cards after it.
+          const summaryText = runningText.trim();
+          const filesMd = fileList.map(f=>
             `## ${f.name}\n\`\`\`${f.language||""}\n${f.content}\n\`\`\``
           ).join("\n\n");
+          runningText = summaryText ? (summaryText + "\n\n" + filesMd) : filesMd;
           textEl.innerHTML = md(runningText);
         }
         stepsEl.remove();
