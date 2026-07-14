@@ -1204,19 +1204,46 @@ def _cross_file_consistency_check(router, files: list, project_name: str) -> lis
 
     import json as _j, re as _r
 
-    # Build a compact manifest: filename + first 30 lines (enough to see imports/exports)
+    def _extract_signature(content: str) -> str:
+        """
+        Pull out only import statements and top-level class/def signatures
+        instead of a raw line dump — this is what actually matters for
+        cross-file consistency (what does this file import, what does it
+        expose) and is far more token-efficient, so many more files fit in
+        the same prompt budget instead of the manifest getting silently
+        truncated before later files are ever seen.
+        """
+        sig_lines = []
+        keyword_re = _r.compile(
+            r"^(import\s|from\s.+\simport\s|export\s|class\s|def\s|async def\s|"
+            r"function\s|interface\s|type\s|struct\s|public class\s|public interface\s)"
+        )
+        for line in content.split("\n")[:200]:
+            s = line.strip()
+            if keyword_re.match(s):
+                sig_lines.append(s)
+            if len(sig_lines) >= 25:
+                break
+        return "\n".join(sig_lines) if sig_lines else "\n".join(content.split("\n")[:8])
+
+    # Build a compact manifest from EVERY file's signature, not just the
+    # first 20 with a raw 30-line head — signatures are short enough that
+    # even large projects fit without silent truncation dropping later files.
     manifest_lines = []
-    for f in files[:20]:  # cap at 20 files to stay within token budget
-        head = "\n".join(f["content"].split("\n")[:30])
-        manifest_lines.append(f"=== {f['name']} ===\n{head}\n")
+    for f in files:
+        sig = _extract_signature(f["content"])
+        manifest_lines.append(f"=== {f['name']} ===\n{sig}\n")
 
     manifest = "\n".join(manifest_lines)
+    # Budget scales with project size instead of a flat 4000-char cap that
+    # silently dropped files past roughly the 5th-6th one on larger projects.
+    manifest_budget = min(len(manifest), max(4000, len(files) * 600))
 
     prompt = f"""You are reviewing cross-file consistency for project: {project_name}
 
 Here are the headers/imports of each file:
 
-{manifest[:4000]}
+{manifest[:manifest_budget]}
 
 Find ALL consistency issues:
 - File A imports from File B but File B doesn't export that name
@@ -1236,7 +1263,7 @@ If no issues: {{"issues": []}}"""
 
     try:
         raw = router.generate(
-            prompt=prompt, task_type="coding", temperature=0.1, max_tokens=1024, no_cache=True,
+            prompt=prompt, task_type="coding", temperature=0.1, max_tokens=2048, no_cache=True,
         )
         m = _r.search(r"\{.*\}", raw, _r.DOTALL)
         if m:
@@ -3220,20 +3247,42 @@ RULES:
 
         def _has_degenerate_repetition(text: str, max_repeats: int = 12) -> Optional[int]:
             """
-            Detects a runaway repetition loop — confirmed in production: a
-            .gitignore file and part of an index.js file degenerated into the
-            exact same line repeated hundreds of times until the token budget
-            ran out. Returns the character index where repetition begins
-            (so the caller can truncate there), or None if the file is clean.
+            Detects a runaway repetition loop. Two distinct failure shapes seen
+            in production, both handled here:
+
+            1. Exact-line loops — a .gitignore/index.js degenerated into the
+               EXACT same line repeated hundreds of times.
+            2. Growing-prefix loops — a requirements.txt degenerated into lines
+               that share a repeated token but grow each time
+               ("redis-ml-redis==0.3.0", "redis-ml-redis-redis==0.3.0", ...).
+               Exact-match comparison never catches this since no two lines
+               are identical — caught here by comparing a normalized prefix
+               (leading run of repeated hyphen/underscore-joined tokens)
+               instead of the raw line.
+
+            Returns the character index where repetition begins (so the caller
+            can truncate there), or None if the file is clean.
             """
+            def _norm_prefix(s: str) -> str:
+                # Collapse a leading run of repeated "word-" / "word_" tokens
+                # down to the token itself, so "redis-ml-redis-redis-redis"
+                # and "redis-ml-redis-redis" both normalize to "redis-ml-redis"
+                # instead of comparing as different strings.
+                m = _re.match(r"^([a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+){0,2})(?:[-_][a-zA-Z0-9]+)*", s)
+                return m.group(1) if m else s
+
             lines = text.split("\n")
             run_start_idx = 0
             prev_line = None
+            prev_prefix = None
             run_len = 1
             char_pos = 0
             for i, line in enumerate(lines):
                 stripped = line.strip()
-                if stripped and stripped == prev_line:
+                prefix = _norm_prefix(stripped) if stripped else None
+                same_exact = stripped and stripped == prev_line
+                same_prefix = stripped and prefix and prefix == prev_prefix and len(prefix) >= 4
+                if same_exact or same_prefix:
                     run_len += 1
                     if run_len > max_repeats:
                         return run_start_idx
@@ -3241,7 +3290,35 @@ RULES:
                     run_len = 1
                     run_start_idx = char_pos
                 prev_line = stripped
+                prev_prefix = prefix
                 char_pos += len(line) + 1
+            if run_start_idx or run_len > 1:
+                pass  # line-level pass complete, fall through to block-level check below
+
+            # ── Block-level check: the same GROUP of lines repeating, where
+            # no single line repeats consecutively (each line inside the block
+            # differs from its neighbor, so the check above can't see it —
+            # confirmed in production: a 12-line .gitignore block pasted ~15
+            # times verbatim). Try block sizes from 2 up to 50 lines.
+            n = len(lines)
+            for block_size in range(2, 51):
+                if block_size * 3 > n:
+                    break
+                i = 0
+                while i + block_size * 2 <= n:
+                    block = lines[i:i + block_size]
+                    if not any(l.strip() for l in block):
+                        i += 1
+                        continue
+                    repeats = 1
+                    j = i + block_size
+                    while j + block_size <= n and lines[j:j + block_size] == block:
+                        repeats += 1
+                        j += block_size
+                    if repeats >= 3 and repeats * block_size >= 15:
+                        char_pos = sum(len(l) + 1 for l in lines[:i + block_size])
+                        return char_pos
+                    i += 1
             return None
 
         def generate_one_file(file_info, idx):
@@ -3328,13 +3405,20 @@ BEGIN FILE NOW:"""
                         if retry_content.startswith("```"):
                             retry_content = _re.sub(r"^```[^\n]*\n?", "", retry_content)
                             retry_content = _re.sub(r"\n?```\s*$", "", retry_content).strip()
-                        # Only use the retry if it's actually better than the original
+                        # Only use the retry if it's actually better than the original —
+                        # check BOTH failure modes, not just reasoning-dump (a retry that
+                        # trades one repetition pattern for another is not an improvement).
                         if not _looks_like_reasoning_not_code(retry_content):
-                            content = retry_content
-                            repeat_at = _has_degenerate_repetition(content)
-                    # If still repeating, truncate at the last point before it degenerated
-                    # rather than shipping hundreds of duplicate lines
-                    if repeat_at is not None and repeat_at > 200:
+                            retry_repeat_at = _has_degenerate_repetition(retry_content)
+                            if retry_repeat_at is None or retry_repeat_at > (repeat_at or 0):
+                                content = retry_content
+                                repeat_at = retry_repeat_at
+                    # If still repeating, truncate at the last point before it
+                    # degenerated rather than shipping duplicate/growing junk
+                    # lines. No minimum-offset guard: short files (requirements.txt,
+                    # .gitignore) can legitimately degenerate within the first
+                    # 200 chars, and shipping them un-truncated defeats the point.
+                    if repeat_at is not None and repeat_at > 0:
                         content = content[:repeat_at].rstrip()
 
                 # ── Deterministic syntax check (multi-language) ─────────────
