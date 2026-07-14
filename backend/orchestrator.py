@@ -2951,6 +2951,44 @@ class SentientPipelineV2:
 
         return {"response": response_text, "screenshot": screenshot_b64}
 
+    def _stream_reasoning(self, message: str, scale: str, thinking_steps: list) -> str:
+        """
+        Generates 2-4 sentences of genuine architectural reasoning as its own
+        small, fast streaming call — separate from the file-manifest JSON
+        call so the tokens can appear live in the UI as they're produced
+        (matching how Claude's own thinking streams), instead of only ever
+        arriving as one finished block after the whole JSON response lands.
+
+        Appends 'reasoning_delta' entries to thinking_steps as chunks arrive
+        (same list-by-reference mechanism the rest of the pipeline uses to
+        report live progress to /chat/stream). Returns the full text, or ""
+        if the stream failed/produced nothing — callers should treat that as
+        "no reasoning available this time" rather than an error, since this
+        is a nice-to-have on top of the main generation, not on its critical
+        path.
+        """
+        prompt = f"""In 2-4 sentences, think out loud about how you'd approach building this
+(don't restate the request, actually reason about it): what structure or pattern fits best and
+why, what tradeoff you're weighing, what you're deliberately keeping simple. First person,
+genuine, specific to this project — not generic filler like "I will build a well-structured app".
+
+PROJECT: {message}
+SCALE: {scale}
+
+Output ONLY the reasoning text. No headers, no markdown, no preamble like "Here's my reasoning:"."""
+        full_text = ""
+        try:
+            for chunk in self.groq.generate_stream(prompt, temperature=0.4, max_tokens=220):
+                full_text += chunk
+                thinking_steps.append({"type": "reasoning_delta", "step": chunk, "status": "streaming"})
+        except Exception as e:
+            logger.warning(f"Reasoning stream failed, skipping: {e}")
+            return ""
+        full_text = full_text.strip()
+        if full_text:
+            thinking_steps.append({"type": "reasoning_done", "step": "", "status": "done"})
+        return full_text
+
     def _generate_and_verify_code(self, message: str, plan, scale: str = "large", progress_list: Optional[list] = None) -> dict:
         """
         Multi-pass parallel code generation.
@@ -3021,6 +3059,7 @@ Quality standards:
         # ══════════════════════════════════════════════════════════════════
         if scale == "medium":
             step("Detected: small project — generating focused file set")
+            self._stream_reasoning(message, "medium", thinking_steps)
             gen_prompt = self._build_code_prompt(message)
             max_tok = min(cfg.providers.max_tokens * 2, 16000)
             thinking_steps.append({"step": "Generating project files...", "status": "active"})
@@ -3106,6 +3145,7 @@ Quality standards:
         # PHASE 1 - PLANNING PASS
         # =========================================================
         thinking_steps.append({"step": "Planning project architecture and file manifest...", "status": "active"})
+        self._stream_reasoning(message, scale, thinking_steps)
 
         plan_prompt = f"""You are a principal engineer. Plan a COMPLETE, production-grade codebase for the
 project below. This is a "{scale}"-scale request (rough guide: {target_files} files is a reasonable
