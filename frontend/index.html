@@ -1095,9 +1095,13 @@ function _langClass(lang){
 }
 function _ext(lang){return _EXT[lang?.toLowerCase()]||"txt";}
 
+// esc() is used both inside md()'s parsing pipeline and by streaming code
+// (_streamChat's think-summary/file-tree builders) which runs in a totally
+// different closure — it must be global, not local to md().
+function esc(t){return String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
+
 // ── MARKDOWN ──────────────────────────────────────────────
 function md(text){
-  const esc=t=>String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
   const uid=()=>Math.random().toString(36).slice(2,8);
   window._cb=window._cb||{};
 
@@ -2184,7 +2188,18 @@ function _sanitizeCode(s){
                                                     // real SyntaxError, not just cosmetic
     .replace(/\u2026/g, "...")                     // ellipsis
     .replace(/[\u200B\u200C\u200D\uFEFF]/g, "")    // zero-width chars
-    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " "); // nbsp + all unicode space variants
+    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ") // nbsp + all unicode space variants
+    // Leaked markdown fence markers (```lang / ```) that sometimes end up
+    // inside generated file content instead of only wrapping it.
+    .replace(/^[ \t]*```[a-zA-Z0-9_+-]*[ \t]*\n/gm, "")
+    .replace(/\n[ \t]*```[ \t]*$/gm, "")
+    // Lines that are ONLY a markdown bold/heading artifact (e.g. a stray
+    // "**Note:**" or "## Section" line with nothing else) — narrow pattern
+    // so legitimate '#' comments or '*' operators/pointers are never touched.
+    .replace(/^[ \t]*\*\*[^*\n]+\*\*[ \t]*:?[ \t]*$/gm, "")
+    .replace(/^[ \t]{0,3}#{2,6}[ \t]+\S.*$/gm, (line) =>
+      /^[ \t]{0,3}#{2,6}[ \t]+[A-Z][a-zA-Z0-9 _/.,:-]*$/.test(line) ? "" : line
+    );
 }
 
 // Builds the same meta row (score/provider/latency + feedback) and action
