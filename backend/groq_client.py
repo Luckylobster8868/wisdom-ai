@@ -51,6 +51,47 @@ class GroqClient:
         logger.error("Groq failed", extra={"error": str(last_err)})
         return "I was unable to generate a response at this time. Please try again."
 
+    def generate_stream(self, prompt: str, temperature: Optional[float] = None,
+                         max_tokens: Optional[int] = None, system: Optional[str] = None):
+        """
+        Real token-by-token streaming — a generator yielding text deltas as
+        the model produces them, instead of blocking for the whole
+        completion. Used for the reasoning preamble so it can appear live in
+        the UI (matching how Claude's own thinking streams) rather than
+        arriving as one finished block after the fact.
+
+        On any failure mid-stream, yields nothing further and returns —
+        caller should treat an empty/partial result as "fall back to
+        non-streaming" rather than erroring the whole request.
+        """
+        self._throttle()
+        messages = []
+        if system: messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        try:
+            t0 = time.time()
+            stream = self.client.chat.completions.create(
+                model       = self.model,
+                messages    = messages,
+                max_tokens  = max_tokens or cfg.providers.max_tokens,
+                temperature = temperature if temperature is not None else cfg.providers.temperature,
+                timeout     = cfg.providers.timeout,
+                stream      = True,
+            )
+            total_chars = 0
+            for chunk in stream:
+                delta = chunk.choices[0].delta.content if chunk.choices else None
+                if delta:
+                    total_chars += len(delta)
+                    yield delta
+            logger.info("Streamed", extra={"latency_ms": int((time.time()-t0)*1000), "chars": total_chars})
+        except (RateLimitError, APITimeoutError, APIConnectionError) as e:
+            logger.warning("Groq stream failed mid-way, stopping stream", extra={"error": str(e)})
+            return
+        except Exception as e:
+            logger.error("Groq stream failed", extra={"error": str(e)})
+            return
+
     def generate_json(self, prompt: str, temperature: float = 0.2) -> dict:
         raw = self.generate(
             prompt + "\n\nRespond ONLY with valid JSON. No markdown, no explanation.",
