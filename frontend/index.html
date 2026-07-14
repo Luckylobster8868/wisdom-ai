@@ -44,6 +44,16 @@ html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--f
 
 /* HEADER */
 header{display:flex;align-items:center;justify-content:space-between;padding:14px 30px;flex-shrink:0;border-bottom:1px solid var(--border)}
+.avatar{position:relative;width:30px;height:30px;border-radius:50%;background:var(--surface2);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:var(--text2);flex-shrink:0;}
+.avatar.thinking{color:transparent}
+.avatar.thinking::before{
+  content:"";position:absolute;inset:-3px;border-radius:50%;
+  background:conic-gradient(from 0deg, #f0c674, #ffffff, #f0c674 40%, transparent 65%, transparent 100%);
+  animation:avatarSpin 0.9s linear infinite;
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2.5px),#000 calc(100% - 2.5px));
+  mask:radial-gradient(farthest-side,transparent calc(100% - 2.5px),#000 calc(100% - 2.5px));
+}
+@keyframes avatarSpin{to{transform:rotate(360deg)}}
 .logo{display:flex;align-items:center;gap:12px}
 .logo-icon{position:relative;width:38px;height:38px;flex-shrink:0}
 .logo-icon svg{width:38px;height:38px}
@@ -237,13 +247,16 @@ header{display:flex;align-items:center;justify-content:space-between;padding:14p
 .think-summary-hdr:hover{opacity:1}
 .think-chevron{display:inline-block;transition:transform .15s ease;font-size:14px}
 .think-summary.open .think-chevron{transform:rotate(90deg)}
-.think-summary-body{display:none;margin:6px 0 0 18px;padding-left:8px;border-left:1px solid var(--border2);color:#7ee787;font-size:11px;line-height:1.6}
+.think-summary-body{display:none;margin:6px 0 0 18px;padding-left:8px;border-left:1px solid var(--border2);color:var(--text2,#9aa0ae);font-size:12.5px;line-height:1.65}
 .think-summary.open .think-summary-body{display:block}
 .fcard{margin:16px 0 0;border:1px solid var(--border2);border-radius:12px;overflow:hidden}
 .fcard-hdr{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#111;border-bottom:1px solid #1e1e1e;cursor:pointer}
 .fcard-title{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:12px;color:var(--text2);font-weight:500}
 .fcard-acts{display:flex;gap:5px}
-.fcard-body{background:#0d0d0d}
+.fcard-body{background:#0d0d0d;display:none}
+.fcard.open .fcard-body{display:block}
+.fcard-chevron{display:inline-block;transition:transform .15s ease;opacity:.6;margin-right:2px;font-size:12px}
+.fcard.open .fcard-chevron{transform:rotate(90deg)}
 .fcard-body pre{padding:16px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.65;color:#dde1f0;margin:0}
 .ftree-wrap{margin:16px 0 8px;border:1px solid var(--border2);border-radius:12px;overflow:hidden}
 .ftree-header{padding:10px 14px;background:#111;border-bottom:1px solid #1e1e1e;font-family:var(--mono);font-size:11.5px;color:var(--text2);font-weight:500;display:flex;align-items:center;justify-content:space-between}
@@ -831,15 +844,7 @@ html.widget-mode .jp-msgs{
   <header>
     <div class="logo">
       <div class="logo-icon">
-        <svg viewBox="0 0 38 38" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <rect width="38" height="38" rx="10" fill="#0a0a0a"/>
-          <!-- Elegant W with feather stroke -->
-          <path d="M6 10 L11 26 L19 14 L27 26 L32 10" stroke="#e8e8e8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-          <!-- Feather detail on center peak -->
-          <path d="M19 14 C20 11 22 9 24 8" stroke="rgba(255,255,255,0.35)" stroke-width="1" stroke-linecap="round"/>
-          <path d="M19 14 C18 11 20 8 22 7" stroke="rgba(255,255,255,0.25)" stroke-width="0.8" stroke-linecap="round"/>
-          <path d="M19 14 C19.5 12 21 10 22.5 9.5" stroke="rgba(255,255,255,0.2)" stroke-width="0.7" stroke-linecap="round"/>
-        </svg>
+        <img src="assets/logo-icon.png" alt="Wisdom" style="width:100%;height:100%;object-fit:contain;" />
       </div>
       <div>
         <div class="logo-name">Wisdom</div>
@@ -894,11 +899,7 @@ html.widget-mode .jp-msgs{
   <div class="msgs" id="msgs">
     <div class="welcome" id="welcome">
       <div class="wmark">
-        <svg viewBox="0 0 52 52" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <rect width="52" height="52" rx="14" fill="#161616"/>
-          <path d="M11 15 L17 37 L26 21 L35 37 L41 15" stroke="#ececec" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-          <circle cx="26" cy="21" r="2" fill="#ececec"/>
-        </svg>
+        <img src="assets/logo-icon.png" alt="Wisdom" style="width:80px;height:80px;object-fit:contain;" />
       </div>
       <h1>Wisdom</h1>
       <p>Ask anything. Build anything. Learn anything.</p>
@@ -1128,7 +1129,7 @@ function md(text){
     const ext=_ext(lbl), icon=_fileIcon(fname), lc=_langClass(lbl);
     window._cb[id.replace(/__/g,"")]={code:code.trim(),lang:lbl,ext,name:fname};
     const cbid=id.replace(/__/g,"");
-    codeMap[id]=`<div class="fcard"><div class="fcard-hdr" onclick="toggleFcard(this)"><div class="fcard-title"><span>${icon}</span><span>${fname}</span><span class="clang-badge ${lc}">${lbl}</span></div><div class="fcard-acts"><button class="cbtn" onclick="event.stopPropagation();cc('${cbid}')">copy</button><button class="cbtn" onclick="event.stopPropagation();dc('${cbid}')">↓</button></div></div><div class="fcard-body"><pre><code>${esc(code.trim())}</code></pre></div></div>`;
+    codeMap[id]=`<div class="fcard"><div class="fcard-hdr" onclick="toggleFcard(this)"><div class="fcard-title"><span class="fcard-chevron">›</span><span>${icon}</span><span>${fname}</span><span class="clang-badge ${lc}">${lbl}</span></div><div class="fcard-acts"><button class="cbtn" onclick="event.stopPropagation();cc('${cbid}')">copy</button><button class="cbtn" onclick="event.stopPropagation();dc('${cbid}')">↓</button></div></div><div class="fcard-body"><pre><code>${esc(code.trim())}</code></pre></div></div>`;
     return id;
   };
   text=text.replace(FCARD_RE, (_,fname,lang,code)=>_makeFcard(fname,lang,code));
@@ -1187,8 +1188,7 @@ function _ext2lang(fname){
 }
 
 function toggleFcard(hdr){
-  const body=hdr.nextElementSibling;
-  body.style.display=body.style.display==="none"?"block":"none";
+  hdr.parentElement.classList.toggle("open");
 }
 
 function cc(id){const b=window._cb&&window._cb[id];if(!b)return;navigator.clipboard.writeText(b.code).then(()=>showToast("Copied"));}
@@ -2163,6 +2163,11 @@ async function sendMessage(){
     rmTyping();
     const errMsg=e.name==="TimeoutError"?"Request timed out — the AI is taking too long. Please try again.":`Connection error — ${e.message}`;
     addAI({response:errMsg,blocked:true,block_reason:"Network",verified:false,verification_score:0,revision_count:0,latency_ms:0,memory_hits:0,layer_timings:{}});
+  }finally{
+    // Safety net: if the stream failed before any SSE event arrived, the
+    // avatar's loading ring would otherwise spin forever on a bubble that
+    // never got cleaned up.
+    document.querySelectorAll(".avatar.thinking").forEach(a=>a.classList.remove("thinking"));
   }
   if(imgB64){imgClear();}
   loading=false;btn.disabled=false;box.focus();
@@ -2277,10 +2282,10 @@ async function _streamChat(body, userMsg){
   const msgs=document.getElementById("msgs");
   const row=document.createElement("div");row.className="mrow";
   const wrap=document.createElement("div");wrap.className="aiwrap";
-  const av=document.createElement("div");av.className="avatar";av.textContent="W";
+  const av=document.createElement("div");av.className="avatar thinking";av.textContent="W";
   const cont=document.createElement("div");cont.className="aicont";
   const bub=document.createElement("div");bub.className="aibub";bub.dataset.usermsg=userMsg;
-  const stepsEl=document.createElement("div");stepsEl.className="live-steps";stepsEl.style.cssText="font-family:var(--mono);font-size:11px;color:#7ee787;margin-bottom:8px;";
+  const stepsEl=document.createElement("div");stepsEl.className="live-steps";stepsEl.style.cssText="font-size:12.5px;color:var(--text2,#9aa0ae);margin-bottom:8px;line-height:1.6;";
   const textEl=document.createElement("div");textEl.className="md-body";
   bub.appendChild(stepsEl);bub.appendChild(textEl);
   cont.appendChild(bub);wrap.appendChild(av);wrap.appendChild(cont);row.appendChild(wrap);msgs.appendChild(row);
@@ -2313,6 +2318,7 @@ async function _streamChat(body, userMsg){
       let evt;
       try{ evt = JSON.parse(dataLine.slice(6)); }catch{ continue; }
       gotAnyEvent = true;
+      av.classList.remove("thinking");
 
       if(evt.type==="status"){
         const d=document.createElement("div");d.textContent="→ "+evt.text;stepsEl.appendChild(d);
@@ -2320,6 +2326,37 @@ async function _streamChat(body, userMsg){
         scrollBot();
       } else if(evt.type==="thinking"){
         const stepText = evt.step?.step || evt.step?.title || "";
+        const reasonType = evt.step?.type;
+
+        if(reasonType==="reasoning_delta"){
+          // Live token-by-token accumulation into ONE growing paragraph —
+          // same pattern as the main response's runningText, so reasoning
+          // appears to type out live instead of arriving as one finished
+          // block after the whole call completes.
+          let last = stepsData[stepsData.length-1];
+          if(!last || last.type!=="reasoning"){
+            last = {type:"reasoning", text:""};
+            stepsData.push(last);
+            const rd=document.createElement("div");
+            rd.className="reasoning-live";
+            rd.style.cssText="margin:6px 0 8px;padding:8px 10px;border-left:2px solid var(--border2);color:var(--text1,#c9cdd6);white-space:pre-wrap;font-style:italic;";
+            stepsEl.appendChild(rd);
+          }
+          last.text += stepText;
+          const rd = stepsEl.querySelector(".reasoning-live:last-of-type") || stepsEl.lastElementChild;
+          if(rd) rd.textContent = last.text;
+          scrollBot();
+          return; // don't fall through to the generic bullet renderer below
+        }
+        if(reasonType==="reasoning_done"){
+          // Stream finished — text is already fully rendered via deltas above,
+          // just drop the "live" marker class so future deltas (shouldn't
+          // happen, but just in case) don't append to a "finished" block.
+          const rd = stepsEl.querySelector(".reasoning-live");
+          if(rd) rd.classList.remove("reasoning-live");
+          return;
+        }
+
         const d=document.createElement("div");d.textContent="✓ "+stepText;stepsEl.appendChild(d);
         stepsData.push({type:"thinking", text:stepText});
         scrollBot();
@@ -2374,7 +2411,10 @@ async function _streamChat(body, userMsg){
               `<span class="think-chevron">›</span><span class="think-label">${esc(lastStep)}</span>`+
             `</div>`+
             `<div class="think-summary-body">`+
-              stepsData.map(s=>`<div>${s.type==="status"?"→":"✓"} ${esc(s.text)}</div>`).join("")+
+              stepsData.map(s=>{
+                if(s.type==="reasoning") return `<div style="font-style:italic;color:var(--text1,#c9cdd6);margin:4px 0 6px;">${esc(s.text)}</div>`;
+                return `<div>${s.type==="status"?"→":"✓"} ${esc(s.text)}</div>`;
+              }).join("")+
             `</div>`;
           stepsEl.replaceWith(details);
         } else {
@@ -3238,7 +3278,7 @@ function loadHist(){
 }
 function clearHistory(){
   localStorage.removeItem(HK);history=[];
-  document.getElementById("msgs").innerHTML=`<div class="welcome" id="welcome"><div class="wmark"><svg viewBox="0 0 80 80" fill="none" width="80" height="80"><circle cx="40" cy="40" r="36" stroke="rgba(255,255,255,0.04)" stroke-width="1"/><path d="M14 22 L22 54 L40 28 L58 54 L66 22" stroke="#e8e8e8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M40 28 C42 22 46 18 50 16" stroke="rgba(255,255,255,0.3)" stroke-width="1" stroke-linecap="round"/><path d="M40 28 C39 23 41 18 44 15" stroke="rgba(255,255,255,0.2)" stroke-width="0.8" stroke-linecap="round"/><ellipse cx="40" cy="56" rx="20" ry="3" fill="rgba(255,255,255,0.04)"/></svg></div><h1>Wisdom</h1><p class="welcome-sub">Intelligence · Creation · Knowledge</p><p>Ask anything. Build anything. Learn anything.</p><div class="wchips"><span class="wchip" onclick="quickSend(this)">Explain machine learning</span><span class="wchip" onclick="quickSend(this)">Build a REST API in Python</span><span class="wchip" onclick="quickSend(this)">What is quantum computing?</span><span class="wchip" onclick="quickSend(this)">Write a web scraper</span></div></div>`;
+  document.getElementById("msgs").innerHTML=`<div class="welcome" id="welcome"><div class="wmark"><img src="assets/logo-icon.png" alt="Wisdom" style="width:80px;height:80px;object-fit:contain;" /></div><h1>Wisdom</h1><p class="welcome-sub">Intelligence · Creation · Knowledge</p><p>Ask anything. Build anything. Learn anything.</p><div class="wchips"><span class="wchip" onclick="quickSend(this)">Explain machine learning</span><span class="wchip" onclick="quickSend(this)">Build a REST API in Python</span><span class="wchip" onclick="quickSend(this)">What is quantum computing?</span><span class="wchip" onclick="quickSend(this)">Write a web scraper</span></div></div>`;
   showToast("Chat cleared");
 }
 
@@ -4010,7 +4050,7 @@ function newChat(){
   history = [];
   localStorage.removeItem(HK);
   document.getElementById("msgs").innerHTML = `<div class="welcome" id="welcome">
-    <div class="wmark"><svg viewBox="0 0 80 80" fill="none" width="80" height="80"><circle cx="40" cy="40" r="36" stroke="rgba(255,255,255,0.04)" stroke-width="1"/><path d="M14 22 L22 54 L40 28 L58 54 L66 22" stroke="#e8e8e8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M40 28 C42 22 46 18 50 16" stroke="rgba(255,255,255,0.3)" stroke-width="1" stroke-linecap="round"/><path d="M40 28 C39 23 41 18 44 15" stroke="rgba(255,255,255,0.2)" stroke-width="0.8" stroke-linecap="round"/><ellipse cx="40" cy="56" rx="20" ry="3" fill="rgba(255,255,255,0.04)"/></svg></div>
+    <div class="wmark"><img src="assets/logo-icon.png" alt="Wisdom" style="width:80px;height:80px;object-fit:contain;" /></div>
     <h1>Wisdom</h1>
     <p class="welcome-sub">Intelligence · Creation · Knowledge</p>
     <p>Ask anything. Build anything. Learn anything.</p>
