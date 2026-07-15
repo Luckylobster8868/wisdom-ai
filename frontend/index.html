@@ -364,6 +364,8 @@ textarea::placeholder{color:var(--text3)}
 .inpbtns{display:flex;align-items:flex-end;gap:5px;flex-shrink:0}
 .vbtn{width:34px;height:34px;border-radius:8px;border:none;background:transparent;color:var(--text3);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .12s;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .vbtn:hover{color:var(--text2);background:var(--surface2)}.vbtn.rec{color:var(--red);background:rgba(239,68,68,.08)}
+.vbtn.rec-starting{color:var(--text1);animation:micStartPulse 0.8s ease-in-out infinite}
+@keyframes micStartPulse{0%,100%{opacity:1}50%{opacity:.4}}
 .vbtn svg{width:14px;height:14px}
 .sbtn{width:30px;height:30px;border-radius:7px;border:none;background:var(--text);color:#000;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .12s;flex-shrink:0}
 .sbtn:hover{background:#ddd}.sbtn:disabled{opacity:.3;cursor:not-allowed}.sbtn svg{width:14px;height:14px}
@@ -2603,7 +2605,8 @@ async function _ttsElevenSpeak(text){
       headers:{'xi-api-key':_ttsElevenKey,'Content-Type':'application/json'},
       body:JSON.stringify({
         text: cleanText,
-        model_id:'eleven_turbo_v2',
+        model_id:'eleven_multilingual_v2',  // supports Hindi/Hinglish code-switching properly —
+                                             // turbo_v2 is English-only tuned and mangles Hindi words
         voice_settings:{
           stability:        0.55,   // higher = more consistent, less robotic variation
           similarity_boost: 0.75,   // how closely to match the voice clone
@@ -2939,6 +2942,7 @@ function _applyVoiceLang(lang){
   if(saved){
     const el = document.getElementById("selectVoiceLang");
     if(el) el.value = saved;
+    _applyVoiceLang(saved); // actually propagate it, not just update the dropdown display
   }
 })();
 
@@ -2949,7 +2953,7 @@ function _applyVoiceLang(lang){
 //   3. Agent voice — continuous + bypasses chat LLM, dispatches
 //      directly as agent actions (open/click/type/play etc.)
 
-let rec=null, isRec=false;
+let rec=null, isRec=false, _micStarting=false;
 let _continuousMode=false, _agentVoiceMode=false;
 let _contRec=null, _contActive=false, _silenceTimer=null;
 
@@ -2975,6 +2979,18 @@ async function _tapToTalk(opts){
     return;
   }
 
+  // ── Re-entrancy guard + immediate feedback ──────────────────────────────
+  // getUserMedia() below is async and can take anywhere from ~100ms to
+  // several seconds (first-ever mic use blocks on the browser's permission
+  // dialog). isRec wasn't set until AFTER that resolved, so during that gap
+  // the button showed zero visual change — users would assume the first tap
+  // did nothing and tap again, racing a second concurrent mic-setup call.
+  // This guard + instant "starting" feedback closes that gap.
+  if(_micStarting) return;
+  _micStarting = true;
+  if(btn) btn.classList.add("rec-starting");
+  if(statusEl) statusEl.textContent = "Requesting mic access...";
+
   // ── Request mic ────────────────────────────────────────────────────────
   let stream;
   try {
@@ -2988,12 +3004,16 @@ async function _tapToTalk(opts){
     });
     _micPermGranted = true;
   } catch(err){
+    _micStarting = false;
+    if(btn) btn.classList.remove("rec-starting");
     showToast(err.name === "NotAllowedError"
       ? "Microphone blocked — click 🔒 in address bar and allow mic"
       : "Mic error: " + err.message);
     if(statusEl) statusEl.textContent = "ready";
     return;
   }
+  _micStarting = false;
+  if(btn) btn.classList.remove("rec-starting");
 
   // ── Record raw stream directly — GainNode breaks audio codec (Groq rejects it)
   // autoGainControl in getUserMedia already boosts quiet mic at OS level
@@ -3097,7 +3117,7 @@ async function startContinuousListening(){
   if(!("webkitSpeechRecognition"in window)&&!("SpeechRecognition"in window)){showToast("Use Chrome/Brave for voice");return;}
   if(!_micPermGranted){ const ok = await _requestMicPermission(); if(!ok) return; }
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  _contRec=new SR(); _contRec.continuous=true; _contRec.interimResults=true; _contRec.lang="en-US";
+  _contRec=new SR(); _contRec.continuous=true; _contRec.interimResults=true; _contRec.lang=localStorage.getItem("wisdom_voice_lang")||"en-IN";
 
   _contRec.onresult=e=>{
     const all=Array.from(e.results);
@@ -3214,7 +3234,7 @@ async function startWake(){
     if(!ok){ showToast("Mic permission needed for wake word"); _we=false; const b=document.getElementById("wakeBtn"); if(b)b.classList.remove("on"); localStorage.setItem("wisdom_wake_enabled","0"); return; }
   }
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  _wr=new SR();_wr.continuous=true;_wr.interimResults=true;_wr.lang="en-IN";_wr.maxAlternatives=3;
+  _wr=new SR();_wr.continuous=true;_wr.interimResults=true;_wr.lang=localStorage.getItem("wisdom_voice_lang")||"en-IN";_wr.maxAlternatives=3;
   _wr.onresult=e=>{
     // Check all alternatives (maxAlternatives=3) for better accent matching
     const lastResult = e.results[e.results.length-1];
@@ -3954,7 +3974,7 @@ function jStartWake(){
   if(!("webkitSpeechRecognition"in window)) return;
   if(jWakeActive) return;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  jWakeRec = new SR(); jWakeRec.continuous=true; jWakeRec.interimResults=true; jWakeRec.lang="en-IN"; jWakeRec.maxAlternatives=3;
+  jWakeRec = new SR(); jWakeRec.continuous=true; jWakeRec.interimResults=true; jWakeRec.lang=localStorage.getItem("wisdom_voice_lang")||"en-IN"; jWakeRec.maxAlternatives=3;
   jWakeRec.onresult=e=>{
     // Only check the LATEST result — not the full accumulated transcript blob
     const lastResult = e.results[e.results.length-1];
