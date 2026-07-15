@@ -32,7 +32,7 @@ Run:
 Prints a public URL — add to Render as DEVICE_AGENT_URL
 """
 
-import os, sys, json, time, base64, subprocess, platform, threading, shutil, tempfile, re
+import os, sys, json, time, base64, subprocess, platform, threading, shutil, tempfile, re, difflib
 from typing import Optional, List, Dict, Any
 from fastapi import FastAPI, HTTPException, Header, Request
 
@@ -353,6 +353,36 @@ def _floating_orb_run_main_thread():
     # 2. On wake → record command audio → Groq Whisper → execute/respond
     # 3. Speak response via ElevenLabs or pyttsx3
     _wake_active = [True]   # set to False to pause
+
+    def _fuzzy_wake_match(text, wake_words, threshold=0.72):
+        """
+        Near-match wake-word detection. Exact substring matching was the real
+        cause of missed low-voice wake calls — mic sensitivity was already
+        well-tuned (energy_threshold as low as 50-80), but quiet/muffled
+        speech often transcribes to something slightly garbled ("hey wisdon",
+        "a is dom", "hey wisdum") that contains no exact phrase from the
+        fixed list. This checks each word/short-phrase window in the
+        transcription against the wake-word list using similarity ratio
+        instead of requiring an exact match.
+        """
+        text = text.strip()
+        if not text:
+            return False
+        # Fast path: exact substring still short-circuits (cheapest check)
+        if any(w in text for w in wake_words):
+            return True
+        # Fuzzy path: compare the whole transcription, and each sliding
+        # 1-3 word window within it, against every wake phrase
+        tokens = text.split()
+        windows = [text]
+        for size in (1, 2, 3):
+            for i in range(len(tokens) - size + 1):
+                windows.append(" ".join(tokens[i:i + size]))
+        for window in windows:
+            for w in wake_words:
+                if difflib.SequenceMatcher(None, window, w).ratio() >= threshold:
+                    return True
+        return False
 
     def _orb_speak(text):
         """Speak via ElevenLabs, fallback to pyttsx3."""
@@ -696,7 +726,7 @@ def _floating_orb_run_main_thread():
                     except Exception:
                         continue
 
-                if not any(w in text for w in WAKE_WORDS):
+                if not _fuzzy_wake_match(text, WAKE_WORDS):
                     continue
 
                 logger.info(f"Wake: '{text}'")
@@ -727,236 +757,6 @@ def _floating_orb_run_main_thread():
 
     threading.Thread(target=_orb_wake_loop, daemon=True).start()
 
-
-    def _orb_record_command():
-        """
-        Record command audio with adaptive silence detection.
-        - Very low RMS threshold so earphone mic is picked up
-        - Pre-speech grace period so user can start speaking slowly
-        - 3 second silence window so full sentences are captured before stopping
-        """
-        try:
-            import sounddevice as _sd
-            import numpy as _np
-            import scipy.io.wavfile as _wav
-            import io as _io
-            import time as _t
-
-            SR             = 16000
-            CHUNK          = 512
-            # Very sensitive — earphone/headset mic at low volume
-            SILENCE_THRESH = 0.003
-            # 3 seconds of silence after speech ends → stop recording
-            SILENCE_SEC    = 3.0
-            # Must speak for at least 0.8s before silence detection kicks in
-            MIN_SPEAK_SEC  = 0.8
-            # Absolute cap
-            MAX_SEC        = 20
-
-            chunks        = []
-            spoke_frames  = 0      # frames where voice was detected
-            silent_frames = 0
-            spoke_once    = False
-
-            def callback(indata, frames, time_info, status):
-                chunks.append(indata.copy())
-
-            with _sd.InputStream(samplerate=SR, channels=1, dtype="float32",
-                                  blocksize=CHUNK, callback=callback):
-                _ui_queue.put(("listening", True))
-                start = _t.time()
-
-                while _t.time() - start < MAX_SEC:
-                    _t.sleep(0.08)
-                    if not chunks: continue
-                    # Average RMS over last 3 chunks for stability
-                    recent = _np.concatenate(chunks[-3:], axis=0)
-                    rms = float(_np.sqrt(_np.mean(recent ** 2)))
-
-                    if rms > SILENCE_THRESH:
-                        spoke_once   = True
-                        spoke_frames += 1
-                        silent_frames = 0
-                    elif spoke_once and (spoke_frames * 0.08) >= MIN_SPEAK_SEC:
-                        # Only start silence countdown after minimum speech detected
-                        silent_frames += 1
-                        if silent_frames >= int(SILENCE_SEC / 0.08):
-                            break   # user finished speaking
-
-            _ui_queue.put(("listening", False))
-
-            if not chunks:
-                return b""
-
-            # Amplify quiet recordings (earphone mic boost)
-            audio = _np.concatenate(chunks, axis=0)
-            peak  = float(_np.max(_np.abs(audio))) or 1.0
-            if peak < 0.3:
-                audio = audio * (0.3 / peak)   # boost to 30% peak
-            audio = _np.clip(audio, -1.0, 1.0)
-            audio_i16 = (audio * 32767).astype(_np.int16)
-
-            buf = _io.BytesIO()
-            _wav.write(buf, SR, audio_i16)
-            return buf.getvalue()
-
-        except Exception as e:
-            logger.warning(f"sounddevice recording failed: {e} — install: pip install sounddevice scipy")
-            _ui_queue.put(("listening", False))
-            return b""
-
-    def _orb_execute_command(txt):
-        """Send command to backend /chat with full conversation history."""
-        try:
-            import httpx as _hx
-            import re as _re
-
-            # Add user turn to history
-            _orb_history.append({"role": "user", "content": txt})
-            # Keep last 20 turns
-            if len(_orb_history) > 20:
-                _orb_history[:] = _orb_history[-20:]
-
-            # Detect agent commands (device control)
-            agent_keywords = ["open","kholo","close","band","volume","avaz","brightness",
-                               "screen","play","pause","next","stop","click","screenshot",
-                               "type","drag","scroll","minimize","maximize","launch","run"]
-            is_agent = any(k in txt.lower() for k in agent_keywords)
-
-            r = _hx.post(
-                f"{BACKEND_URL}/chat",
-                json={
-                    "message":    txt,
-                    "agent_mode": is_agent,
-                    "user_id":    "orb",
-                    "session_id": "orb-standalone",
-                    "domain":     "general",
-                    "history":    _orb_history[-10:],
-                },
-                timeout=30
-            )
-            if r.status_code == 200:
-                response = r.json().get("response", "Done.")
-                # Add assistant turn to history
-                _orb_history.append({"role": "assistant", "content": response})
-                # Speak only first 2 sentences — avoid reading walls of text
-                sentences = _re.split(r'(?<=[.!?])\s+', response)
-                spoken = " ".join(sentences[:2])
-                return spoken, response
-            return "Done.", "Done."
-        except Exception as e:
-            return "Connection error.", str(e)
-
-    def _orb_wake_loop():
-        """
-        Always-on wake word listener.
-        Starts automatically when orb launches — no button click needed.
-        Detects 'Hey Wisdom' then records full command with smart silence detection.
-        Remembers conversation context between commands.
-        """
-        try:
-            import speech_recognition as _sr
-        except ImportError:
-            logger.warning("SpeechRecognition not installed — run: pip install SpeechRecognition")
-            return
-
-        recognizer = _sr.Recognizer()
-        # Very low energy threshold — picks up earphone/headset mic
-        # dynamic threshold adjusts automatically to ambient noise
-        recognizer.energy_threshold          = 80
-        recognizer.dynamic_energy_threshold  = True
-        recognizer.dynamic_energy_adjustment_damping = 0.12
-        recognizer.pause_threshold           = 1.2   # wait longer before considering phrase done
-        recognizer.phrase_threshold          = 0.1   # very sensitive to start of speech
-        recognizer.non_speaking_duration     = 0.4
-
-        # Find best input device — prefer headset/earphone if connected
-        try:
-            import sounddevice as _sd
-            devices = _sd.query_devices()
-            preferred = None
-            for i, d in enumerate(devices):
-                if d["max_input_channels"] > 0:
-                    name = d["name"].lower()
-                    # Prefer headset/earphone/headphone
-                    if any(w in name for w in ["headset","headphone","earphone","usb","bluetooth","realtek"]):
-                        preferred = i
-                        logger.info(f"Using audio device: {d['name']}")
-                        break
-            mic = _sr.Microphone(device_index=preferred)
-        except Exception:
-            mic = _sr.Microphone()
-
-        logger.info("Orb always-on voice listener started — say 'Hey Wisdom'")
-
-        # Greet on startup
-        import threading as _thr
-        _thr.Thread(target=lambda: _orb_speak("Ready. Say Hey Wisdom anytime."), daemon=True).start()
-
-        # Calibrate to ambient noise once
-        try:
-            with mic as source:
-                recognizer.adjust_for_ambient_noise(source, duration=1.5)
-            logger.info(f"Ambient calibration done. Energy threshold: {recognizer.energy_threshold:.0f}")
-        except Exception as e:
-            logger.warning(f"Ambient calibration failed: {e}")
-
-        WAKE_WORDS = [
-            "hey wisdom","wisdom","hey vision","hay wisdom","a wisdom",
-            "give wisdom","aye wisdom","hi wisdom","hey wiz","hei wisdom",
-            "he wisdom","wisdem","wisdm","hey wisdm",
-        ]
-
-        while _wake_active[0]:
-            try:
-                with mic as source:
-                    # Listen indefinitely for wake word — short phrase limit
-                    audio = recognizer.listen(source, timeout=None, phrase_time_limit=5)
-
-                # Try to recognise wake word
-                try:
-                    text = recognizer.recognize_google(audio, language="en-IN").lower()
-                except Exception:
-                    try:
-                        text = recognizer.recognize_google(audio, language="hi-IN").lower()
-                    except Exception:
-                        continue
-
-                if not any(w in text for w in WAKE_WORDS):
-                    continue
-
-                logger.info(f"Wake detected: '{text}'")
-                _ui_queue.put(("pulse", True))
-
-                # Record the actual command
-                audio_bytes = _orb_record_command()
-                if len(audio_bytes) < 2000:
-                    _orb_speak("Didn't catch that — please speak again.")
-                    _ui_queue.put(("pulse", False))
-                    continue
-
-                # Transcribe
-                cmd = _orb_transcribe(audio_bytes)
-                if not cmd or len(cmd.strip()) < 2:
-                    _orb_speak("Didn't hear a command — try again.")
-                    _ui_queue.put(("pulse", False))
-                    continue
-
-                logger.info(f"Command: '{cmd}'")
-                _ui_queue.put(("show_cmd", cmd))
-
-                # Execute with context — get spoken + full response
-                spoken, full = _orb_execute_command(cmd)
-                _orb_speak(spoken)
-                logger.info(f"Response: '{full[:120]}'")
-                _ui_queue.put(("pulse", False))
-
-            except Exception as e:
-                logger.debug(f"Wake loop tick error: {e}")
-                time.sleep(0.3)
-
-    # Start always-on voice loop immediately — no button needed
-    threading.Thread(target=_orb_wake_loop, daemon=True).start()
 
 
     # ── Drag + click ──────────────────────────────────────────────────────
