@@ -284,11 +284,30 @@ async def stream_chat(body: ChatRequest, request: Request):
                     ),
                 )
                 sent = 0
+                last_progress_at = time.time()
+                heartbeat_n = 0
                 while not code_future.done():
                     if len(progress_list) > sent:
                         for s in progress_list[sent:]:
                             yield _sse({"type": "thinking", "step": s})
                         sent = len(progress_list)
+                        last_progress_at = time.time()
+                        heartbeat_n = 0
+                    elif time.time() - last_progress_at > 6:
+                        # No real progress for 6+ seconds — likely a slow
+                        # provider fallback or a rate-limit retry sleeping
+                        # silently (confirmed in production: single
+                        # free-tier calls have taken up to 220s with zero
+                        # progress_list updates during that whole window).
+                        # Surface SOMETHING so the UI never looks frozen.
+                        heartbeat_n += 1
+                        msg = (
+                            "Still working — the model provider is slower than usual..."
+                            if heartbeat_n == 1 else
+                            "Still working — this is taking longer than expected, hang tight..."
+                        )
+                        yield _sse({"type": "thinking", "step": {"step": msg, "status": "active"}})
+                        last_progress_at = time.time()
                     await asyncio.sleep(0.3)
                 # Flush any final steps appended right as it finished
                 if len(progress_list) > sent:
