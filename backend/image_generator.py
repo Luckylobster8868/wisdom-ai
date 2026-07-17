@@ -429,13 +429,19 @@ def _hf_generate(prompt, negative, model="flux-schnell"):
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        r = httpx.post(f"https://api-inference.huggingface.co/models/{model_id}",
+        # HF's old api-inference.huggingface.co legacy endpoint is deprecated —
+        # same root cause that broke the chat model (Luckylobster/wisdom_ai
+        # 400-ing with "Model not supported by provider hf-inference"). Current
+        # HF Inference Providers routing goes through router.huggingface.co.
+        r = httpx.post(f"https://router.huggingface.co/hf-inference/models/{model_id}",
                        headers=headers,
                        json={"inputs": prompt, "negative_prompt": negative,
                              "parameters": {"width": 1024, "height": 1024}},
                        timeout=120)
         if r.status_code == 200 and r.headers.get("content-type", "").startswith("image"):
             return base64.b64encode(r.content).decode()
+        elif r.status_code != 200:
+            logger.warning(f"HuggingFace image gen HTTP {r.status_code}: {r.text[:200]}")
     except Exception as e:
         logger.warning(f"HuggingFace: {e}")
     return None
