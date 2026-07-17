@@ -72,6 +72,29 @@ def _sse(data: dict) -> str:
     return f"data: {json.dumps(data)}\n\n"
 
 
+async def _with_heartbeat(agen, timeout: float = 5.0):
+    """
+    Wraps an async token generator so a stall before the first (or any)
+    chunk doesn't leave the SSE stream completely silent. Yields
+    ("data", token) for real chunks or ("heartbeat", None) if nothing
+    arrived within `timeout` seconds — caller turns heartbeats into a
+    lightweight status event so the UI never looks frozen while a
+    provider call is still legitimately in flight (confirmed cause of
+    the "spins for a few seconds then appears stopped" symptom: no
+    progress event existed at all on this path before a token — or a
+    full failure — arrived).
+    """
+    it = agen.__aiter__()
+    while True:
+        try:
+            item = await asyncio.wait_for(it.__anext__(), timeout=timeout)
+            yield ("data", item)
+        except asyncio.TimeoutError:
+            yield ("heartbeat", None)
+        except StopAsyncIteration:
+            return
+
+
 # ── Groq streaming ────────────────────────────────────────────────────────────
 
 async def _stream_groq(prompt: str, system: str, max_tokens: int) -> AsyncGenerator[str, None]:
@@ -409,14 +432,28 @@ async def stream_chat(body: ChatRequest, request: Request):
             # Try Groq streaming first, fall back to OpenRouter, then simulate
             streamed   = False
             full_text  = []
+            hb_count   = 0
 
-            async for token in _stream_groq(enriched, system, max_tokens=2048):
+            async for kind, token in _with_heartbeat(_stream_groq(enriched, system, max_tokens=2048), timeout=5.0):
+                if kind == "heartbeat":
+                    hb_count += 1
+                    yield _sse({"type": "status", "text":
+                        "Still thinking..." if hb_count == 1 else
+                        "Taking longer than usual — provider is slow right now..."})
+                    continue
                 yield _sse({"type": "token", "text": token})
                 full_text.append(token)
                 streamed = True
 
             if not streamed:
-                async for token in _stream_openrouter(enriched, system, max_tokens=2048):
+                hb_count = 0
+                async for kind, token in _with_heartbeat(_stream_openrouter(enriched, system, max_tokens=2048), timeout=5.0):
+                    if kind == "heartbeat":
+                        hb_count += 1
+                        yield _sse({"type": "status", "text":
+                            "Still thinking..." if hb_count == 1 else
+                            "Taking longer than usual — provider is slow right now..."})
+                        continue
                     yield _sse({"type": "token", "text": token})
                     full_text.append(token)
                     streamed = True
