@@ -27,6 +27,36 @@ async def health(request: Request) -> dict:
     except Exception:
         pass
 
+    # ── Self-verifying build check ──────────────────────────────────────
+    # Instead of a hardcoded version string (which itself could be stale
+    # or forgotten in a commit), this INSPECTS the actual running code for
+    # specific markers from recent fixes — a definitive way to answer
+    # "is my fix actually live on Render" with one curl instead of
+    # another round of guessing from screenshots/logs. Each entry is
+    # True only if the exact fix is present in the deployed source.
+    build_check = {}
+    try:
+        import inspect as _inspect
+        _reasoning_src = _inspect.getsource(p._stream_reasoning)
+        build_check["stream_reasoning_hard_deadline"] = "DEADLINE_SECONDS" in _reasoning_src
+        build_check["stream_reasoning_watchdog_thread"] = "_worker" in _reasoning_src and "daemon=True" in _reasoning_src
+    except Exception as e:
+        build_check["stream_reasoning_check_error"] = str(e)
+    try:
+        import backend.groq_client as _gc
+        build_check["groq_generate_stream_exists"] = hasattr(_gc.GroqClient, "generate_stream")
+    except Exception as e:
+        build_check["groq_client_check_error"] = str(e)
+    try:
+        import inspect as _inspect
+        import backend.routers.stream as _stream_mod
+        _stream_src = _inspect.getsource(_stream_mod.stream_chat)
+        build_check["stream_code_gen_heartbeat"] = "heartbeat_n" in _stream_src
+        _with_hb_src = _inspect.getsource(_stream_mod._with_heartbeat)
+        build_check["stream_conversational_heartbeat"] = "_with_heartbeat" in _stream_src
+    except Exception as e:
+        build_check["stream_heartbeat_check_error"] = str(e)
+
     return {
         "status":          "online" if cfg.app.active else "maintenance",
         "version":         cfg.app.version,
@@ -38,6 +68,7 @@ async def health(request: Request) -> dict:
         "agent_connected": agent_connected,
         "smart_cache":     cache_stats,
         "quantum":         quantum_status,
+        "build_check":     build_check,
     }
 
 @router.get("/providers")
