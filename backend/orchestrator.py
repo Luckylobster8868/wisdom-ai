@@ -2966,7 +2966,24 @@ class SentientPipelineV2:
         "no reasoning available this time" rather than an error, since this
         is a nice-to-have on top of the main generation, not on its critical
         path.
+
+        HARD DEADLINE: confirmed in production — this call can hang
+        indefinitely with NO exception ever raised. The SDK's `timeout`
+        parameter only guards connecting and the first byte; if Groq's
+        server accepts the connection, sends a few bytes, then goes quiet
+        mid-stream without closing the TCP connection, `for chunk in
+        stream:` blocks forever with nothing to catch. A plain time.time()
+        check inside the loop can't help either — the loop blocks WAITING
+        for the next chunk, so no code runs in between to check the clock.
+        Fix: run the actual stream consumption in a daemon thread, relay
+        chunks through a queue, and enforce a real deadline on the
+        MAIN thread's queue reads. If the deadline hits, we abandon the
+        stuck worker thread (harmless as a daemon) and return "" — the
+        code-gen request is never held hostage by a hung provider call again.
         """
+        import queue as _queue
+        import threading as _threading
+
         prompt = f"""In 2-4 sentences, think out loud about how you'd approach building this
 (don't restate the request, actually reason about it): what structure or pattern fits best and
 why, what tradeoff you're weighing, what you're deliberately keeping simple. First person,
@@ -2976,14 +2993,51 @@ PROJECT: {message}
 SCALE: {scale}
 
 Output ONLY the reasoning text. No headers, no markdown, no preamble like "Here's my reasoning:"."""
+
+        DEADLINE_SECONDS = 12.0
+        FIRST_CHUNK_DEADLINE = 6.0  # if nothing arrives at all in 6s, bail faster
+
+        chunk_q: "_queue.Queue" = _queue.Queue()
+        _SENTINEL_DONE = object()
+        _SENTINEL_ERROR = object()
+
+        def _worker():
+            try:
+                for chunk in self.groq.generate_stream(prompt, temperature=0.4, max_tokens=220):
+                    chunk_q.put(chunk)
+                chunk_q.put(_SENTINEL_DONE)
+            except Exception as e:
+                chunk_q.put((_SENTINEL_ERROR, str(e)))
+
+        worker = _threading.Thread(target=_worker, daemon=True)
+        worker.start()
+
         full_text = ""
-        try:
-            for chunk in self.groq.generate_stream(prompt, temperature=0.4, max_tokens=220):
-                full_text += chunk
-                thinking_steps.append({"type": "reasoning_delta", "step": chunk, "status": "streaming"})
-        except Exception as e:
-            logger.warning(f"Reasoning stream failed, skipping: {e}")
-            return ""
+        deadline = time.time() + DEADLINE_SECONDS
+        got_first_chunk = False
+        while True:
+            remaining = deadline - time.time()
+            per_wait = min(remaining, FIRST_CHUNK_DEADLINE if not got_first_chunk else remaining)
+            if per_wait <= 0:
+                logger.warning(
+                    f"Reasoning stream hit hard deadline ({DEADLINE_SECONDS}s) with "
+                    f"{'no chunks' if not got_first_chunk else 'a partial response'} received — "
+                    f"abandoning stuck worker, continuing without reasoning"
+                )
+                return full_text.strip()  # return whatever partial text we got, if any
+            try:
+                item = chunk_q.get(timeout=per_wait)
+            except _queue.Empty:
+                continue  # loop back, re-check deadline
+            if item is _SENTINEL_DONE:
+                break
+            if isinstance(item, tuple) and item and item[0] is _SENTINEL_ERROR:
+                logger.warning(f"Reasoning stream failed, skipping: {item[1]}")
+                return full_text.strip()
+            got_first_chunk = True
+            full_text += item
+            thinking_steps.append({"type": "reasoning_delta", "step": item, "status": "streaming"})
+
         full_text = full_text.strip()
         if full_text:
             thinking_steps.append({"type": "reasoning_done", "step": "", "status": "done"})
