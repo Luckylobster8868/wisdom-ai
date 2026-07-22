@@ -2929,6 +2929,10 @@ function _setMicDevice(deviceId){
   showToast("Mic set: "+(label?label.textContent:"Default"));
 }
 
+let rec=null, isRec=false, _micStarting=false;
+let _continuousMode=false, _agentVoiceMode=false;
+let _contRec=null, _contActive=false, _silenceTimer=null;
+
 function _applyVoiceLang(lang){
   // Propagate to all active recognition instances
   if(rec){try{rec.lang=lang;}catch(e){}}
@@ -2952,10 +2956,6 @@ function _applyVoiceLang(lang){
 //   2. Continuous — always on, auto-sends after ~1.5s silence
 //   3. Agent voice — continuous + bypasses chat LLM, dispatches
 //      directly as agent actions (open/click/type/play etc.)
-
-let rec=null, isRec=false, _micStarting=false;
-let _continuousMode=false, _agentVoiceMode=false;
-let _contRec=null, _contActive=false, _silenceTimer=null;
 
 // ── Standard one-shot voice ───────────────────────────────
 // ── Shared MediaRecorder-based tap-to-talk engine ─────────────────────────
