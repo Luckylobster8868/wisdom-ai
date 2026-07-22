@@ -792,7 +792,7 @@ class ResponseCache:
 # Provider and model registry — Cerebras first (30k TPM free, zero 429s in practice)
 _PROVIDER_MODELS: list[ModelCandidate] = [
     # Cerebras — ultra-fast, 30k TPM free, PRIMARY for 24/7
-    ModelCandidate("cerebras", "llama3.1-70b",       ["default","reasoning","agent","coding","planning"], False, 128_000),
+    ModelCandidate("cerebras", "llama-3.3-70b",       ["default","reasoning","agent","coding","planning"], False, 128_000),
     ModelCandidate("cerebras", "llama3.1-8b",         ["fast","planning"],                                 False, 128_000),
     # Groq — 30 RPM free — secondary
     ModelCandidate("groq", "llama-3.3-70b-versatile",  ["default","reasoning","agent","coding"],            False, 32_768),
@@ -1253,7 +1253,21 @@ class AIRouter:
                 return 2
             return 1
 
-        return sorted(available, key=priority)
+        ordered = sorted(available, key=priority)
+
+        # Skip providers under a CONFIRMED hard cooldown (a real 429 was seen
+        # recently) rather than merely deprioritizing them. Previously these
+        # still got tried last — meaning every call in a multi-call pipeline
+        # (code-gen alone needs 10-20+ sequential calls) re-hit the same
+        # already-known-blocked provider for a guaranteed-wasted round trip,
+        # confirmed directly in production logs: "HTTP 429: groq/..." repeating
+        # on nearly every single call for minutes at a stretch. Only skip if
+        # something else is available — if EVERYTHING is in cooldown, still
+        # try them all rather than fail with zero attempts.
+        not_blocked = [c for c in ordered if not self._health.get(c.provider_name) or not self._health[c.provider_name].is_in_cooldown]
+        if not_blocked:
+            return not_blocked
+        return ordered
 
     def _get_available_providers(self) -> list[str]:
         return [
