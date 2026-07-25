@@ -973,6 +973,18 @@ class AIRouter:
 
         # ── Priority 1+: API providers (Groq → Gemini → OpenRouter → Together) ─
         for candidate in self._select_candidates(task_type, vision=False):
+            # Re-check cooldown state on every iteration, not just once when
+            # the list was built. A provider can have MANY model candidates
+            # (OpenRouter alone has ~15) — if an earlier candidate from the
+            # SAME provider just got a 429 a few lines up in this very loop,
+            # the remaining same-provider candidates already in this
+            # pre-built list would otherwise still get tried one by one,
+            # each a guaranteed-wasted round trip to confirm what's already
+            # known. Confirmed in production logs: 6 different OpenRouter
+            # models 429ing back-to-back within a single call.
+            h = self._health.get(candidate.provider_name)
+            if h and h.is_in_cooldown:
+                continue
             try:
                 result = self._call(candidate, prompt, temperature, max_tok, system)
                 if not result.success or not result.text:
@@ -1071,12 +1083,20 @@ class AIRouter:
                 time.sleep(wait_sec)
                 # Retry once after wait
                 for candidate in self._select_candidates(task_type, vision=False):
+                    h = self._health.get(candidate.provider_name)
+                    if h and h.is_in_cooldown:
+                        continue
                     try:
                         result = self._call(candidate, prompt, temperature, max_tok, system)
                         if result.success and result.text:
                             self._health[candidate.provider_name].record_success()
                             logger.info(f"Auto-recovery succeeded via {candidate.provider_name}")
                             return result.text
+                    except requests.HTTPError as e:
+                        status_code = e.response.status_code if hasattr(e, 'response') and e.response is not None else 0
+                        if status_code == 429:
+                            self._health[candidate.provider_name].record_rate_limit()
+                        continue
                     except Exception:
                         continue
 
