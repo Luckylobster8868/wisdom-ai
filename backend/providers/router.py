@@ -792,8 +792,20 @@ class ResponseCache:
 # Provider and model registry — Cerebras first (30k TPM free, zero 429s in practice)
 _PROVIDER_MODELS: list[ModelCandidate] = [
     # Cerebras — ultra-fast, 30k TPM free, PRIMARY for 24/7
-    ModelCandidate("cerebras", "llama-3.3-70b",       ["default","reasoning","agent","coding","planning"], False, 128_000),
-    ModelCandidate("cerebras", "llama3.1-8b",         ["fast","planning"],                                 False, 128_000),
+    # NOTE (2026-08): llama-3.3-70b and llama3.1-8b/70b have been fully
+    # retired from Cerebras's public endpoint (llama-3.3-70b deprecated
+    # 2026-02-16; confirmed via inference-docs.cerebras.ai/models/overview
+    # that the only Production model left is gpt-oss-120b, with gemma-4-31b
+    # and zai-glm-4.7 as Preview-only). Calling either old Llama ID now 404s
+    # on literally every single request ("Model not supported"/"invalid
+    # model") which was silently forcing every generation to cascade past
+    # Cerebras straight into Groq -> Gemini -> OpenRouter free tier (the
+    # ~30s+ per-call latency seen in production logs). Updated to the
+    # models Cerebras actually serves today.
+    ModelCandidate("cerebras", "gpt-oss-120b",        ["default","reasoning","agent","coding","planning","fast"], False, 128_000),
+    # Preview model — full accuracy/speed but Cerebras may drop it on short
+    # notice, so it's a secondary candidate, not relied on for "fast" alone.
+    ModelCandidate("cerebras", "gemma-4-31b",         ["default","planning"],                              False, 128_000),
     # Groq — 30 RPM free — secondary
     ModelCandidate("groq", "llama-3.3-70b-versatile",  ["default","reasoning","agent","coding"],            False, 32_768),
     ModelCandidate("groq", "llama-3.1-8b-instant",     ["fast","planning"],                                 False, 8_192),
