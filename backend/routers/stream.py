@@ -347,6 +347,23 @@ async def stream_chat(body: ChatRequest, request: Request):
                 # Emit a short human-readable summary as a token event first,
                 # using the metadata _generate_and_verify_code already returns
                 # (project_name, file_count, total_lines, bugs_fixed).
+                # ── 'simple' scale: no file cards, the whole answer (code +
+                # explanation) lives in raw_response instead. Previously this
+                # branch only fired when `files` was non-empty, so a simple-
+                # scale response — thinking steps done, files always [] —
+                # never got its actual content streamed to the client at all.
+                if isinstance(code_result, dict) and not files and code_result.get("raw_response"):
+                    async for chunk in _simulate_stream(code_result["raw_response"], chunk_size=8):
+                        yield _sse({"type": "token", "text": chunk})
+                    yield _sse({
+                        "type": "done",
+                        "meta": {
+                            "latency_ms": int((time.time() - t_start) * 1000),
+                            "file_count": 0,
+                        }
+                    })
+                    return
+
                 if isinstance(code_result, dict) and files:
                     project_name = code_result.get("project_name") or "your project"
                     file_count   = code_result.get("file_count", len(files))
