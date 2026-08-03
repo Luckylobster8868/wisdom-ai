@@ -1040,6 +1040,145 @@ def _rule_based_intent(message: str) -> dict:
 
     return {}  # no rule matched
 
+def _detect_scrape_target(content: str) -> Optional[dict]:
+    """
+    Heuristically detect web-scraping code and extract:
+      - the literal target URL passed to requests.get/httpx.get
+      - the CSS selectors / class names passed to BeautifulSoup's
+        .select(...) or .find(...find_all(..., class_=...)
+    Returns None if this doesn't look like a scraper, or if the URL is
+    dynamic (an f-string / variable) rather than a literal we can fetch
+    ourselves to verify against.
+    """
+    if "BeautifulSoup" not in content and "bs4" not in content:
+        return None
+
+    url_match = re.search(r'(?:requests|httpx)\.get\(\s*["\'](https?://[^"\']+)["\']', content)
+    if not url_match:
+        # Also catch a module-level constant like HN_URL = "https://..."
+        # then used as the argument — grab the first literal http(s) URL
+        # in the file as a best-effort fallback.
+        url_match = re.search(r'["\'](https?://[^"\']{8,})["\']', content)
+    if not url_match:
+        return None
+    url = url_match.group(1)
+
+    selectors = set()
+    for m in re.finditer(r'\.select\(\s*["\']([^"\']+)["\']', content):
+        selectors.add(m.group(1))
+    for m in re.finditer(r'class_\s*=\s*["\']([^"\']+)["\']', content):
+        selectors.add("." + m.group(1))
+    for m in re.finditer(r'\.find(?:_all)?\(\s*["\']?\w*["\']?\s*,\s*class_\s*=\s*["\']([^"\']+)["\']', content):
+        selectors.add("." + m.group(1))
+
+    if not selectors:
+        return None
+    return {"url": url, "selectors": sorted(selectors)}
+
+
+def _verify_scraper_selectors(file_info: dict) -> dict:
+    """
+    Live-verification pass, run only on files detected as web scrapers.
+
+    WHY THIS EXISTS: syntax checks, repetition detectors, and even a 70B
+    review model all check whether code is INTERNALLY consistent — none
+    of them can catch "this selector was correct in the model's training
+    data but the site has since changed its markup" (confirmed live: a
+    generated Hacker News scraper used `class="storylink"`, a class that
+    hasn't existed on the real site in years — a fact no amount of
+    prompting fixes, since it's a stale-knowledge problem, not a logic
+    bug). This function actually fetches the real target page and checks
+    whether the selectors the model wrote match anything at all, instead
+    of trusting the model's belief about the page structure.
+
+    Returns:
+      {"checked": False}                                   — not a scraper, or fetch failed (fail open, never blocks generation)
+      {"checked": True, "all_matched": True}                 — every selector found >=1 element on the live page
+      {"checked": True, "all_matched": False,
+       "broken_selectors": [...], "html_sample": "..."}      — at least one selector matched zero elements
+    """
+    target = _detect_scrape_target(file_info["content"])
+    if not target:
+        return {"checked": False}
+
+    try:
+        from bs4 import BeautifulSoup
+        resp = httpx.get(
+            target["url"], timeout=8,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; WisdomVerifyBot/1.0)"},
+            follow_redirects=True,
+        )
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+    except Exception as e:
+        logger.info(f"Scraper live-verify skipped (fetch failed): {e}")
+        return {"checked": False}
+
+    broken = []
+    for sel in target["selectors"]:
+        try:
+            found = soup.select(sel)
+        except Exception:
+            found = []
+        if not found:
+            broken.append(sel)
+
+    if not broken:
+        return {"checked": True, "all_matched": True, "url": target["url"]}
+
+    # Give the model something concrete to work with: a trimmed sample of
+    # the ACTUAL live HTML around common structural tags, so a follow-up
+    # fix pass can ground its correction in reality instead of guessing.
+    body = soup.body or soup
+    html_sample = str(body)[:3000]
+    return {
+        "checked": True, "all_matched": False,
+        "broken_selectors": broken, "url": target["url"],
+        "html_sample": html_sample,
+    }
+
+
+def _fix_scraper_with_live_html(groq_key: str, file_info: dict, verify_result: dict) -> dict:
+    """
+    Follow-up correction pass: only called when _verify_scraper_selectors
+    found broken selectors. Feeds the model the REAL live HTML instead of
+    asking it to guess again from stale training data.
+    """
+    if not groq_key:
+        return {"has_bugs": False}
+    import json as _j, re as _r
+
+    prompt = (
+        "This web scraper's CSS selector(s) do not match anything on the live page — "
+        f"the site's HTML has changed since this code's assumptions were formed.\n\n"
+        f"FILE: {file_info['name']}\n"
+        f"BROKEN SELECTORS: {verify_result['broken_selectors']}\n"
+        f"LIVE PAGE ({verify_result['url']}) HTML SAMPLE:\n```html\n{verify_result['html_sample']}\n```\n\n"
+        f"CURRENT CODE:\n```{file_info['language']}\n{file_info['content']}\n```\n\n"
+        "Fix the selector(s) to match the ACTUAL structure shown in the HTML sample above. "
+        "Keep everything else about the code unchanged.\n"
+        'Respond ONLY in JSON: {"fixed_content":"complete corrected file"}'
+    )
+    try:
+        resp = httpx.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            json={"model": "llama-3.3-70b-versatile", "messages": [{"role": "user", "content": prompt}],
+                  "max_tokens": 8192, "temperature": 0.1},
+            headers={"Authorization": "Bearer " + groq_key, "Content-Type": "application/json"}, timeout=30,
+        )
+        resp.raise_for_status()
+        raw = resp.json()["choices"][0]["message"]["content"].strip()
+        m = _r.search(r"\{.*\}", raw, _r.DOTALL)
+        if m:
+            result = _j.loads(m.group(0))
+            if result.get("fixed_content"):
+                return {"has_bugs": True, "fixed_content": result["fixed_content"],
+                         "issues": [f"Selector(s) {verify_result['broken_selectors']} don't match the live page — corrected using real HTML"]}
+    except Exception as e:
+        logger.warning(f"Scraper live-fix pass failed: {e}")
+    return {"has_bugs": False}
+
+
 def _review_code_file_bugs(groq_key: str, file_info: dict) -> dict:
     """
     Fast first-pass bug review, run on every generated file before the
@@ -3143,6 +3282,26 @@ Quality standards:
                         thinking_steps[-1] = {"step": f"Fixed issues in {f['name']}", "status": "done", "cmd": f"patched {f['name']}"}
                     else:
                         thinking_steps[-1] = {"step": f"✓ {f['name']} — clean", "status": "done"}
+
+                    # Live-verify web-scraping selectors against the real
+                    # target page — catches "class doesn't exist anymore"
+                    # style bugs that no static review can see, because the
+                    # model's training data is simply out of date about the
+                    # site's current markup, not internally inconsistent.
+                    try:
+                        verify = _verify_scraper_selectors(f)
+                        if verify.get("checked") and not verify.get("all_matched"):
+                            thinking_steps.append({"step": f"Verifying scraper selectors in {f['name']} against live page...", "status": "active"})
+                            fix = _fix_scraper_with_live_html(groq_key, f, verify)
+                            if fix.get("has_bugs") and fix.get("fixed_content"):
+                                if f["name"] not in bugs_found:
+                                    bugs_found.append(f["name"])
+                                f["content"] = fix["fixed_content"]
+                                thinking_steps[-1] = {"step": f"Corrected outdated selector(s) in {f['name']} using live page", "status": "done", "cmd": f"live-fixed {f['name']}"}
+                            else:
+                                thinking_steps[-1] = {"step": f"⚠ {f['name']} — selector(s) may not match live page, could not auto-fix", "status": "done"}
+                    except Exception as e:
+                        logger.info(f"Scraper live-verify step failed for {f['name']}: {e}")
                 reviewed.append(f)
             if bugs_found:
                 step(f"Auto-fixed {len(bugs_found)} file(s)", cmd=f"fixed {len(bugs_found)} files")
@@ -3676,6 +3835,23 @@ BEGIN FILE NOW:"""
                     total_issues += len(issues)
                     f["content"] = review["fixed_content"]
                     f["review_notes"] = issues
+
+                # Live-verify scraper selectors against the real target
+                # page (see _verify_scraper_selectors docstring) — stale
+                # training-data knowledge about a site's markup is not
+                # something the static review pass above can catch.
+                try:
+                    verify = _verify_scraper_selectors(f)
+                    if verify.get("checked") and not verify.get("all_matched"):
+                        fix = _fix_scraper_with_live_html(groq_key, f, verify)
+                        if fix.get("has_bugs") and fix.get("fixed_content"):
+                            if f["name"] not in bugs_found:
+                                bugs_found.append(f["name"])
+                            total_issues += len(fix.get("issues", []))
+                            f["content"] = fix["fixed_content"]
+                            f["review_notes"] = f.get("review_notes", []) + fix.get("issues", [])
+                except Exception as e:
+                    logger.info(f"Scraper live-verify step failed for {f['name']}: {e}")
             reviewed.append(f)
 
         thinking_steps[-1] = {
