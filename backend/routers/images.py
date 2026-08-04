@@ -482,9 +482,17 @@ async def list_styles():
     }
 
 
-@router.get("/providers")
+@router.get("/images/providers")
 async def get_providers():
-    """Check which image generation providers are configured."""
+    """
+    Check which image generation providers are configured.
+    NOTE: this used to be registered at GET /providers, which collides
+    with health.py's GET /providers (general LLM provider status).
+    Since health_router is included before images_router in main.py,
+    that made this endpoint completely unreachable — any caller hitting
+    /providers silently got LLM router status back instead, with no
+    error at all. Moved to its own path so both are actually reachable.
+    """
     try:
         ig = _ig()
         status = ig["provider_status"]()
