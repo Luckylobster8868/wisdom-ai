@@ -9,6 +9,9 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
 import httpx
+from monitoring.logger import get_logger
+
+logger = get_logger("wisdom.router.generate")
 
 router = APIRouter()
 
@@ -97,6 +100,57 @@ Start with the folder structure as a code block, then each file."""
         return JSONResponse({"error": "Generation failed"}, status_code=500)
 
     files = _parse_files(raw, name)
+
+    # ── Bug review + live scraper-selector verification ────────────────
+    # This route used to go straight from one Groq call to a ZIP with no
+    # review at all — that's how a project shipped with NEWS_SITE_URL =
+    # "https://www.example.com/news" (a placeholder, not a real site) and
+    # a bare `soup.find_all("h2")` selector with no class filter. Now
+    # runs the same static bug review used elsewhere, plus a live check:
+    # detection is done across ALL files combined (not just one file),
+    # since generated projects commonly split the target URL into
+    # config.py and the selector logic into a separate utils file.
+    try:
+        from backend.orchestrator import (
+            _review_code_file_bugs, _detect_scrape_target,
+            _verify_scraper_selectors, _fix_scraper_with_live_html,
+        )
+        groq_key = os.getenv("GROQ_API_KEY", "")
+        review_langs = {"python", "javascript", "typescript"}
+
+        def _lang_of(path: str) -> str:
+            ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+            return {"py": "python", "js": "javascript", "ts": "typescript"}.get(ext, ext)
+
+        for f in files:
+            lang = _lang_of(f["path"])
+            if lang in review_langs:
+                fi = {"name": f["path"], "content": f["content"], "language": lang}
+                review = _review_code_file_bugs(groq_key, fi)
+                if review.get("has_bugs") and review.get("fixed_content"):
+                    f["content"] = review["fixed_content"]
+
+        # Cross-file scraper check: combine every file's content so a URL
+        # defined in config.py and a selector used in scraper_utils.py
+        # are both visible to the same detection pass.
+        combined = "\n".join(f["content"] for f in files)
+        target = _detect_scrape_target(combined)
+        if target:
+            combined_fi = {"name": "project", "content": combined, "language": "python"}
+            verify = _verify_scraper_selectors(combined_fi)
+            if verify.get("checked") and not verify.get("all_matched"):
+                # Apply the fix to whichever real file actually contains
+                # the broken selector text (the scraping-logic file),
+                # not the synthetic combined blob.
+                for f in files:
+                    if any(sel.lstrip(".") in f["content"] for sel in verify["broken_selectors"]):
+                        fi = {"name": f["path"], "content": f["content"], "language": _lang_of(f["path"]) or "python"}
+                        fix = _fix_scraper_with_live_html(groq_key, fi, verify)
+                        if fix.get("has_bugs") and fix.get("fixed_content"):
+                            f["content"] = fix["fixed_content"]
+                        break
+    except Exception as e:
+        logger.warning(f"generate/project review pass failed (non-fatal): {e}")
 
     # Always ensure README and .gitignore exist
     existing = {f["path"].split("/")[-1] for f in files}
