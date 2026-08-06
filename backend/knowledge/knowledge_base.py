@@ -199,6 +199,69 @@ class KnowledgeBase:
         """Get all facts about a subject. O(k) using subject index."""
         return self.query(subject=subject, min_confidence=min_confidence)
 
+    # ── Transitive inference — real reasoning, zero API calls ──────────────
+    # A lookup table only knows what it was told. This makes the KB derive
+    # NEW facts it was never directly given, by chaining relationships that
+    # are transitive by nature: knowing (A is_a B) and (B is_a C) means
+    # (A is_a C) is also true, even if nobody ever stored that fact
+    # directly. Confidence decays slightly per hop, since each inferred
+    # link is a little less certain than a directly-stored fact — a
+    # 4-hop chain shouldn't be reported with the same confidence as
+    # something explicitly stated.
+    TRANSITIVE_PREDICATES = {"is_a", "part_of", "located_in", "type_of", "subclass_of"}
+    _DECAY_PER_HOP = 0.9          # confidence multiplier per inference hop
+    _MAX_HOPS      = 4            # prevent runaway chains / cycles
+
+    def infer(self, subject: str, predicate: str, max_hops: int = _MAX_HOPS) -> list[dict]:
+        """
+        Derive facts not directly stored, by chaining a transitive
+        predicate outward from `subject` via breadth-first search.
+
+        Example: store (python, is_a, language), (language, requires, syntax).
+        infer("python", "is_a") alone won't reach "syntax" (different
+        predicate — correctly not chained). But
+        store(cat, is_a, mammal), store(mammal, is_a, animal) then
+        infer("cat", "is_a") returns "animal" with decayed confidence,
+        even though (cat, is_a, animal) was never stored directly.
+
+        Returns: [{"object": str, "confidence": float, "hops": int,
+                   "path": [subj, ..., obj]}, ...] sorted by confidence.
+        """
+        p = predicate.strip().lower().replace(" ", "_")
+        if p not in self.TRANSITIVE_PREDICATES:
+            return []  # only chain predicates where transitivity actually holds
+
+        s0 = subject.strip().lower()
+        visited = {s0}
+        frontier = [(s0, 1.0, [s0])]   # (current_subject, confidence_so_far, path)
+        derived: dict[str, dict] = {}  # object -> best result found for it
+
+        for hop in range(1, max_hops + 1):
+            next_frontier = []
+            for node, conf, path in frontier:
+                for fact in self.query(subject=node, predicate=p, min_confidence=0.3):
+                    obj = fact.obj
+                    new_conf = conf * fact.confidence * self._DECAY_PER_HOP
+                    if obj not in derived or new_conf > derived[obj]["confidence"]:
+                        derived[obj] = {
+                            "object": obj, "confidence": round(new_conf, 3),
+                            "hops": hop, "path": path + [obj],
+                        }
+                    if obj not in visited:
+                        visited.add(obj)
+                        next_frontier.append((obj, new_conf, path + [obj]))
+            frontier = next_frontier
+            if not frontier:
+                break
+
+        # Directly-stored facts aren't "inferred" — exclude 1-hop results
+        # that were already explicit, so this only surfaces genuinely new
+        # knowledge the KB is deriving rather than restating what it knows.
+        return sorted(
+            [d for d in derived.values() if d["hops"] > 1],
+            key=lambda d: d["confidence"], reverse=True,
+        )
+
     def knows(self, subject: str, predicate: str, obj: str) -> tuple[bool, float]:
         """Check if a specific fact is known. O(1) using fact_id hash."""
         fid = hashlib.md5(
@@ -211,14 +274,33 @@ class KnowledgeBase:
         return False, 0.0
 
     def format_relevant_facts(self, topic: str, max_facts: int = 8) -> str:
-        """Format top facts about a topic for prompt injection."""
+        """Format top facts about a topic for prompt injection — includes
+        both directly-stored facts and transitively-inferred ones, clearly
+        labeled so it's obvious which is which."""
         facts = self.get_about(topic)[:max_facts]
-        if not facts:
-            return ""
-        lines = [f"Known facts about '{topic}':"]
-        for f in facts:
-            label = "certain" if f.confidence > 0.8 else "likely" if f.confidence > 0.5 else "uncertain"
-            lines.append(f"  • {f.subject} {f.predicate.replace('_',' ')} {f.obj} ({label})")
+        lines = []
+        if facts:
+            lines.append(f"Known facts about '{topic}':")
+            for f in facts:
+                label = "certain" if f.confidence > 0.8 else "likely" if f.confidence > 0.5 else "uncertain"
+                lines.append(f"  • {f.subject} {f.predicate.replace('_',' ')} {f.obj} ({label})")
+
+        # Chain every transitive predicate this subject has any direct
+        # fact for, and report anything genuinely new that wasn't already
+        # in the direct results above.
+        direct_objects = {f.obj for f in facts}
+        for pred in self.TRANSITIVE_PREDICATES:
+            for inferred in self.infer(topic, pred)[:3]:
+                if inferred["object"] in direct_objects:
+                    continue
+                if not lines:
+                    lines.append(f"Known facts about '{topic}':")
+                lines.append(
+                    f"  • {topic} {pred.replace('_',' ')} {inferred['object']} "
+                    f"(inferred, {inferred['hops']} hops, confidence {inferred['confidence']:.0%})"
+                )
+                direct_objects.add(inferred["object"])
+
         return "\n".join(lines)
 
     def stats(self) -> dict:
