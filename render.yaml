@@ -9,3 +9,15 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.13
+    disk:
+      # WITHOUT THIS: ./data (KnowledgeBase's JSONL store, and anything
+      # else the app writes locally) lives on the container's ephemeral
+      # filesystem — wiped on every single deploy. The KB code itself is
+      # a real, working indexed fact store (see backend/knowledge/
+      # knowledge_base.py), but it never got the chance to accumulate
+      # anything across restarts in production because there was nowhere
+      # persistent to write to. Mounted at /app/data since the
+      # Dockerfile's WORKDIR is /app, so ./data resolves there at runtime.
+      name: wisdom-data
+      mountPath: /app/data
+      sizeGB: 1
