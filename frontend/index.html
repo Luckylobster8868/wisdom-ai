@@ -2825,8 +2825,26 @@ let _micPermGranted = false;
 async function _requestMicPermission(){
   if(_micPermGranted) return true;
   try{
-    const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    // Match the tap-to-talk constraints, not a bare {audio:true}. Native
+    // SpeechRecognition (used by Agent mode + "Hey Wisdom" wake word) can't
+    // accept an external MediaStream — it always captures audio internally.
+    // But requesting getUserMedia with autoGainControl here still sets the
+    // OS/browser's gain behavior for this mic device, which does carry over
+    // to SpeechRecognition's own capture on Chromium browsers. Previously
+    // this requested a completely unconstrained stream just to trigger the
+    // permission dialog, so Agent/wake-word voice never got any gain boost
+    // at all — only the tap-to-talk button (which requests its own tuned
+    // stream separately) did. That's the root cause of "have to speak loud
+    // for the agent but not the main mic button."
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl:  true,
+      }
+    });
     // Stop all tracks immediately — we just needed the permission dialog
+    // (+ the gain-control side effect described above)
     stream.getTracks().forEach(t => t.stop());
     _micPermGranted = true;
     return true;
@@ -3127,7 +3145,7 @@ async function startContinuousListening(){
     const box=document.getElementById("inp"); if(box) box.value=display;
     const jbox=document.getElementById("jInp"); if(jbox) jbox.value=display;
     clearTimeout(_silenceTimer);
-    if(final) _silenceTimer=setTimeout(()=>_contSend(final), 1500);
+    if(final) _silenceTimer=setTimeout(()=>_contSend(final), _dynamicSilenceWait(final));
   };
   _contRec.onerror=function(e){
     if(e.error==="not-allowed"){
@@ -3143,7 +3161,42 @@ async function startContinuousListening(){
   _updateMicUI();
 }
 
+// ── Dynamic endpointing ────────────────────────────────
+// A fixed silence duration treats "yes" and "so I was thinking that we
+// should probably..." identically — which reads as robotic, since a
+// person listening obviously wouldn't. This looks at what was actually
+// said and adjusts the wait accordingly:
+//   - very short, clearly-finished utterances -> near-instant send
+//   - ends mid-clause (conjunction/filler word, trailing comma, no
+//     terminal punctuation) -> wait longer, they're likely still talking
+//   - a normal completed sentence -> a brief, natural pause
+// This mirrors how real turn-taking works instead of a single arbitrary
+// number applied to every utterance.
+function _dynamicSilenceWait(text){
+  const t = (text || "").trim();
+  if(!t) return 1500;
+  const words = t.split(/\s+/).filter(Boolean);
+  const wordCount = words.length;
+  const lastWord = words[words.length - 1].toLowerCase().replace(/[^a-z']/g, "");
+
+  const endsWithTerminalPunct = /[.?!]["')\]]?\s*$/.test(t);
+  const endsWithComma         = /,\s*$/.test(t);
+  const CONTINUATION_WORDS = new Set([
+    "and","but","so","because","or","if","when","while","um","uh","like",
+    "then","also","which","that","since","although","though","however",
+    "the","a","an","to","of","in","on","with","for","is","are","was","were"
+  ]);
+  const trailsOff = endsWithComma || CONTINUATION_WORDS.has(lastWord);
+
+  if(trailsOff)                              return 2400; // clearly mid-thought — give real room
+  if(wordCount <= 2 && endsWithTerminalPunct) return 500;  // "Yes." "Stop." "No thanks."
+  if(wordCount <= 3)                          return 700;  // short, no trailing cue either way
+  if(endsWithTerminalPunct)                   return 850;  // a normal finished sentence
+  return 1400;                                             // ambiguous — old default, unchanged
+}
+
 function stopContinuousListening(){
+
   clearTimeout(_silenceTimer);
   if(_contRec){try{_contRec.stop();}catch{}}
   _contActive=false; _continuousMode=false; _agentVoiceMode=false;
