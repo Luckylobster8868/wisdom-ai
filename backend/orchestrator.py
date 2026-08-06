@@ -14,6 +14,7 @@ import uuid
 import os
 import re
 import json
+import hashlib
 import httpx
 from typing import Optional
 
@@ -108,7 +109,15 @@ def _vision_analyze(image_b64: str, question: str) -> str:
         img_data = base64.b64encode(buffer.getvalue()).decode()
 
         payload = {
-            "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+            # meta-llama/llama-4-scout-17b-16e-instruct was deprecated by
+            # Groq on 2026-06-17 (see console.groq.com/docs/deprecations) —
+            # every call using it 400'd/404'd silently, which is why image
+            # analysis fell through to the canned "unavailable" message on
+            # every single request. qwen/qwen3.6-27b is Groq's current
+            # documented vision-capable model (console.groq.com/docs/vision)
+            # as of this fix — note Groq lists it as a preview model, so
+            # verify against that page again if this breaks in the future.
+            "model": "qwen/qwen3.6-27b",
             "messages": [{
                 "role": "user",
                 "content": [
@@ -128,7 +137,45 @@ def _vision_analyze(image_b64: str, question: str) -> str:
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"].strip()
     except Exception as e:
-        logger.warning(f"Vision analyze failed: {e}")
+        logger.warning(f"Vision analyze (Groq) failed: {e} — trying free local fallback")
+        return _vision_analyze_free_fallback(image_b64, question)
+
+
+def _vision_analyze_free_fallback(image_b64: str, question: str) -> str:
+    """
+    Free, keyless fallback for image analysis — calls the BLIP model
+    running on the same ZeroGPU HF Space set up for the custom text
+    model (see /mnt/user-data/outputs/app.py, api_name="analyze").
+    Only reached when Groq's paid vision call fails or GROQ_API_KEY isn't
+    set, so this doesn't add latency to the normal happy path.
+    Note: BLIP is a much smaller model than Groq's vision model — good
+    for straightforward "what's in this image" captioning, not for
+    reading dense text or complex multi-step visual reasoning.
+    """
+    space_url = os.environ.get("HF_SPACE_URL", "")
+    if not space_url:
+        return ""
+    try:
+        import base64, io
+        from PIL import Image
+        from gradio_client import Client, handle_file
+
+        img_data = image_b64
+        if "base64," in img_data:
+            img_data = img_data.split("base64,", 1)[1]
+        img_bytes = base64.b64decode(img_data.strip())
+
+        # gradio_client needs a file path, not raw bytes
+        tmp_path = f"/tmp/vision_fallback_{hashlib.md5(img_bytes).hexdigest()[:8]}.jpg"
+        with open(tmp_path, "wb") as f:
+            f.write(img_bytes)
+
+        client = Client(space_url)
+        result = client.predict(handle_file(tmp_path), question or "", api_name="/analyze")
+        os.remove(tmp_path)
+        return (result or "").strip()
+    except Exception as e:
+        logger.warning(f"Vision analyze free fallback also failed: {e}")
         return ""
 # ── Direct web search ─────────────────────────────────────────────────────────
 # Global to pass sources back from web search
@@ -175,7 +222,35 @@ def _web_search(query: str, num_results: int = 6) -> str:
         except Exception as e:
             logger.warning(f"Serper failed: {e}")
 
-    # Method 2: DDG HTML scraping
+    # Method 2: DuckDuckGo Instant Answer API — genuinely official and
+    # keyless (api.duckduckgo.com is DDG's own public API, not scraping).
+    # Coverage is narrower than a real search — mostly infobox-style
+    # "what is X" answers, not general web results — but zero ToS risk
+    # and zero chance of getting IP-blocked the way scraping can.
+    try:
+        resp = httpx.get(
+            "https://api.duckduckgo.com/",
+            params={"q": query, "format": "json", "no_html": 1, "skip_disambig": 1},
+            timeout=8,
+        )
+        data = resp.json()
+        parts = []
+        if data.get("AbstractText"):
+            parts.append(f"Summary: {data['AbstractText']}")
+            if data.get("AbstractURL"):
+                _last_search_sources.append({"title": data.get("Heading", query), "url": data["AbstractURL"], "snippet": data["AbstractText"]})
+        if data.get("Answer"):
+            parts.append(f"Direct answer: {data['Answer']}")
+        for topic in data.get("RelatedTopics", [])[:num_results]:
+            if isinstance(topic, dict) and topic.get("Text"):
+                parts.append(f"• {topic['Text']}")
+        if len(parts) >= 2:
+            logger.info(f"DDG Instant Answer API returned {len(parts)} results")
+            return "\n\n".join(parts)
+    except Exception as e:
+        logger.warning(f"DDG Instant Answer API failed: {e}")
+
+    # Method 3: DDG HTML scraping
     try:
         resp = httpx.get(
             "https://html.duckduckgo.com/html/",
@@ -196,7 +271,7 @@ def _web_search(query: str, num_results: int = 6) -> str:
     except Exception as e:
         logger.warning(f"DDG HTML failed: {e}")
 
-    # Method 3: Bing scrape
+    # Method 4: Bing scrape
     try:
         resp = httpx.get(
             "https://www.bing.com/search",
@@ -217,7 +292,7 @@ def _web_search(query: str, num_results: int = 6) -> str:
     except Exception as e:
         logger.warning(f"Bing failed: {e}")
 
-    # Method 4: Wikipedia opensearch
+    # Method 5: Wikipedia opensearch
     try:
         resp = httpx.get(
             "https://en.wikipedia.org/w/api.php",
@@ -1949,7 +2024,7 @@ class SentientPipelineV2:
                     latency_ms    = ms(),
                     layer_timings = timings,
                     domain        = str(request.domain),
-                    provider_used = "gemini",
+                    provider_used = "groq",  # was hardcoded "gemini" — this path never calls Gemini at all, only Groq (and the free BLIP fallback on Groq failure)
                     multimodal    = True,
                     images        = [],
                 )
