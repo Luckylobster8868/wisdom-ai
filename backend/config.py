@@ -230,8 +230,8 @@ class AgentsConfig:
 class MemoryConfig:
     """Knowledge storage configuration."""
     # Cloud vs local
-    supabase_url:     str   = os.getenv("SUPABASE_URL", "")
-    supabase_key:     str   = os.getenv("SUPABASE_KEY", "")
+    supabase_url:     str   = os.getenv("SUPABASE_URL", "").strip().strip('"').strip("'")
+    supabase_key:     str   = os.getenv("SUPABASE_KEY", "").strip().strip('"').strip("'")
     chromadb_path:    str   = os.getenv("CHROMADB_PATH", "./data/memory_store")
     collection_name:  str   = os.getenv("COLLECTION_NAME", "sentient_memory")
     # Retrieval
