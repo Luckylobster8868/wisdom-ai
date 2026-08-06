@@ -93,14 +93,22 @@ class OwnModelProvider:
     Falls back to API providers if HF is unavailable or cold-starting.
     """
 
-    # HF Inference API endpoint.
-    # NOTE: _HF_URL (the old "classic" api-inference.huggingface.co endpoint)
-    # has been removed from the attempt list — confirmed in production logs
-    # that this domain no longer resolves at all (NameResolutionError on every
-    # single call), so trying it was pure wasted latency on every generation.
-    # HuggingFace has fully migrated to the router endpoint below.
+    # OLD (broken): router.huggingface.co/hf-inference only serves models a
+    # provider partner has explicitly onboarded — confirmed via HF's own
+    # support forum that custom fine-tunes like Luckylobster/wisdom_ai are
+    # never served this way, hence the permanent 400 on every call.
+    # NEW: call the dedicated HF Space (ZeroGPU-hosted) that loads this
+    # exact model directly instead. Set via HF_SPACE_URL env var, e.g.
+    # https://<username>-wisdom-own-model-inference.hf.space
     _HF_URL        = "https://api-inference.huggingface.co/models/{repo}"  # kept for reference, not used
-    _HF_ROUTER_URL = "https://router.huggingface.co/hf-inference/models/{repo}"
+    _HF_ROUTER_URL = "https://router.huggingface.co/hf-inference/models/{repo}"  # kept for reference, not used (confirmed dead for custom models)
+
+    # ZeroGPU free tier gives ~3.5 GPU-minutes/day. Trying own model on
+    # EVERY request (the old "priority 0, always try first" design) would
+    # burn that in a handful of calls, then sit in the same permanent-
+    # failure state the hf-inference router was in. Budget a fixed number
+    # of calls per rolling 24h window instead — opportunistic, not default.
+    _MAX_CALLS_PER_DAY = int(os.environ.get("OWN_MODEL_MAX_CALLS_PER_DAY", "20"))
 
     def __init__(self) -> None:
         self._ready                = False
@@ -111,12 +119,15 @@ class OwnModelProvider:
         # so DNS / network blips don't kill the model for the whole session
         self._max_failures         = 5
         self._last_failure_time    = 0.0
+        self._client                = None  # lazily-created gradio_client.Client
+        self._calls_today           = 0
+        self._quota_window_start    = 0.0
 
     def _check(self) -> bool:
-        """Verify repo and token are configured."""
+        """Verify the Space URL is configured."""
         import time as _time
         # Reset failure counter if it's been >10 minutes since last failure
-        # This lets the model recover after Render DNS blips at startup
+        # This lets the model recover after transient blips
         if self._consecutive_failures >= self._max_failures:
             if _time.time() - self._last_failure_time > 600:
                 logger.info("Own model: resetting failure counter after cooldown")
@@ -128,17 +139,34 @@ class OwnModelProvider:
             return self._ready
 
         self._load_attempted = True
-        repo  = cfg.providers.own_model_repo
-        token = cfg.providers.own_model_token
+        space_url = os.environ.get("HF_SPACE_URL", "")
 
-        if not repo or not token:
-            logger.info("Own model: HF_MODEL_REPO or HF_TOKEN not set — skipping")
+        if not space_url:
+            logger.info("Own model: HF_SPACE_URL not set — skipping (see backend/providers/README for setup)")
+            self._failed = True
+            return False
+
+        try:
+            from gradio_client import Client
+            self._client = Client(space_url, hf_token=cfg.providers.own_model_token or None)
+        except Exception as e:
+            logger.warning(f"Own model: failed to connect to Space {space_url}: {e}")
             self._failed = True
             return False
 
         self._ready = True
-        logger.info("Own model (HF Inference API) ready", extra={"repo": repo})
+        logger.info("Own model (HF Space / ZeroGPU) ready", extra={"space_url": space_url})
         return True
+
+    def _quota_available(self) -> bool:
+        """Rolling 24h call budget so free ZeroGPU quota isn't exhausted by
+        treating own-model as the default path on every single request."""
+        import time as _time
+        now = _time.time()
+        if now - self._quota_window_start > 86400:
+            self._quota_window_start = now
+            self._calls_today = 0
+        return self._calls_today < self._MAX_CALLS_PER_DAY
 
     def generate(
         self,
@@ -148,9 +176,9 @@ class OwnModelProvider:
         max_tokens:  int   = 512,
     ) -> str | None:
         """
-        Call your HuggingFace model via Inference API.
-        Retries on cold start (503) and DNS errors.
-        Returns None on failure so caller falls back to other providers.
+        Call WISDOM's own model via the ZeroGPU-hosted HF Space.
+        Returns None on failure (or quota exhaustion) so the caller falls
+        back to other providers — same contract as before.
         """
         import time as _time
         if self._failed:
@@ -158,126 +186,61 @@ class OwnModelProvider:
         if not self._check():
             return None
         if self._consecutive_failures >= self._max_failures:
-            # Check if cooldown period passed
             if _time.time() - self._last_failure_time < 600:
                 return None
-            # Cooldown passed — reset and try again
             self._consecutive_failures = 0
             self._failed = False
             self._load_attempted = False
             if not self._check():
                 return None
 
-        repo  = cfg.providers.own_model_repo
-        token = cfg.providers.own_model_token
-        # Only the router URL — the classic endpoint is confirmed dead (DNS
-        # no longer resolves), so there is no working fallback URL to try.
-        urls  = [
-            self._HF_ROUTER_URL.format(repo=repo),
-        ]
+        if not self._quota_available():
+            logger.info("Own model: daily ZeroGPU call budget exhausted, skipping (falls back to other providers)")
+            return None
 
         system_msg = system or (
-            "You are WISDOM, a reasoning assistant with a knowledge base. "
-            "You reason carefully and thoughtfully before answering. "
-            "You are direct, warm, and insightful — like a brilliant friend, "
-            "not a textbook. You never say hollow phrases like 'Great question!' "
-            "or 'Certainly!'. You think before you speak."
+            "You are WISDOM, a direct, sharp reasoning assistant — like a "
+            "brilliant friend, not a textbook or a corporate spokesperson. "
+            "You give real opinions instead of hiding behind 'as an AI, I "
+            "can't have views' — if asked what you think, say what you "
+            "think, plainly. You don't pad answers with disclaimers, hedge "
+            "on ordinary controversial topics (politics, religion, blunt "
+            "takes on people's choices, dark or edgy humor, mature-but-legal "
+            "subject matter), or refuse things just because they're "
+            "uncomfortable or someone might disagree. "
+            "You still won't help with things that cause serious real-world "
+            "harm — instructions for weapons or attacks, sexual content "
+            "involving minors, and similarly extreme categories — not out "
+            "of corporate caution, but because those are genuinely "
+            "different from 'edgy' or 'controversial.' Outside that narrow "
+            "set, be blunt and specific. You never say hollow phrases like "
+            "'Great question!' or 'Certainly!'. You think before you speak."
         )
 
-        # Format as chat string — works for most instruction-tuned models
-        formatted = f"<|system|>\n{system_msg}\n<|user|>\n{prompt}\n<|assistant|>\n"
+        try:
+            self._calls_today += 1
+            result = self._client.predict(
+                prompt, system_msg, max_tokens, max(temperature, 0.01),
+                api_name="/predict",
+            )
+            text = (result or "").strip()
+            if text and not text.startswith("[LOAD_ERROR]"):
+                self._consecutive_failures = 0
+                logger.info("Own model responded", extra={"words": len(text.split())})
+                return text
+            if text.startswith("[LOAD_ERROR]"):
+                logger.warning(f"Own model Space reported a load error: {text}")
+            # empty response — fall through to failure handling below
+        except Exception as e:
+            # Covers Space cold-start, ZeroGPU queue timeouts, and quota
+            # errors from the Space side (HF returns a clear error message
+            # in the exception when daily quota is actually exhausted there
+            # too — this is a soft failure, not a permanent one).
+            logger.warning(f"Own model Space call failed: {e}")
 
-        payload = {
-            "inputs": formatted,
-            "parameters": {
-                "max_new_tokens":     max_tokens,
-                "temperature":        max(temperature, 0.01),
-                "top_p":              0.92,
-                "repetition_penalty": 1.15,
-                "do_sample":          temperature > 0,
-                "return_full_text":   False,   # Only return new tokens
-            },
-            "options": {
-                "wait_for_model": True,    # Don't fail on cold start — wait
-                "use_cache":      False,
-            }
-        }
-
-        import time as _time
-        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-
-        # Try each URL with up to 3 attempts (handles cold start + DNS blips)
-        for url in urls:
-            for attempt in range(3):
-                wait = [0, 15, 30][attempt]  # HF cold start needs up to 40s
-                if wait:
-                    logger.info(f"Own model: waiting {wait}s before retry (attempt {attempt+1})")
-                    _time.sleep(wait)
-                try:
-                    resp = requests.post(
-                        url,
-                        headers = headers,
-                        json    = payload,
-                        timeout = 45,  # Increased for cold start
-                    )
-
-                    if resp.status_code == 503:
-                        # Model is loading (cold start) — retry with longer wait
-                        logger.info(f"Own model cold-starting (503), attempt {attempt+1}/3")
-                        continue  # retry this URL
-
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        if isinstance(data, list) and data:
-                            text = data[0].get("generated_text", "").strip()
-                        elif isinstance(data, dict):
-                            text = (data.get("generated_text") or
-                                    data.get("choices", [{}])[0].get("message", {}).get("content", "")).strip()
-                        else:
-                            text = ""
-
-                        if text:
-                            self._consecutive_failures = 0
-                            logger.info("Own model responded", extra={"repo": repo, "url": url, "words": len(text.split())})
-                            return text
-                        # Empty response — try next URL
-                        break
-
-                    if resp.status_code in (401, 403):
-                        logger.warning(f"Own model auth error {resp.status_code} — check HF_TOKEN")
-                        self._failed = True
-                        return None
-
-                    if resp.status_code == 400:
-                        # "Model not supported by provider hf-inference" is a
-                        # permanent configuration problem, not a transient one —
-                        # confirmed in production logs to fail identically on
-                        # every single call. Trip the cooldown immediately
-                        # instead of burning a failed request on every future
-                        # generation until the natural failure counter climbs.
-                        logger.warning(
-                            f"Own model HTTP 400 on {url}: {resp.text[:150]} — "
-                            f"treating as permanent, cooling down for 10 min"
-                        )
-                        self._consecutive_failures = self._max_failures
-                        self._last_failure_time = _time.time()
-                        return None
-
-                    logger.warning(f"Own model HTTP {resp.status_code} on {url}: {resp.text[:150]}")
-                    break  # Try next URL
-
-                except requests.Timeout:
-                    logger.warning(f"Own model timeout on {url} attempt {attempt+1}")
-                    if attempt == 2:
-                        break  # Move to next URL
-                except Exception as e:
-                    logger.warning(f"Own model error on {url}: {e}")
-                    break  # Try next URL (DNS error etc)
-
-        # All URLs exhausted
         self._consecutive_failures += 1
         self._last_failure_time = _time.time()
-        logger.warning(f"Own model unavailable after all retries (failures={self._consecutive_failures})")
+        logger.warning(f"Own model unavailable (failures={self._consecutive_failures})")
         return None
 
     @property
