@@ -839,6 +839,7 @@ html.widget-mode .jp-msgs{
 
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 </head>
 <body>
 <div class="app">
@@ -891,7 +892,7 @@ html.widget-mode .jp-msgs{
   <div class="dbar" id="dbar">
     <button class="dtab on" onclick="setDomain('general',this)">General</button>
     <button class="dtab" onclick="setDomain('coding',this)">Code</button>
-    <button class="dtab" onclick="setDomain('webdev',this)">Web</button>
+    <button class="dtab" onclick="setDomain('webdev',this,true)">Web</button>
     <button class="dtab" onclick="setDomain('science',this)">Science</button>
     <button class="dtab" onclick="setDomain('math',this)">Math</button>
     <button class="dtab" onclick="setDomain('data',this)">Data</button>
@@ -993,8 +994,10 @@ async function checkHealth(){
 checkHealth(); setInterval(checkHealth,30000);
 
 // ── DOMAIN ────────────────────────────────────────────────
-function setDomain(d,btn){
+let forceSearchMode = false;
+function setDomain(d,btn,forceSearch){
   domain=d;
+  forceSearchMode = !!forceSearch;
   document.querySelectorAll(".dtab").forEach(b=>b.classList.remove("on"));
   btn.classList.add("on");
 }
@@ -1963,7 +1966,7 @@ async function readFile(f){
 function rmAttach(idx){afiles[idx]=null;document.getElementById(`ac-${idx}`)?.remove();}
 
 function buildBody(txt){
-  const body={message:txt,domain,user_id:"web-user",session_id:sessionId,agent_mode:agentMode,history:history.slice(-16)};
+  const body={message:txt,domain,user_id:"web-user",session_id:sessionId,agent_mode:agentMode,history:history.slice(-16),force_search:!!forceSearchMode};
   if(imgB64)body.image_b64=imgB64;
   const active=afiles.filter(f=>f!==null);
   if(active.length>0){
