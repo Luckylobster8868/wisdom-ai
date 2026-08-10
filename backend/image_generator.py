@@ -421,6 +421,34 @@ def _replicate_generate(prompt, negative, model="flux-schnell", width=1024, heig
     return None
 
 
+def _wisdom_space_generate(prompt, negative, seed=None):
+    """
+    Free, keyless image generation via the self-hosted SDXL-Turbo model
+    on WISDOM's own HF Space (ZeroGPU) — see app.py, api_name="generate_image".
+    Quality trade-off vs. FAL/Replicate/Stability: SDXL-Turbo runs in
+    1-4 inference steps for ZeroGPU's time budget, noticeably behind
+    Flux/Ideogram on prompt adherence and text-in-image — this is the
+    free tier, not a silent swap for paid quality.
+    """
+    space_url = os.environ.get("HF_SPACE_URL", "")
+    if not space_url:
+        return None
+    try:
+        import base64, io
+        from gradio_client import Client
+        client = Client(space_url)
+        result = client.predict(
+            prompt, 2, seed if seed is not None else -1,
+            api_name="/generate_image",
+        )
+        # gradio_client returns a local filepath for Image-type outputs
+        with open(result, "rb") as f:
+            return base64.b64encode(f.read()).decode()
+    except Exception as e:
+        logger.warning(f"WISDOM Space image gen failed: {e}")
+        return None
+
+
 def _hf_generate(prompt, negative, model="flux-schnell"):
     model_id = HF_MODELS.get(model, HF_MODELS["flux-schnell"])
     with _key_lock:
@@ -569,6 +597,11 @@ def _generate_one(positive, negative, model, width, height, steps, cfg, seed, id
         image_b64 = _stability_generate(positive, negative, width, height)
         if image_b64:
             provider = "stability"
+
+    if not image_b64:
+        image_b64 = _wisdom_space_generate(positive, negative, seed + idx if seed is not None else None)
+        if image_b64:
+            provider = "wisdom-space (free, self-hosted SDXL-Turbo)"
 
     if not image_b64:
         image_b64 = _hf_generate(positive, negative)
