@@ -2369,10 +2369,13 @@ class SentientPipelineV2:
         # ══════════════════════════════════════════════════════════════════
         t0 = time.time()
         intent = self._classify_intent(request.message)
+        if request.force_search:
+            intent["needs_search"] = True
         timings["intent_classify"] = int((time.time() - t0) * 1000)
         logger.info(
             f"Intent: is_code={intent['is_code']} scale={intent['code_scale']} "
-            f"needs_search={intent['needs_search']} source={intent.get('_source')}"
+            f"needs_search={intent['needs_search']} source={intent.get('_source')} "
+            f"force_search={request.force_search}"
         )
 
         # ══════════════════════════════════════════════════════════════════
