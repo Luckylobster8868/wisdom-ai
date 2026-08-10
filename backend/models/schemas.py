@@ -23,6 +23,7 @@ class ChatRequest(BaseModel):
     context:      Optional[str] = Field(default=None, max_length=2000)
     stream:       bool   = False
     agent_mode:   bool   = Field(default=False, description="Enable Jarvis agent with tools")
+    force_search: bool   = Field(default=False, description="Force a real web search regardless of intent classification — used by the frontend's Web tab, since the auto-classifier is deliberately conservative and shouldn't override an explicit user choice to search")
     deep_mode:    bool   = Field(default=False, description="Enable Deep Thinking + Deep Research pipeline")
     image_b64:    Optional[str] = Field(default=None, description="Base64 encoded image")
     image_url:    Optional[str] = Field(default=None, description="URL of image to analyze")
