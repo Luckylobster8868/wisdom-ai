@@ -1209,11 +1209,20 @@ function dc(id){
 // ── MESSAGES ──────────────────────────────────────────────
 function rmWelcome(){document.getElementById("welcome")?.remove();}
 
-function addUser(text){
+function addUser(text, attachedImageB64){
   rmWelcome();
   const msgs=document.getElementById("msgs");
   const row=document.createElement("div");row.className="mrow";
-  const bub=document.createElement("div");bub.className="ubub";bub.textContent=text;
+  const bub=document.createElement("div");bub.className="ubub";
+  if(attachedImageB64){
+    const img=document.createElement("img");
+    img.src=attachedImageB64.startsWith("data:")?attachedImageB64:`data:image/jpeg;base64,${attachedImageB64}`;
+    img.style.cssText="max-width:220px;max-height:220px;border-radius:10px;display:block;margin-bottom:8px;object-fit:cover;";
+    img.alt="Attached image";
+    bub.appendChild(img);
+  }
+  const textNode=document.createElement("div");textNode.textContent=text;
+  bub.appendChild(textNode);
   row.appendChild(bub);msgs.appendChild(row);scrollBot(true);
 }
 
@@ -2159,7 +2168,7 @@ async function sendMessage(){
   }
   // ── End image generation intercept ────────────────────────────────────
 
-  addUser(txt);showTyping(_needsSearch, txt);
+  addUser(txt, imgB64);showTyping(_needsSearch, txt);
   history.push({role:"user",content:txt});
   const _last=txt, body=buildBody(txt);
   try{
