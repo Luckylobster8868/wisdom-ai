@@ -3170,6 +3170,7 @@ class SentientPipelineV2:
                     mg = _r.search(r"\{.*\}", raw_g, _r.DOTALL)
                     if mg:
                         intent = _j.loads(mg.group(0))
+                        _intent_parsed = True
                         logger.info("Device intent: parsed via Gemini fallback")
                 except Exception as eg:
                     logger.warning(f"Device intent Gemini fallback failed: {eg}")
@@ -3191,6 +3192,7 @@ class SentientPipelineV2:
                     mc = _r.search(r"\{.*\}", raw_c, _r.DOTALL)
                     if mc:
                         intent = _j.loads(mc.group(0))
+                        _intent_parsed = True
                         logger.info("Device intent: parsed via Cerebras fallback")
                 except Exception as ec:
                     logger.warning(f"Device intent Cerebras fallback failed: {ec}")
