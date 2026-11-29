@@ -1,6 +1,7 @@
 """Translate proposed tool calls into grounded DecisionEngine candidates."""
 from __future__ import annotations
 
+import json
 import re
 from typing import Mapping, Sequence
 
@@ -45,3 +46,23 @@ def build_tool_candidates(
             "input": dict(tool_input),
         })
     return candidates
+
+
+def parse_tool_options(text: str) -> list[dict]:
+    """Parse the planner's JSON OPTIONS array, including nested input values."""
+    marker = re.search(r"OPTIONS: *", text, re.I)
+    if not marker:
+        return []
+    try:
+        value, _ = json.JSONDecoder().raw_decode(text[marker.end():].lstrip())
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(value, list):
+        return []
+    return [
+        {"tool": item["tool"].lower(), "input": item["input"]}
+        for item in value[:4]
+        if isinstance(item, dict)
+        and isinstance(item.get("tool"), str)
+        and isinstance(item.get("input"), dict)
+    ]
