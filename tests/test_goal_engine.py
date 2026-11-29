@@ -11,10 +11,8 @@ class GoalEngineDomainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             goals_file = Path(temp_dir) / "active_goals.json"
             history_file = Path(temp_dir) / "goal_history.jsonl"
-            with patch.object(goal_engine, "_GOALS_FILE", goals_file), patch.object(
-                goal_engine, "_HIST_FILE", history_file
-            ):
-                engine = goal_engine.GoalEngine()
+            with patch.object(goal_engine, "_GOAL_DIR", Path(temp_dir)):
+                engine = goal_engine.GoalEngine(storage_dir=Path(temp_dir))
                 created = engine.infer_goals(
                     message="Explain Python basics",
                     session_id="session-123",
@@ -34,7 +32,7 @@ class GoalEngineDomainTests(unittest.TestCase):
                 self.assertEqual(learning_goal.progress, 0.08)
                 self.assertTrue(learning_goal.sub_goals[0].completed)
 
-                reloaded = goal_engine.GoalEngine()
+                reloaded = goal_engine.GoalEngine(storage_dir=Path(temp_dir))
                 restored = reloaded._active_goals[learning_goal.goal_id]
                 self.assertEqual(restored.domain, "coding")
                 self.assertEqual(restored.progress, 0.08)
