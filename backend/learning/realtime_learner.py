@@ -90,6 +90,13 @@ class RealTimeLearner:
 
         # Predicate patterns — common relationships to extract
         self.PREDICATE_PATTERNS = [
+            # Explicit causal statements (kept separate from mere temporal order)
+            (r'\b([\w -]{2,40}?)\s+(?:causes?|caused)\s+([\w -]{2,40}?)(?:[.,;]|$)',
+             lambda m: (m.group(1).strip(), "causes", m.group(2).strip())),
+            (r'\b([\w -]{2,40}?)\s+leads?\s+to\s+([\w -]{2,40}?)(?:[.,;]|$)',
+             lambda m: (m.group(1).strip(), "leads_to", m.group(2).strip())),
+            (r'\b([\w -]{2,40}?)\s+results?\s+in\s+([\w -]{2,40}?)(?:[.,;]|$)',
+             lambda m: (m.group(1).strip(), "results_in", m.group(2).strip())),
             # "X is a Y" / "X is Y"
             (r'\b(\w+)\s+is\s+(?:a\s+|an\s+)?(\w+(?:\s+\w+)?)\b',
              lambda m: (m.group(1), "is_a", m.group(2))),
