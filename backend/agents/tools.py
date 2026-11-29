@@ -61,6 +61,7 @@ from urllib.parse import urlparse
 
 from backend.agents.loop_guard import ExecutionLoopGuard
 from backend.agents.execution_verifier import ExecutionVerifier
+from backend.agents.tool_selection import build_tool_candidates
 
 import requests
 
@@ -604,6 +605,7 @@ class JarvisAgent:
         context:      str = "",
         task_type:    str = "general",
         auto_confirm: bool = False,
+        action_ranker: Optional[Any] = None,
     ) -> AgentResult:
         """
         Execute a task using available tools.
@@ -641,6 +643,23 @@ class JarvisAgent:
 
             # Parse: did agent decide to call a tool or give final answer?
             tool_name, tool_input, final_answer = self._parse_response(raw)
+
+            # Rank planner alternatives before executing the selected registered tool.
+            options = self._parse_tool_options(raw)
+            if options and action_ranker:
+                candidates = build_tool_candidates(task, options, TOOLS, self.stats._stats)
+                if candidates:
+                    try:
+                        decision = action_ranker(candidates)
+                        selected_id = (decision.get('selected') or {}).get('id')
+                        selected = next((item for item in candidates if item['id'] == selected_id), None)
+                        if selected:
+                            tool_name, tool_input = selected['tool'], selected['input']
+                            history.append(f"Decision engine selected {tool_name}; alternatives ranked.")
+                    except Exception as exc:
+                        logger.warning("Tool candidate ranking unavailable; using planner's first option", extra={"error": str(exc)[:160]})
+            elif options:
+                tool_name, tool_input = options[0]['tool'], options[0]['input']
 
             if final_answer:
                 # Agent is done
