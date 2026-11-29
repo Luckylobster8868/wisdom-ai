@@ -233,6 +233,25 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertIn("action not in allowed", source)
         self.assertIn("Nothing was executed", source)
 
+    def test_voice_command_authorization_fails_closed_and_requires_owner(self):
+        helper = self.functions["_orb_authorize_voice_command"]
+        source = ast.get_source_segment(self.source, helper)
+        self.assertIn("_voice_biometrics is None", source)
+        self.assertIn('require_role="owner"', source)
+        self.assertIn('getattr(result, "authorized", False)', source)
+
+    def test_wake_loop_authenticates_recorded_audio_before_transcription(self):
+        wake = self.functions["_orb_wake_loop"]
+        calls = [
+            node.func.id for node in ast.walk(wake)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        ]
+        self.assertIn("_orb_authorize_voice_command", calls)
+        self.assertIn("_orb_transcribe", calls)
+        source = ast.get_source_segment(self.source, wake)
+        self.assertLess(source.index("_orb_authorize_voice_command(audio_bytes)"),
+                        source.index("_orb_transcribe(audio_bytes)"))
+
     def test_vision_is_not_started_automatically_on_agent_boot(self):
         loader = self.functions["_load_wisdom_modules"]
         calls = [
