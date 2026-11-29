@@ -182,3 +182,9 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 ## Runtime health accuracy
 
 - `/health` now checks the same runtime-first registered-agent URL source used by the orchestrator, rather than only checking the static DEVICE_AGENT_URL environment variable. A device that self-registers at runtime is therefore reflected as connected without requiring a redeploy.
+
+
+## Connected account action gate
+
+- `POST /images/send_to_canva` now requires the owner device-control session before it can publish a design into a connected Canva account.
+- The frontend prompts for the owner key before the Canva push action; it does not send the device-agent secret. Runtime tests cover rejection without an owner session.
