@@ -32,10 +32,10 @@ class HippoRAGRegressionTests(unittest.TestCase):
         results_b = memory.retrieve("project Wisdom architecture", user_id="user-b")
 
         self.assertEqual([item["content"] for item in results_a], [
-            "Q: project Wisdom architecture\\nA: private user A notes"
+            "Q: project Wisdom architecture\nA: private user A notes"
         ])
         self.assertEqual([item["content"] for item in results_b], [
-            "Q: project Wisdom architecture\\nA: private user B notes"
+            "Q: project Wisdom architecture\nA: private user B notes"
         ])
 
     def test_dict_fallback_ingests_documents_and_retrieves_relevant_text(self):
