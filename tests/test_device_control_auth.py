@@ -19,6 +19,7 @@ from backend.routers.stream import router as stream_router
 from backend.routers.agent_progress import router as agent_progress_router
 from backend.routers.images import router as images_router
 from backend.routers.generate import router as generate_router
+from backend.routers.documents import router as documents_router
 from backend.connectors import router as connectors_router
 from backend.models.schemas import ChatResponse, ResponseStatus
 
@@ -45,6 +46,7 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.app.include_router(agent_progress_router)
         self.app.include_router(images_router)
         self.app.include_router(generate_router)
+        self.app.include_router(documents_router)
         self.app.include_router(connectors_router, prefix="/connectors")
         self.app.state.pipeline = _PipelineStub()
         self.client = TestClient(self.app)
@@ -133,6 +135,15 @@ class DeviceControlAuthTests(unittest.TestCase):
     def test_public_connector_catalog_remains_available(self):
         response = self.client.get("/connectors/list")
         self.assertEqual(response.status_code, 200, response.text)
+
+    def test_shared_document_ingest_and_memory_counts_require_owner_session(self):
+        ingest = self.client.post(
+            "/ingest",
+            json={"content": "poisoned public knowledge", "source": "anonymous", "title": "bad"},
+        )
+        self.assertEqual(ingest.status_code, 403, ingest.text)
+        count = self.client.get("/memory/count")
+        self.assertEqual(count.status_code, 403, count.text)
 
     def test_server_project_generation_requires_owner_session(self):
         response = self.client.post(
