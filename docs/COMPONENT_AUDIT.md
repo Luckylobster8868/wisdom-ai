@@ -138,3 +138,12 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 - This restores the in-memory backend URL after a backend process restart without requiring the laptop agent to restart.
 - Temporary registration failures are logged and retried on the next interval; they do not terminate the local agent.
 - This remains a single active device URL and shared-secret registration design. It is not yet multi-device identity, per-device revocation, or a cryptographically separate device credential system.
+
+
+## Optional local capability dependencies
+
+- Base device install now includes NumPy so capability checks and voice-module imports can initialize consistently.
+- Camera and screen capture: install `requirements-vision.txt` (OpenCV headless + MSS).
+- YOLO object detection: install `requirements-object-detection.txt`; this pulls in Ultralytics and PyTorch and can consume substantial disk/bandwidth, so it is intentionally separate.
+- Voice biometrics: install `requirements-voice.txt`; Resemblyzer brings PyTorch and audio dependencies. Linux may also need system audio libraries and a working microphone/desktop audio session.
+- Optional groups are not installed automatically by either platform installer to avoid unexpectedly large downloads on low-storage or CPU-only machines.
