@@ -224,6 +224,18 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertIn("SUPPORTED_LAPTOP_ACTIONS", self.source)
         self.assertIn("SUPPORTED_PHONE_ACTIONS", self.source)
 
+    def test_valid_gemini_and_cerebras_plans_stop_fallback_chain(self):
+        node = self.orchestrator_functions["_execute_device_action"]
+        source = ast.get_source_segment(self.orchestrator_source, node)
+        self.assertIn(
+            'intent = _j.loads(mg.group(0))\\n                        _intent_parsed = True',
+            source,
+        )
+        self.assertIn(
+            'intent = _j.loads(mc.group(0))\\n                        _intent_parsed = True',
+            source,
+        )
+
     def test_gemini_planner_key_is_not_put_in_url(self):
         node = self.orchestrator_functions["_execute_device_action"]
         source = ast.get_source_segment(self.orchestrator_source, node)
