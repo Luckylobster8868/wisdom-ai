@@ -5249,8 +5249,9 @@ def start_ngrok():
 from fastapi.responses import RedirectResponse
 
 @app.get("/canva/auth")
-def canva_auth():
-    """Start Canva OAuth flow with PKCE. Open http://127.0.0.1:8765/canva/auth in browser."""
+def canva_auth(request: Request):
+    """Start Canva OAuth flow with PKCE for an authenticated HUD owner."""
+    verify_hud_session(request)
     try:
         from canva_connector import get_auth_url
         auth_url = get_auth_url()   # PKCE-aware, uses 127.0.0.1 internally
@@ -5265,9 +5266,11 @@ def canva_auth():
 def canva_callback(code: str = "", state: str = "", error: str = ""):
     """Canva OAuth callback with PKCE. Canva redirects here automatically after approval."""
     if error:
+        import html
+        safe_error = html.escape(error)
         return HTMLResponse(f"""
 <html><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1228;color:#ef4444">
-<h1>Canva Auth Error</h1><p>{error}</p>
+<h1>Canva Auth Error</h1><p>{safe_error}</p>
 <p>Close this tab and try <a href="http://127.0.0.1:8765/canva/auth" style="color:#a78bfa">again</a>.</p>
 </body></html>""")
     if not code:
@@ -5288,7 +5291,8 @@ def canva_callback(code: str = "", state: str = "", error: str = ""):
 <p>Wisdom AI can now push images directly to your Canva designs.</p>
 <p style="margin-top:20px;font-size:13px;color:#666">Token saved to .env automatically. You can close this tab.</p>
 </body></html>""")
-        err = result.get("error", "Unknown error")
+        import html
+        err = html.escape(str(result.get("error", "Unknown error")) )
         return HTMLResponse(f"""
 <html><body style="font-family:sans-serif;text-align:center;padding:60px;background:#1a1228;color:#ef4444">
 <h1>Connection Failed</h1><p>{err}</p>
@@ -5299,8 +5303,9 @@ def canva_callback(code: str = "", state: str = "", error: str = ""):
 
 
 @app.get("/canva/status")
-def canva_status():
-    """Check Canva connection status."""
+def canva_status(request: Request):
+    """Check Canva connection status for an authenticated HUD owner."""
+    verify_hud_session(request)
     try:
         from canva_connector import connection_status
         return connection_status()
