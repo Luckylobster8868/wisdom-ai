@@ -1,0 +1,36 @@
+# Security baseline
+
+This document records the security boundary for the current Wisdom API. It is intentionally explicit about what is and is not protected.
+
+## Protected administration routes
+
+The following routes require `ADMIN_SECRET`:
+- `GET /admin/agent-status`
+- `GET /admin/stats`
+- `POST /admin/ban/{user_id}`
+- `GET /admin/kb/search`
+- `POST /admin/vision_task`
+
+Send the secret in the `X-Admin-Secret` header. The legacy `?secret=` query parameter remains accepted for compatibility, but headers are preferred because URL credentials can be recorded in access logs and browser history.
+
+If `ADMIN_SECRET` is missing, these routes fail closed with HTTP 503. There is no built-in fallback password.
+
+## Device-agent registration
+
+`POST /admin/agent-register` requires `WISDOM_AGENT_SECRET` in the JSON body. If the environment variable is missing, registration fails closed. The registered URL must be an HTTP(S) URL.
+
+The vision task proxy also requires `ADMIN_SECRET`, requires `WISDOM_AGENT_SECRET`, and limits `max_steps` to 1–10.
+
+## Required deployment configuration
+
+Set long, random, independent values for:
+- `ADMIN_SECRET`
+- `WISDOM_AGENT_SECRET`
+
+Do not commit real secrets to Git, paste them into issues, or expose them in frontend JavaScript. Rotate them if they have ever been shared publicly.
+
+## Known follow-up work
+
+This change hardens the admin and device-agent routes only. It does **not** establish that every public API route is authenticated. In particular, review the OpenAI-compatible `/v1` endpoints, chat/generation routes, CORS policy, rate limiting across multiple workers, tool execution isolation, and persistent secret management before exposing Wisdom to untrusted users.
+
+Regex-based prompt or code filters are not a security sandbox. Any tool that executes user- or model-generated code must run in a separately constrained environment with resource limits and no ambient credentials.
