@@ -89,11 +89,11 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 ## HUD session security
 
 - `/hud` is a login page, not the dashboard itself.
-- The device secret is submitted only to the local agent login endpoint and is not stored in localStorage/sessionStorage or embedded in the dashboard JavaScript.
-- Successful login sets an 8-hour signed HMAC cookie with HttpOnly and SameSite=Strict attributes; HTTPS requests receive Secure cookies.
+- The owner enters a high-entropy, one-time pairing code printed only in the local agent terminal. It expires after 15 minutes and is consumed on the first successful exchange; the long-lived device secret is never sent through the browser login form.
+- Successful pairing sets an 8-hour signed HMAC cookie with HttpOnly and SameSite=Strict attributes; HTTPS requests receive Secure cookies.
 - `/hud/app`, `/hud/data`, `/admin/learning_stats`, `/memory/stats`, `/memory/context`, `/memory/export_finetune` and `/task/history` require the signed session.
 - Logout clears the cookie. Rotating the device secret invalidates previously signed sessions.
-- This is a local browser session, not a multi-device pairing protocol. It does not solve the broader shared-secret design or authenticate every remaining informational/OAuth route.
+- This is a one-time local-console pairing flow for a browser session, not a device enrollment/revocation protocol. The agent-to-backend shared-secret design remains separate, and rotating that secret invalidates existing signed sessions.
 - Tests are source-level invariants; live browser, ngrok and CSRF integration testing remains pending.
 
 
