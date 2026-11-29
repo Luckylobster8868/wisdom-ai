@@ -1,4 +1,5 @@
 import ast
+import re
 import unittest
 from pathlib import Path
 
@@ -142,6 +143,36 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertIn("SUPPORTED_LAPTOP_ACTIONS", self.source)
         self.assertIn("SUPPORTED_PHONE_ACTIONS", self.source)
         self.assertIn('"toggle_mute"', self.source)
+
+    def test_manifest_action_names_stay_in_sync_with_action_implementations(self):
+        def declared_actions(name):
+            assignment = next(
+                node for node in ast.walk(self.tree)
+                if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == name
+                        for target in node.targets)
+            )
+            return set(ast.literal_eval(assignment.value.args[0]))
+
+        laptop_start = self.source.index("def laptop_action(")
+        phone_start = self.source.index("def phone_action(")
+        api_start = self.source.index("# API ROUTES", phone_start)
+        laptop_source = self.source[laptop_start:phone_start]
+        phone_source = self.source[phone_start:api_start]
+
+        def implemented_actions(source):
+            names = set(re.findall(
+                r"(?:if|elif)\\s+action\\s*==\\s*['\\\"]([^'\\\"]+)['\\\"]",
+                source,
+            ))
+            for group in re.findall(r"action\\s+in\\s*\\(([^)]*)\\)", source):
+                names.update(re.findall(r"['\\\"]([^'\\\"]+)['\\\"]", group))
+            return names
+
+        self.assertEqual(implemented_actions(laptop_source),
+                         declared_actions("SUPPORTED_LAPTOP_ACTIONS"))
+        self.assertEqual(implemented_actions(phone_source),
+                         declared_actions("SUPPORTED_PHONE_ACTIONS"))
 
     def test_optional_capabilities_report_dependency_health_not_module_import_only(self):
         manifest = self.functions["device_capability_manifest"]
