@@ -548,9 +548,9 @@ TOOLS: dict[str, ToolSpec] = {
     ),
     "execute_python": ToolSpec(
         "execute_python",
-        "Execute safe Python code (no file system, no network, no dangerous imports)",
-        Permission.CONFIRM,
-        {"code": "Python code to execute (use print() to see output)"},
+        "Execute Python code in an isolated sandbox (currently disabled)",
+        Permission.RESTRICTED,
+        {"code": "Python code to execute (disabled until OS-level isolation is implemented)"},
     ),
     "calculate": ToolSpec(
         "calculate",
@@ -670,10 +670,12 @@ class JarvisAgent:
                 tool_result = ToolResult(tool_name, False, "",
                     f"Tool '{tool_name}' is restricted and cannot be used.")
             elif spec.permission == Permission.CONFIRM and not confirm:
-                # In production: send to frontend for approval
-                # For now: log and proceed (user set auto_confirm)
-                logger.info(f"CONFIRM tool used (auto_confirm=False): {tool_name}")
-                tool_result = self._execute(tool_name, tool_input)
+                # Fail closed. A CONFIRM tool must never execute without an
+                # explicit approval path; this agent currently has no such UI.
+                tool_result = ToolResult(
+                    tool_name, False, "",
+                    f"Tool '{tool_name}' requires explicit user approval; no approval was granted.",
+                )
             else:
                 tool_result = self._execute(tool_name, tool_input)
 

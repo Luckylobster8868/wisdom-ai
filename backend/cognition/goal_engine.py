@@ -160,6 +160,7 @@ class Goal:
     created_at:  float      = field(default_factory=time.time)
     expires_at:  float      = field(default_factory=lambda: time.time() + SESSION_GOAL_TTL)
     updated_at:  float      = field(default_factory=time.time)
+    domain:      str        = "general"
 
     @property
     def is_active(self) -> bool:
@@ -193,7 +194,10 @@ class GoalEngine:
     This is what takes WISDOM from reactive to purposeful.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, storage_dir: Optional[Path] = None) -> None:
+        self._goals_file = (storage_dir or _GOAL_DIR) / "active_goals.json"
+        self._history_file = (storage_dir or _GOAL_DIR) / "goal_history.jsonl"
+        self._goals_file.parent.mkdir(parents=True, exist_ok=True)
         self._active_goals:   dict[str, Goal] = {}
         self._session_id:     str = ""
         self._total_goals:    int = 0
@@ -301,7 +305,7 @@ class GoalEngine:
                 continue
 
             # Update progress based on quality and domain match
-            if domain in goal.description.lower() or domain == goal.goal_type:
+            if goal.domain == domain or goal.goal_type == SYSTEM:
                 progress_delta = 0.0
                 if quality >= 7.0 and verified:
                     progress_delta = 0.08
@@ -387,6 +391,7 @@ class GoalEngine:
             context     = trigger[:100],
             status      = ACTIVE,
             expires_at  = time.time() + LEARNING_GOAL_TTL,
+            domain      = domain,
             sub_goals   = [
                 SubGoal("Assess current knowledge level", 1.0),
                 SubGoal(f"Explain {topic} core concepts clearly", 0.9),
@@ -408,6 +413,7 @@ class GoalEngine:
             context     = trigger[:100],
             status      = ACTIVE,
             expires_at  = time.time() + SESSION_GOAL_TTL,
+            domain      = domain,
             sub_goals   = [
                 SubGoal("Identify the exact error or problem", 1.0),
                 SubGoal("Diagnose root cause", 0.95),
@@ -428,6 +434,7 @@ class GoalEngine:
             context     = trigger[:100],
             status      = ACTIVE,
             expires_at  = time.time() + SESSION_GOAL_TTL * 4,
+            domain      = domain,
             sub_goals   = [
                 SubGoal("Understand requirements clearly", 1.0),
                 SubGoal("Design architecture and approach", 0.9),
@@ -447,6 +454,7 @@ class GoalEngine:
             context     = f"Self-model identified {weak_domain} as weak area",
             status      = ACTIVE,
             expires_at  = time.time() + LEARNING_GOAL_TTL,
+            domain      = weak_domain,
             sub_goals   = [
                 SubGoal(f"Gather more {weak_domain} facts from interactions", 0.9),
                 SubGoal(f"Verify existing {weak_domain} facts via belief revision", 0.8),
@@ -509,7 +517,7 @@ class GoalEngine:
 
     def _has_learning_goal_for(self, domain: str) -> bool:
         return any(
-            domain in g.description.lower() and g.goal_type in (USER, SYSTEM)
+            g.domain == domain and g.goal_type in (USER, SYSTEM)
             for g in self._active_goals.values()
             if g.is_active
         )
@@ -523,7 +531,7 @@ class GoalEngine:
 
     def _log_achieved(self, goal: Goal, expired: bool = False) -> None:
         try:
-            with open(_HIST_FILE, "a") as f:
+            with open(self._history_file, "a") as f:
                 f.write(json.dumps({
                     "ts":          time.time(),
                     "goal_id":     goal.goal_id,
@@ -547,6 +555,7 @@ class GoalEngine:
                         "goal_id":     g.goal_id,
                         "description": g.description,
                         "goal_type":   g.goal_type,
+                        "domain":      g.domain,
                         "priority":    g.priority,
                         "progress":    g.progress,
                         "context":     g.context,
@@ -565,15 +574,15 @@ class GoalEngine:
                     if g.status == ACTIVE
                 }
             }
-            _GOALS_FILE.write_text(json.dumps(data, indent=2))
+            self._goals_file.write_text(json.dumps(data, indent=2))
         except OSError as e:
             logger.error(f"GoalEngine save failed: {e}")
 
     def _load(self) -> None:
-        if not _GOALS_FILE.exists():
+        if not self._goals_file.exists():
             return
         try:
-            data      = json.loads(_GOALS_FILE.read_text())
+            data      = json.loads(self._goals_file.read_text())
             self._total_goals    = data.get("total_goals",    0)
             self._achieved_goals = data.get("achieved_goals", 0)
             for gid, gd in data.get("goals", {}).items():
@@ -596,6 +605,7 @@ class GoalEngine:
                     created_at  = gd.get("created_at", time.time()),
                     expires_at  = gd.get("expires_at",  time.time() + SESSION_GOAL_TTL),
                     updated_at  = gd.get("updated_at",  time.time()),
+                    domain      = gd.get("domain", "general"),
                     sub_goals   = sub_goals,
                 )
             active_count = sum(1 for g in self._active_goals.values() if g.is_active)

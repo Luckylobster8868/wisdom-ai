@@ -17,6 +17,7 @@ import json
 import hashlib
 import httpx
 from typing import Optional
+from pathlib import Path
 
 from backend.config import cfg, Limits
 from backend.groq_client import GroqClient
@@ -31,6 +32,7 @@ from backend.layers.layer4_symbolic import SymbolicVerifier
 from backend.layers.layer5_gating import ContextGate
 from backend.knowledge.knowledge_base import KnowledgeBase
 from backend.knowledge.belief_system import BeliefSystem
+from backend.knowledge.world_model import TemporalWorldModel
 from backend.knowledge.commonsense import CommonSenseKB
 from backend.reasoning.rule_learner import SafeRuleLearner
 from backend.cognition.self_model import SelfModel
@@ -1814,6 +1816,9 @@ Return ONLY this JSON, nothing before or after:
         and here is specifically what was wrong with your first attempt."
         This is how it improves over time toward matching API quality.
         """
+        if not cfg.providers.teacher_pipeline_enabled:
+            return
+
         import json as _json, hashlib, time as _time
         from pathlib import Path
 
@@ -1853,7 +1858,10 @@ class SentientPipelineV2:
         self.kb              = KnowledgeBase()
         self.beliefs         = BeliefSystem(self.kb)
         self.reasoner        = ReasoningEngine(self.kb)
-        self.learner         = RealTimeLearner(self.kb, self.beliefs, self.reasoner)
+        self.world_model     = TemporalWorldModel()
+        self.learner         = RealTimeLearner(
+            self.kb, self.beliefs, self.reasoner, world_model=self.world_model
+        )
         self.rule_learner    = SafeRuleLearner()
         self.reasoner.inject_learned_rules(self.rule_learner)
         self.commonsense     = CommonSenseKB()
@@ -1867,6 +1875,7 @@ class SentientPipelineV2:
         self.belief_revision = BeliefRevisionEngine()
         self.predictor       = PredictiveEngine()
         self.goals           = GoalEngine()
+        self._goal_engines: dict[str, GoalEngine] = {}
         self.reflection      = ReflectionEngine()
         self.tone_adapter    = ToneAdapter(self.kb)
         self.conv_tracker    = ConversationTracker()
@@ -1905,9 +1914,34 @@ class SentientPipelineV2:
     # MAIN PROCESS
     # ══════════════════════════════════════════════════════════════════════════
 
+    @staticmethod
+    def _memory_user_id(request: ChatRequest) -> str:
+        """Use authenticated identity, or an isolated fallback for anonymous calls."""
+        if request.user_id and request.user_id != "anonymous":
+            return request.user_id
+        if request.session_id and request.session_id != "default":
+            return f"anonymous:{request.session_id}"
+        return f"anonymous:{uuid.uuid4().hex}"
+
+    def _goals_for_user(self, user_id: str) -> GoalEngine:
+        """Return a persistent goal engine isolated to one authenticated user."""
+        identity = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:24]
+        if identity not in self._goal_engines:
+            storage_dir = Path("./data/goals/users") / identity
+            self._goal_engines[identity] = GoalEngine(storage_dir=storage_dir)
+        return self._goal_engines[identity]
+
     async def process(self, request: ChatRequest) -> ChatResponse:
+        """Track every request, including early returns and raised exceptions."""
         from backend.utils.activity_lock import mark_request_start, mark_request_end
+
         mark_request_start()
+        try:
+            return await self._process_request(request)
+        finally:
+            mark_request_end()
+
+    async def _process_request(self, request: ChatRequest) -> ChatResponse:
         t_start  = time.time()
         # QRNG response ID — true quantum randomness (falls back to uuid4 if no qiskit)
         try:
@@ -1915,6 +1949,7 @@ class SentientPipelineV2:
         except Exception:
             rid = str(uuid.uuid4())[:8]
         timings: dict = {}
+        memory_user_id = self._memory_user_id(request)
         self._interaction_count += 1
         metrics.increment("requests_total")
 
@@ -2015,6 +2050,7 @@ class SentientPipelineV2:
                 self.memory.store(
                     query=request.message, response=vision_text,
                     metadata={"domain": str(request.domain), "multimodal": True},
+                    user_id=memory_user_id,
                 )
                 return ChatResponse(
                     status        = ResponseStatus.OK,
@@ -2158,7 +2194,7 @@ class SentientPipelineV2:
         # ── SESSION MEMORY — inject persistent user profile ────────────────
         t0 = time.time()
         try:
-            _user_mem  = self.session_store.load(request.user_id)
+            _user_mem  = self.session_store.load(memory_user_id)
             _mem_block = self.session_store.build_prompt_block(_user_mem)
             if _mem_block:
                 enriched = f"{_mem_block}\n\n{enriched}"
@@ -2181,7 +2217,7 @@ class SentientPipelineV2:
             device_result = await self._execute_device_action(request.message)
             timings["device_action"] = int((time.time() - t0) * 1000)
             response_text = device_result["response"]
-            self.memory.store(query=request.message, response=response_text, metadata={"domain": "device_control"})
+            self.memory.store(query=request.message, response=response_text, metadata={"domain": "device_control"}, user_id=memory_user_id)
             metrics.increment("requests_successful")
             return ChatResponse(
                 status=ResponseStatus.OK, response=response_text, response_id=rid,
@@ -2214,6 +2250,7 @@ class SentientPipelineV2:
                     request.message, agent_result.answer,
                     metadata={"mode": "agent", "steps": agent_result.total_steps,
                               "domain": str(request.domain)},
+                    user_id=memory_user_id,
                 )
             metrics.increment("requests_successful")
             return ChatResponse(
@@ -2256,6 +2293,7 @@ class SentientPipelineV2:
                     metadata = {"domain": str(request.domain), "mode": "deep",
                                 "passes": deep_result.total_passes,
                                 "session_id": request.session_id},
+                    user_id=memory_user_id,
                 )
                 self.learner.learn_from_interaction(
                     user_message = request.message,
@@ -2267,7 +2305,7 @@ class SentientPipelineV2:
                 )
                 try:
                     self.session_store.update(
-                        user_id      = request.user_id,
+                        user_id      = memory_user_id,
                         user_message = request.message,
                         ai_response  = deep_result.final_answer,
                         domain       = str(request.domain),
@@ -2329,7 +2367,8 @@ class SentientPipelineV2:
         timings["prediction"] = int((time.time() - t0) * 1000)
 
         t0        = time.time()
-        new_goals = self.goals.infer_goals(
+        user_goals = self._goals_for_user(memory_user_id)
+        new_goals = user_goals.infer_goals(
             message=request.message, session_id=request.session_id,
             domain=str(domain), self_model=self.self_model)
         timings["goals"] = int((time.time() - t0) * 1000)
@@ -2350,13 +2389,21 @@ class SentientPipelineV2:
         timings["planning"] = int((time.time() - t0) * 1000)
 
         t0       = time.time()
-        memories = self.memory.retrieve(enriched, top_k=cfg.memory.top_k)
+        memories = self.memory.retrieve(enriched, top_k=cfg.memory.top_k, user_id=memory_user_id)
         mem_ctx  = self.memory.format_context(memories)
+        world_ctx = self.world_model.context_for_text(enriched, user_id=memory_user_id)
+        reasoning_ctx = self.world_model.reasoning_context_for_text(
+            enriched, user_id=memory_user_id
+        )
+        world_parts = [part for part in (world_ctx, reasoning_ctx) if part]
+        if world_parts:
+            world_block = "\\n\\n".join(world_parts)
+            mem_ctx = f"{mem_ctx}\\n\\n{world_block}" if mem_ctx else world_block
         timings["episodic"] = int((time.time() - t0) * 1000)
 
         self_ctx = self.self_model.get_identity_context(str(domain), self.kb)
         cog_ctx  = cog.format_for_prompt()
-        goal_ctx = self.goals.get_active_context(str(domain))
+        goal_ctx = user_goals.get_active_context(str(domain))
         prompt   = self._build_generation_prompt(
             message=enriched, plan=plan, intel_context=intel_context,
             mem_context=mem_ctx, domain=domain, self_context=self_ctx,
@@ -2431,6 +2478,7 @@ class SentientPipelineV2:
                 self.memory.store(
                     query=request.message, response=code_response,
                     metadata={"domain": "coding", "multimodal": False},
+                    user_id=memory_user_id,
                 )
                 metrics.increment("requests_successful")
                 images = []
@@ -2669,7 +2717,7 @@ class SentientPipelineV2:
         t0 = time.time()
         lr = self.learner.learn_from_interaction(
             user_message=request.message, ai_response=final_response,
-            domain=str(domain), user_id=request.user_id,
+            domain=str(domain), user_id=memory_user_id,
             session_id=request.session_id, verified=verified,
         )
         timings["learning"] = int((time.time() - t0) * 1000)
@@ -2690,6 +2738,7 @@ class SentientPipelineV2:
                 "facts_new": lr.facts_stored, "session_id": request.session_id,
                 "multimodal": is_mm,
             },
+            user_id=memory_user_id,
         )
         self.self_model.update_facts_learned(lr.facts_stored)
 
@@ -2717,7 +2766,7 @@ class SentientPipelineV2:
             logger.warning(f"Predictive update skipped: {e}")
 
         try:
-            self.goals.update_from_interaction(
+            user_goals.update_from_interaction(
                 message=request.message, response=final_response,
                 domain=str(domain), quality=ref.quality_score if ref else 5.0,
                 verified=verified,
@@ -2780,7 +2829,7 @@ class SentientPipelineV2:
         # Update persistent session memory
         try:
             self.session_store.update(
-                user_id      = request.user_id,
+                user_id      = memory_user_id,
                 user_message = request.message,
                 ai_response  = final_response,
                 domain       = str(domain),
@@ -2789,7 +2838,6 @@ class SentientPipelineV2:
         except Exception:
             pass
 
-        mark_request_end()
         return ChatResponse(
             status             = ResponseStatus.OK,
             response           = final_response,
@@ -2821,8 +2869,14 @@ class SentientPipelineV2:
         import json as _j, re as _r
         from backend.routers.admin import get_registered_agent_url, clear_agent_url
         agent_url    = get_registered_agent_url()
-        agent_secret = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
+        agent_secret = os.getenv("WISDOM_AGENT_SECRET", "")
         groq_key     = os.getenv("GROQ_API_KEY", "")
+
+        if not agent_secret:
+            return {
+                "response": "Device-agent authentication is not configured. Set WISDOM_AGENT_SECRET on both the backend and device agent.",
+                "screenshot": None,
+            }
 
         if not agent_url:
             return {

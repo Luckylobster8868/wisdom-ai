@@ -291,13 +291,17 @@ class ProviderHealth:
     _cooldown_sec:  int   = 30   # After generic error, wait this long
     _hard_blocked_until: float = 0.0   # After 429, block until this timestamp
 
-    def record_success(self) -> None:
-        """Record a successful request and prune old timestamps."""
+    def record_request(self) -> None:
+        """Record every outbound attempt, not only successful responses."""
         now = time.time()
         self._request_times.append(now)
-        # Keep only last 60 seconds
         while self._request_times and self._request_times[0] < now - 60:
             self._request_times.popleft()
+
+    def record_success(self) -> None:
+        """Clear consecutive-error state after a successful request."""
+        self._error_count = 0
+        self._last_error = 0.0
 
     def record_error(self) -> None:
         """Record a failed request for backoff tracking."""
@@ -927,7 +931,10 @@ class AIRouter:
         # HF's servers, not locally. Falls back to APIs if HF is unavailable.
         own_response_cache: str | None = None
 
-        if cfg.providers.own_model_repo and cfg.providers.own_model_token:
+        # The model is served by the configured HF Space, not the
+        # authenticated HF Inference API. A token is optional for public
+        # Spaces; requiring HF_TOKEN here silently disabled the own model.
+        if os.getenv("HF_SPACE_URL", "").strip():
             try:
                 own_response_cache = self._own_provider.generate(
                     prompt      = prompt,
@@ -961,6 +968,7 @@ class AIRouter:
             if h and h.is_in_cooldown:
                 continue
             try:
+                self._health[candidate.provider_name].record_request()
                 result = self._call(candidate, prompt, temperature, max_tok, system)
                 if not result.success or not result.text:
                     continue
@@ -1014,7 +1022,7 @@ class AIRouter:
 
         # ── All API providers failed — try own model regardless of quality threshold ──
         # Better to give an imperfect response than an error message.
-        if cfg.providers.own_model_repo:
+        if os.getenv("HF_SPACE_URL", "").strip():
             logger.info("All APIs exhausted — attempting own model as fallback")
             try:
                 fallback = own_response_cache or self._own_provider.generate(
@@ -1062,6 +1070,7 @@ class AIRouter:
                     if h and h.is_in_cooldown:
                         continue
                     try:
+                        self._health[candidate.provider_name].record_request()
                         result = self._call(candidate, prompt, temperature, max_tok, system)
                         if result.success and result.text:
                             self._health[candidate.provider_name].record_success()
@@ -1134,6 +1143,7 @@ class AIRouter:
 
         for candidate in self._select_candidates(task_type, vision=True):
             try:
+                self._health[candidate.provider_name].record_request()
                 result = self._call_vision(
                     candidate, prompt, image_bytes, mime_type, temperature, max_tok)
                 if not result.success or not result.text:
@@ -1347,7 +1357,7 @@ class AIRouter:
         """Call Google Gemini API (different format from OpenAI)."""
         api_key = os.getenv("GEMINI_API_KEY", "")
         url     = self._PROVIDER_URLS["gemini"].format(model=candidate.model_id)
-        url    += f"?key={api_key}"
+        headers = {"x-goog-api-key": api_key}
 
         # Build contents (system goes into first user message for Gemini)
         combined_prompt = f"{system}\n\n{prompt}" if system else prompt
@@ -1359,7 +1369,7 @@ class AIRouter:
             },
         }
 
-        r = requests.post(url, json=payload, timeout=cfg.providers.timeout)
+        r = requests.post(url, headers=headers, json=payload, timeout=cfg.providers.timeout)
         r.raise_for_status()
 
         data = r.json()
@@ -1391,7 +1401,7 @@ class AIRouter:
         if candidate.provider_name == "gemini":
             api_key = os.getenv("GEMINI_API_KEY", "")
             url     = self._PROVIDER_URLS["gemini"].format(model=candidate.model_id)
-            url    += f"?key={api_key}"
+            headers = {"x-goog-api-key": api_key}
             payload = {
                 "contents": [{
                     "parts": [
@@ -1404,7 +1414,7 @@ class AIRouter:
                     "temperature":     temperature,
                 },
             }
-            r = requests.post(url, json=payload, timeout=cfg.providers.timeout)
+            r = requests.post(url, headers=headers, json=payload, timeout=cfg.providers.timeout)
             r.raise_for_status()
             parts = r.json()["candidates"][0]["content"]["parts"]
             return GenerationResult(
