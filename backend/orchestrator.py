@@ -2261,6 +2261,8 @@ class SentientPipelineV2:
                     context      = kb_context,
                     task_type    = str(request.domain),
                     auto_confirm = cfg.agents.auto_confirm,
+                    action_ranker = (lambda actions: self.rank_actions(actions, request.user_id))
+                        if request.user_id and request.user_id != "anonymous" else None,
                 )
             )
             timings["agent"] = int((time.time() - t0) * 1000)
