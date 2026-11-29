@@ -650,28 +650,35 @@ class JarvisAgent:
             options = self._parse_tool_options(raw)
             if options and action_ranker and not final_answer:
                 candidates = build_tool_candidates(task, options, TOOLS, self.stats._stats)
-                if candidates:
-                    try:
-                        decision = action_ranker(candidates)
-                        decision_id = decision.get('decision_id')
-                        selected_id = (decision.get('selected') or {}).get('id')
-                        selected = next((item for item in candidates if item['id'] == selected_id), None)
-                        if selected:
-                            tool_name, tool_input = selected['tool'], selected['input']
-                            history.append(f"Decision engine selected {tool_name}; alternatives ranked.")
-                        else:
-                            history.append("Decision engine found no eligible candidate; planner must revise the options.")
-                            continue
-                    except Exception as exc:
-                        logger.warning("Tool candidate ranking unavailable; falling back to planner's first registered option", extra={"error": str(exc)[:160]})
-                        fallback = next((item for item in options if item['tool'] in TOOLS), None)
-                        if fallback:
-                            tool_name, tool_input = fallback['tool'], fallback['input']
-                        else:
-                            history.append("No registered tool was proposed; planner must revise the options.")
-                            continue
+                if not candidates:
+                    history.append("No valid registered tool candidates; planner must revise the options.")
+                    continue
+                try:
+                    decision = action_ranker(candidates)
+                    decision_id = decision.get('decision_id')
+                    selected_id = (decision.get('selected') or {}).get('id')
+                    selected = next((item for item in candidates if item['id'] == selected_id), None)
+                    if selected:
+                        tool_name, tool_input = selected['tool'], selected['input']
+                        history.append(f"Decision engine selected {tool_name}; alternatives ranked.")
+                    else:
+                        history.append("Decision engine found no eligible candidate; planner must revise the options.")
+                        continue
+                except Exception as exc:
+                    logger.warning("Tool candidate ranking unavailable; falling back to planner's first registered option", extra={"error": str(exc)[:160]})
+                    fallback = next((item for item in options if item['tool'] in TOOLS), None)
+                    if fallback:
+                        tool_name, tool_input = fallback['tool'], fallback['input']
+                    else:
+                        history.append("No registered tool was proposed; planner must revise the options.")
+                        continue
             elif options:
-                tool_name, tool_input = options[0]['tool'], options[0]['input']
+                fallback = next((item for item in options if item['tool'] in TOOLS), None)
+                if fallback:
+                    tool_name, tool_input = fallback['tool'], fallback['input']
+                else:
+                    history.append("No registered tool was proposed; planner must revise the options.")
+                    continue
 
             if final_answer:
                 # Agent is done
