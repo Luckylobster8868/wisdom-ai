@@ -37,6 +37,38 @@
 5. **Add end-to-end smoke tests:** local agent health, authentication, harmless file action, screenshot capability, disconnected-device behavior, and Windows/Linux startup. Keep OS-specific tests in appropriate CI jobs.
 6. **Refresh documentation and dependency groups:** distinguish core backend, Windows device, Linux device, vision, voice and optional phone/ADB installs.
 
+
+## Third-party candidate audit (30 November 2026)
+
+This checks project health and integration suitability, not a guarantee that every optional plugin or data source works in our environment.
+
+| Candidate | Current status | Decision for Wisdom |
+|---|---|---|
+| OpenClaw | **Active, but not a drop-in brain.** The project published v2026.11.10 on 25 Nov 2026. Its install docs require Node 24/26; source builds require a 4352 MiB Node heap, and its Linux AppImage release artifact is 476 MB. | Keep as a reference / optional sidecar candidate only. Do not replace Wisdom's existing orchestrator or duplicate the device agent before testing a minimal integration. Prefer the prebuilt installer over source build on modest hosts. |
+| Flowsint | **Active, but a specialized OSINT platform.** Latest release found was v1.2.12 (26 Aug 2026). Its quickstart requires Docker, Docker Compose, Make and Git; some enrichers need API keys. | Good candidate for an optional investigations workspace, not a core Jarvis dependency. Test a local Docker deployment and the exact enrichers needed before connecting it. |
+| OpenBB | **Transitioning stewardship; not a safe default dependency.** OpenBB announced a wind-down of commercial operations; on 5 Nov 2026 OpenBQ said it was taking stewardship of ODP and Copilot, while Workspace was transitioning to FINOS as FINOS Workspace. | Do not build core Aladdin-style capabilities around the old OpenBB commercial workspace or assume a single supported turnkey stack. Reassess the OpenBQ/FINOS projects individually after their governance and release paths stabilize. |
+| Graphiti | **Active, but breaking storage changes matter.** v0.32.1 was released 24 Nov 2026; v0.32.0 removed the Kuzu driver and added an embedded Relate driver. | Do not follow older Kuzu-based tutorials. Wisdom already has a lightweight SQLite temporal world model; only adopt Graphiti if a tested graph-store integration provides a measurable benefit. |
+| OpenAI Whisper | **Mature, slow-release project.** Latest GitHub release found was v20250625 (26 Jun 2025). | Not abandoned based on this evidence, but treat as a stable optional offline STT engine rather than assuming rapid feature development. Benchmark CPU latency and memory before shipping it on the laptop. |
+| Piper TTS | **Use the maintained successor, not the archived original.** `rhasspy/piper` was archived 6 Oct 2025. The successor `OHF-Voice/piper1-gpl` has v1.8.0 (4 Sep 2026). Its engine is GPL-3.0-or-later, and each voice has a separate model/data license; some popular voices exclude commercial use. | Reject old setup guides pointing to `rhasspy/piper`. If using Piper, use OHF-Voice and select a voice only after checking its MODEL_CARD and redistribution/commercial terms. |
+| Playwright | **Actively maintained.** The npm registry showed 1.65.1 as latest and a 1.66 alpha stream; GitHub listed v1.65.0 on 5 Nov 2026. | Recommended for deterministic browser automation and tests. It complements, rather than replaces, the existing vision-based GUI agent. Pin a stable version and run browser smoke tests. |
+| OpenCV | **Actively maintained.** The official release page lists OpenCV 5.1.0 dated 20 Nov 2026, as well as 5.0.0 and 4.14.0. | Safe candidate for local computer vision, but avoid blindly installing the newest major version into the existing vision module. Test its APIs and wheels against the pinned Python/NumPy stack first. |
+
+### External sources checked
+
+- OpenClaw releases: https://github.com/openclaw/openclaw/releases
+- OpenClaw installation requirements: https://github.com/openclaw/openclaw/blob/main/docs/install/index.md
+- Flowsint releases: https://github.com/reconurge/flowsint/releases
+- Flowsint quickstart: https://github.com/reconurge/flowsint/blob/main/docs/getting-started/quickstart.mdx
+- OpenBQ stewardship announcement: https://openbq.org/news/a-new-home-for-openbb-projects.html
+- OpenBB GitHub organization notice: https://github.com/OpenBB-finance
+- Graphiti releases: https://github.com/getzep/graphiti/releases
+- Whisper releases: https://github.com/openai/whisper/releases
+- Archived Piper: https://github.com/rhasspy/piper
+- Maintained Piper successor and licensing: https://github.com/OHF-Voice/piper1-gpl and https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/LICENSING.md
+- Piper commercial voice list: https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/COMMERCIAL_USE.md
+- Playwright releases: https://github.com/microsoft/playwright/releases
+- OpenCV releases: https://opencv.org/releases/
+
 ## Acceptance criteria
 
 A component is considered **working** only after its installation path succeeds and a representative operation is executed successfully on the target platform. Import success, a README claim, a green unrelated unit-test suite, or a route existing in source is not sufficient.
