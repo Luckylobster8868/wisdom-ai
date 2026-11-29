@@ -134,6 +134,7 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertIn("device_capability_manifest", calls)
         self.assertIn("SUPPORTED_LAPTOP_ACTIONS", self.source)
         self.assertIn("SUPPORTED_PHONE_ACTIONS", self.source)
+        self.assertIn('"toggle_mute"', self.source)
 
     def test_local_action_endpoint_rejects_unknown_device_actions(self):
         node = self.functions["execute_action"]
