@@ -171,3 +171,9 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 - Removed the hardcoded `wisdom-secret-change-me` fallback from the progress ingest route. Missing device secret now fails closed with HTTP 503; mismatches return HTTP 401 using constant-time comparison.
 - Progress status and SSE stream endpoints now require the owner browser session or local device-control secret. This prevents public visitors from reading file paths, task descriptions, or other private progress events.
 - Runtime tests cover ingest authentication and owner gating for status/stream.
+
+
+## Emergency API controls
+
+- Removed the default `change_me` credential from `/kill` and `/restore`; both require configured `KILL_SECRET` and fail closed when it is absent.
+- Added constant-time comparison, a dedicated `X-Kill-Secret` header (legacy query parameter retained for compatibility), and runtime tests for disabled, invalid, valid and restore paths.
