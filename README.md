@@ -32,6 +32,15 @@ Edit `.env` and configure at least:
 - `ADMIN_SECRET` (long, random admin credential)
 - `WISDOM_AGENT_SECRET` (long, random shared credential; must match the local agent)
 - `DEVICE_CONTROL_KEY` (a different long, random owner-only key; never put it in frontend code)
+- `KILL_SECRET` (a separate random value for the emergency kill/restore endpoints)
+
+Generate a fresh value for each secret; do not reuse one value across settings:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Run that command three or four times and copy each output to its matching backend environment variable. Copy only `WISDOM_AGENT_SECRET` to the local device agent configuration.
 
 Start the API:
 
