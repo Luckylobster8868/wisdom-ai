@@ -10,6 +10,3 @@ PyAudio>=0.2.14,<1
 noisereduce>=3,<4
 pynput>=1.7,<2
 pyttsx3>=2.90,<3
-SpeechRecognition>=3.10,<4
-noisereduce>=3,<4
-pynput>=1.7,<2
