@@ -108,12 +108,18 @@ class TemporalWorldModel:
                 SELECT subject, predicate, object, confidence, source,
                        session_id, occurred_at
                 FROM events
-                WHERE user_id = ? AND (subject = ? OR object = ?)
+                WHERE user_id = ? AND (
+                    subject = ? OR object = ?
+                    OR subject LIKE ? OR object LIKE ?
+                )
                 ORDER BY occurred_at DESC
                 LIMIT ?
                 """,
-                (user_id, normalized, normalized, max(1, min(limit, 100))),
-            ).fetchall()
+                (
+                    user_id, normalized, normalized,
+                    f"%{normalized}%", f"%{normalized}%",
+                    max(1, min(limit, 100)),
+                ),            ).fetchall()
         return [dict(row) for row in rows]
 
     def context_for_text(self, text: str, user_id: str, limit: int = 8) -> str:
