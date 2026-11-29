@@ -110,3 +110,9 @@ Do not reuse `ADMIN_SECRET`, provider API keys, or a personal password.
 - `POST /kill` and `POST /restore` require the configured `KILL_SECRET`, preferably in the `X-Kill-Secret` header.
 - If `KILL_SECRET` is missing, both routes fail closed with HTTP 503. Invalid values return HTTP 403 and are compared in constant time.
 - The old `change_me` fallback has been removed. The legacy `?secret=` parameter remains temporarily supported for compatibility; use the header for new clients.
+
+
+## Connected Canva actions
+
+- `POST /images/send_to_canva` requires the owner device-control session (or local device-control secret) before using the connected Canva account. The frontend asks for the separate owner key before sending a design.
+- Public image generation and editing endpoints do not automatically receive account-control privileges; connected-account actions must remain owner-gated.
