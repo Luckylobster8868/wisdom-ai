@@ -637,7 +637,7 @@ class JarvisAgent:
                 prompt,
                 task_type   = "agent",
                 temperature = 0.3,    # Low — planning needs consistency
-                max_tokens  = 400,
+                max_tokens  = 650,
                 domain      = task_type,
             )
 
@@ -646,7 +646,7 @@ class JarvisAgent:
 
             # Rank planner alternatives before executing the selected registered tool.
             options = self._parse_tool_options(raw)
-            if options and action_ranker:
+            if options and action_ranker and not final_answer:
                 candidates = build_tool_candidates(task, options, TOOLS, self.stats._stats)
                 if candidates:
                     try:
@@ -656,8 +656,17 @@ class JarvisAgent:
                         if selected:
                             tool_name, tool_input = selected['tool'], selected['input']
                             history.append(f"Decision engine selected {tool_name}; alternatives ranked.")
+                        else:
+                            history.append("Decision engine found no eligible candidate; planner must revise the options.")
+                            continue
                     except Exception as exc:
-                        logger.warning("Tool candidate ranking unavailable; using planner's first option", extra={"error": str(exc)[:160]})
+                        logger.warning("Tool candidate ranking unavailable; falling back to planner's first registered option", extra={"error": str(exc)[:160]})
+                        fallback = next((item for item in options if item['tool'] in TOOLS), None)
+                        if fallback:
+                            tool_name, tool_input = fallback['tool'], fallback['input']
+                        else:
+                            history.append("No registered tool was proposed; planner must revise the options.")
+                            continue
             elif options:
                 tool_name, tool_input = options[0]['tool'], options[0]['input']
 
@@ -801,7 +810,7 @@ PREVIOUS STEPS:
 {history_block}
 
 INSTRUCTIONS:
-You MUST respond with EXACTLY ONE of these two formats:
+You MUST respond with EXACTLY ONE of these formats:
 
 Format A — Call a tool:
 THINK: [your reasoning about what to do next]
@@ -825,7 +834,7 @@ What do you do next?"""
     @staticmethod
     def _parse_tool_options(text: str) -> list[dict]:
         """Parse optional planner alternatives; validate names against TOOLS later."""
-        match = re.search(r'OPTIONS:\\s*(\\[.*?\\])', text, re.DOTALL | re.I)
+        match = re.search(r'OPTIONS:\s*(\[.*?\])', text, re.DOTALL | re.I)
         if not match:
             return []
         try:
