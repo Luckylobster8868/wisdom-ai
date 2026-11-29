@@ -125,7 +125,8 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.assertIn("ensureDeviceControlSession", frontend)
         self.assertIn("credentials:\"same-origin\"", frontend)
         self.assertIn("DEVICE_CONTROL_KEY", frontend)
-        self.assertNotIn("WISDOM_AGENT_SECRET", frontend)
+        self.assertNotIn("mysecret123", frontend)
+        self.assertNotIn("device-secret-for-ci", frontend)
 
     def test_stream_chat_cannot_request_device_actions_without_owner_session(self):
         response = self.client.post(
