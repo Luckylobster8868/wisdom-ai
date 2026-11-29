@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from backend.knowledge.knowledge_base import KnowledgeBase, Fact
+from backend.knowledge.world_model import TemporalWorldModel
 from backend.knowledge.belief_system  import BeliefSystem, Belief
 from backend.reasoning.engine         import ReasoningEngine
 from monitoring.logger                import get_logger, metrics
@@ -80,10 +81,12 @@ class RealTimeLearner:
     Aur knowledge badhi → reasoning better → response better.
     """
 
-    def __init__(self, kb: KnowledgeBase, beliefs: BeliefSystem, reasoner: ReasoningEngine):
-        self.kb       = kb
-        self.beliefs  = beliefs
-        self.reasoner = reasoner
+    def __init__(self, kb: KnowledgeBase, beliefs: BeliefSystem, reasoner: ReasoningEngine,
+                 world_model: Optional[TemporalWorldModel] = None):
+        self.kb          = kb
+        self.beliefs     = beliefs
+        self.reasoner    = reasoner
+        self.world_model = world_model or TemporalWorldModel()
 
         # Predicate patterns — common relationships to extract
         self.PREDICATE_PATTERNS = [
@@ -160,6 +163,12 @@ class RealTimeLearner:
         if verified:
             ai_facts = self._extract_facts(ai_response, source="ai_response", confidence=0.80)
             facts_extracted.extend(ai_facts)
+
+        # ── Record a user-scoped temporal view before shared KB learning ────
+        try:
+            self.world_model.record_facts(facts_extracted, user_id, session_id)
+        except Exception as e:
+            logger.warning(f"Temporal world-model update skipped: {e}")
 
         # ── Store all extracted facts ──────────────────────────────────────
         for fact in facts_extracted:
