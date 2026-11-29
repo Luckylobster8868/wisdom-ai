@@ -812,10 +812,33 @@ Format B — Task complete:
 THINK: [summary of what was accomplished]
 FINAL: [your complete answer to the user]
 
-Choose wisely. Use the tool that most directly advances the task.
+Format C — Offer alternatives when more than one tool is genuinely suitable:
+THINK: [brief reason for the next step]
+OPTIONS: [{"tool":"registered_tool_name","input":{"parameter":"value"}}, {"tool":"another_registered_tool","input":{"parameter":"value"}}]
+
+Offer up to 3 distinct, valid alternatives. Use only tools listed above and provide valid inputs.
+Do not invent alternatives merely to fill the list. The decision engine ranks options using tool permissions, observed cost, and the user's active goals.
 What do you do next?"""
 
     # ── Response parsing ───────────────────────────────────────────────────────
+
+    @staticmethod
+    def _parse_tool_options(text: str) -> list[dict]:
+        """Parse optional planner alternatives; validate names against TOOLS later."""
+        match = re.search(r'OPTIONS:\\s*(\\[.*?\\])', text, re.DOTALL | re.I)
+        if not match:
+            return []
+        try:
+            value = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(value, list):
+            return []
+        options = []
+        for item in value[:4]:
+            if isinstance(item, dict) and isinstance(item.get('tool'), str) and isinstance(item.get('input'), dict):
+                options.append({'tool': item['tool'].lower(), 'input': item['input']})
+        return options
 
     def _parse_response(self, text: str) -> tuple[str, dict, str]:
         """
