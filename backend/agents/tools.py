@@ -139,6 +139,26 @@ class AgentResult:
     run_id:      str
     quality:     float = 0.0
 
+class ExecutionLoopGuard:
+    """Detect repeated tool calls with identical inputs within one agent run."""
+
+    def __init__(self, repeat_window: int = 4) -> None:
+        self.repeat_window = max(2, repeat_window)
+        self._recent: list[str] = []
+
+    def is_repeat(self, tool_name: str, tool_input: dict) -> bool:
+        fingerprint = hashlib.sha256(
+            json.dumps(
+                [tool_name, tool_input], sort_keys=True, default=str
+            ).encode("utf-8")
+        ).hexdigest()
+        if fingerprint in self._recent[-self.repeat_window:]:
+            return True
+        self._recent.append(fingerprint)
+        self._recent = self._recent[-self.repeat_window:]
+        return False
+
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TOOL STATISTICS — learns which tools work best for each task
@@ -615,6 +635,7 @@ class JarvisAgent:
         t_start  = time.time()
         steps:   list[AgentStep] = []
         history: list[str]       = []
+        loop_guard = ExecutionLoopGuard()
         self._run_count += 1
 
         logger.info("Agent task started",
@@ -662,6 +683,18 @@ class JarvisAgent:
                     return result
                 history.append(f"Step {step_num}: Could not parse tool call. Raw: {raw[:100]}")
                 continue
+
+            if loop_guard.is_repeat(tool_name, tool_input):
+                history.append(
+                    f"Stopped: repeated tool call '{tool_name}' with identical input. "
+                    "The agent must change strategy or report the blocker."
+                )
+                logger.warning(
+                    "Agent stopped repeated tool call",
+                    extra={"tool": tool_name, "run_id": run_id},
+                )
+                metrics.increment("agent_repeated_tool_call")
+                break
 
             spec = TOOLS[tool_name]
 
