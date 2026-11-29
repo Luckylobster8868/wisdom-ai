@@ -34,12 +34,29 @@ CHAT INTEGRATION:
 """
 
 import os
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from backend.routers.device_control import require_device_control
 from pydantic import BaseModel
 from typing import Optional
 from backend.cognition.quantum_tasks import QuantumTaskEngine, QuantumJob
 
-router = APIRouter(prefix="/quantum", tags=["quantum"])
+_PUBLIC_QUANTUM_PATHS = {"/quantum/backends", "/quantum/tasks"}
+
+
+async def _quantum_owner_gate(
+    request: Request,
+    x_device_control_secret: str = Header(default="", alias="X-Device-Control-Secret"),
+) -> None:
+    if request.method == "GET" and request.url.path in _PUBLIC_QUANTUM_PATHS:
+        return
+    require_device_control(request, x_device_control_secret)
+
+
+router = APIRouter(
+    prefix="/quantum",
+    tags=["quantum"],
+    dependencies=[Depends(_quantum_owner_gate)],
+)
 
 # Singleton engine (initialised once, shared across requests)
 _engine: Optional[QuantumTaskEngine] = None
