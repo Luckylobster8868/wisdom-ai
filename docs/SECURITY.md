@@ -40,3 +40,10 @@ Regex-based prompt or code filters are not a security sandbox. Any tool that exe
 Agent tools marked `CONFIRM` now fail closed unless the caller explicitly enables confirmation. The current agent does not yet implement an interactive approval handshake, so those tools are unavailable by default.
 
 The `execute_python` tool is marked restricted and disabled. Its current implementation uses regex filtering plus a subprocess timeout; that is not an OS-level sandbox and must not be treated as one. Re-enable it only after implementing isolated execution (separate container or equivalent), resource limits, filesystem/network isolation, and secret removal.
+
+## Memory durability and privacy status
+
+- The per-user session memory currently defaults to `/tmp/wisdom_sessions`. On ephemeral hosts (including typical free web-service instances), this is not durable across restarts or redeploys. Configure a persistent volume or implement a real shared database before promising cross-restart memory.
+- HippoRAG currently supports local ChromaDB persistence and an in-process dictionary fallback. Supabase selection was disabled in this class because its read/write operations were not implemented; configuring Supabase credentials must not be mistaken for cloud persistence.
+- Session memory stores inferred profile fields and recent conversation-derived details as plaintext JSON. Treat the storage directory as sensitive, restrict filesystem access, define retention/deletion controls, and obtain appropriate user consent before production use.
+- The graph index in HippoRAG is currently in process memory; it is not reconstructed from ChromaDB on startup. Graph expansion therefore does not yet provide durable cross-restart relationships.
