@@ -55,7 +55,7 @@ app.add_middleware(
     allow_origins=cfg.app.cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Admin-Secret"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Admin-Secret", "X-Kill-Secret"],
 )
 
 @app.middleware("http")
