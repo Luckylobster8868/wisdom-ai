@@ -32,7 +32,7 @@ Run:
 Prints a public URL — add to Render as DEVICE_AGENT_URL
 """
 
-import os, sys, json, time, base64, subprocess, platform, threading, shutil, tempfile, re, difflib
+import os, sys, json, time, base64, subprocess, platform, threading, shutil, tempfile, re, difflib, hmac
 from typing import Optional, List, Dict, Any
 from fastapi import FastAPI, HTTPException, Header, Request
 
@@ -85,7 +85,7 @@ except ImportError:
     PYPERCLIP_OK = False
 
 # ── Config ────────────────────────────────────────────────────
-SECRET_KEY   = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
+SECRET_KEY   = os.getenv("WISDOM_AGENT_SECRET", "").strip()
 PLATFORM     = platform.system()   # Windows / Darwin / Linux
 FRONTEND_URL = os.getenv("WISDOM_FRONTEND_URL", "https://wisdom-ai-99q1.onrender.com")
 BACKEND_URL  = os.getenv("WISDOM_BACKEND_URL",  "https://wisdom-ai-99q1.onrender.com")
@@ -872,8 +872,10 @@ class VisionActRequest(BaseModel):
 # SECURITY
 # ══════════════════════════════════════════════════════════════
 
-def verify_secret(x_secret: str = Header(None)):
-    if x_secret != SECRET_KEY:
+def verify_secret(x_secret: str = Header(default="")):
+    if not SECRET_KEY:
+        raise HTTPException(status_code=503, detail="Device-agent authentication is not configured")
+    if not x_secret or not hmac.compare_digest(x_secret, SECRET_KEY):
         raise HTTPException(status_code=403, detail="Invalid secret key")
 
 
@@ -5174,7 +5176,7 @@ def start_ngrok():
         print(f"\n{'='*60}")
         print(f"  WISDOM Jarvis Agent is ONLINE!")
         print(f"  Public URL : {url}")
-        print(f"  Secret key : {SECRET_KEY}")
+        print("  Secret key : configured via WISDOM_AGENT_SECRET")
         print(f"  Capabilities: gui, files, code, monitor, phone")
         print(f"{'='*60}\n")
         # Push URL to live backend instantly — no Render redeploy needed
