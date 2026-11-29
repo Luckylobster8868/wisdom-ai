@@ -56,11 +56,12 @@ import asyncio
 import httpx
 from typing import AsyncGenerator
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Header, Request
 from fastapi.responses import StreamingResponse
 
 from backend.models.schemas import ChatRequest
 from monitoring.logger import get_logger
+from backend.routers.device_control import require_device_control
 
 logger = get_logger("wisdom.stream")
 router = APIRouter()
@@ -206,11 +207,17 @@ async def _simulate_stream(text: str, chunk_size: int = 6) -> AsyncGenerator[str
 # ── Main streaming endpoint ───────────────────────────────────────────────────
 
 @router.post("/chat/stream")
-async def stream_chat(body: ChatRequest, request: Request):
+async def stream_chat(
+    body: ChatRequest,
+    request: Request,
+    x_device_control_secret: str = Header(default="", alias="X-Device-Control-Secret"),
+):
     """
     Streaming version of /chat. Returns SSE events.
     Supports all ChatRequest fields including deep_mode, agent_mode, images.
     """
+    if body.agent_mode:
+        require_device_control(request, x_device_control_secret)
     pipeline  = request.app.state.pipeline
     t_start   = time.time()
 
