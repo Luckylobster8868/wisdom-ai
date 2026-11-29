@@ -233,6 +233,7 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.assertIn("credentials:\"same-origin\"", frontend)
         self.assertIn("DEVICE_CONTROL_KEY", frontend)
         self.assertIn("if(!(await ensureDeviceControlSession()))", frontend)
+        self.assertIn("No computer action was sent", frontend)
         self.assertNotIn("mysecret123", frontend)
         self.assertNotIn("device-secret-for-ci", frontend)
 
