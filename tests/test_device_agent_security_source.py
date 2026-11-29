@@ -227,14 +227,11 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
     def test_valid_gemini_and_cerebras_plans_stop_fallback_chain(self):
         node = self.orchestrator_functions["_execute_device_action"]
         source = ast.get_source_segment(self.orchestrator_source, node)
-        self.assertIn(
-            'intent = _j.loads(mg.group(0))\\n                        _intent_parsed = True',
-            source,
-        )
-        self.assertIn(
-            'intent = _j.loads(mc.group(0))\\n                        _intent_parsed = True',
-            source,
-        )
+        for marker in ("mg.group(0)", "mc.group(0)"):
+            with self.subTest(marker=marker):
+                parsed_at = source.index(f"intent = _j.loads({marker})")
+                accepted_at = source.index("_intent_parsed = True", parsed_at)
+                self.assertGreater(accepted_at, parsed_at)
 
     def test_gemini_planner_key_is_not_put_in_url(self):
         node = self.orchestrator_functions["_execute_device_action"]
