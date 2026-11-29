@@ -1,5 +1,6 @@
 import os
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -15,6 +16,12 @@ from backend.routers.device_control import (
 )
 from backend.routers.chat import router as chat_router
 from backend.routers.stream import router as stream_router
+from backend.models.schemas import ChatResponse, ResponseStatus
+
+
+class _PipelineStub:
+    async def process(self, body):
+        return ChatResponse(status=ResponseStatus.OK, response="owner-authorized")
 
 
 class DeviceControlAuthTests(unittest.TestCase):
@@ -31,6 +38,7 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.app.include_router(device_control_router)
         self.app.include_router(chat_router)
         self.app.include_router(stream_router)
+        self.app.state.pipeline = _PipelineStub()
         self.client = TestClient(self.app)
 
     def tearDown(self):
@@ -56,6 +64,19 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.assertIn("httponly", cookie)
         self.assertIn("samesite=strict", cookie)
         self.assertTrue(self.client.get("/device/session").json()["active"])
+
+    def test_authenticated_browser_session_can_use_agent_mode(self):
+        login = self.client.post(
+            "/device/session",
+            json={"key": "owner-control-key-for-ci"},
+        )
+        self.assertEqual(login.status_code, 200)
+        response = self.client.post(
+            "/chat",
+            json={"message": "open Chrome", "agent_mode": True},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["response"], "owner-authorized")
 
     def test_invalid_or_missing_owner_key_cannot_create_session(self):
         bad = self.client.post("/device/session", json={"key": "wrong"})
@@ -87,6 +108,13 @@ class DeviceControlAuthTests(unittest.TestCase):
             json={"message": "open Chrome", "agent_mode": True},
         )
         self.assertEqual(response.status_code, 403, response.text)
+
+    def test_frontend_uses_owner_session_and_never_embeds_device_secret(self):
+        frontend = (Path(__file__).resolve().parents[1] / "frontend" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("ensureDeviceControlSession", frontend)
+        self.assertIn("credentials:\"same-origin\"", frontend)
+        self.assertIn("DEVICE_CONTROL_KEY", frontend)
+        self.assertNotIn("WISDOM_AGENT_SECRET", frontend)
 
     def test_stream_chat_cannot_request_device_actions_without_owner_session(self):
         response = self.client.post(
