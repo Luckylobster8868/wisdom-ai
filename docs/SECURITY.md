@@ -140,3 +140,9 @@ Do not reuse `ADMIN_SECRET`, provider API keys, or a personal password.
 ## Shared knowledge and memory mutation
 
 - `POST /ingest` and `GET /memory/count` require the owner session. Anonymous document ingestion could poison the shared knowledge base and episodic memory; public count inspection could reveal activity in the personal assistant.
+
+
+## Quantum job operations
+
+- Quantum job submission, cancellation, status, results and job listings require the owner session. Public access is limited to static backend/task metadata.
+- This prevents anonymous users from consuming configured quantum-provider resources or inspecting the owner's job history/results.
