@@ -723,7 +723,21 @@ def _floating_orb_run_main_thread():
         logger.info(f"Always-on listener ready. Noise floor: {_noise_profile['floor']:.4f} "
                     f"| Voice threshold: {_noise_profile['floor']*3.5:.4f}")
 
-        threading.Thread(target=lambda: _orb_speak("Ready. Say Hey Wisdom."), daemon=True).start()
+        owner_voice_ready = False
+        try:
+            owner_voice_ready = bool(
+                _voice_biometrics
+                and getattr(_voice_biometrics, "RESEMBLYZER_OK", False)
+                and any(p.get("role") == "owner" for p in _voice_biometrics.list_profiles())
+            )
+        except Exception as exc:
+            logger.warning("Could not inspect owner voice enrollment: %s", exc)
+        startup_message = (
+            "Ready. Say Hey Wisdom."
+            if owner_voice_ready
+            else "Voice commands are locked. Install voice dependencies and enroll an owner profile."
+        )
+        threading.Thread(target=lambda: _orb_speak(startup_message), daemon=True).start()
 
         WAKE_WORDS = [
             "hey wisdom","wisdom","hey vision","hay wisdom","a wisdom",
