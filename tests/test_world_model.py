@@ -50,6 +50,44 @@ class TemporalWorldModelTests(unittest.TestCase):
         self.assertIn("TEMPORAL WORLD MODEL", context)
         self.assertIn("fastapi", context)
 
+    def test_reasoning_distinguishes_changes_from_explicit_causality(self):
+        facts = [
+            Fact(
+                subject="service", predicate="status", obj="healthy",
+                timestamp="2026-11-28T10:00:00+00:00",
+            ),
+            Fact(
+                subject="service", predicate="status", obj="degraded",
+                timestamp="2026-11-29T10:00:00+00:00",
+            ),
+            Fact(
+                subject="memory_leak", predicate="causes", obj="service_degradation",
+                source="user_message",
+                timestamp="2026-11-29T11:00:00+00:00",
+            ),
+        ]
+        self.model.record_facts(facts, user_id="owner", session_id="s1")
+
+        context = self.model.reasoning_context_for_text(
+            "Explain the service status and memory leak", user_id="owner"
+        )
+
+        self.assertIn("healthy -> degraded", context)
+        self.assertIn("not proof of causation", context)
+        self.assertIn("memory_leak --[causes]--> service_degradation", context)
+
+    def test_reasoning_context_does_not_leak_other_users(self):
+        private_fact = Fact(
+            subject="project", predicate="causes", obj="secret_outage",
+            timestamp="2026-11-29T10:00:00+00:00",
+        )
+        self.model.record_facts([private_fact], user_id="user-a", session_id="s1")
+
+        self.assertEqual(
+            self.model.reasoning_context_for_text("project outage", user_id="user-b"),
+            "",
+        )
+
     def test_anonymous_facts_are_not_persisted(self):
         fact = Fact(subject="user", predicate="prefers", obj="python")
         self.assertEqual(
