@@ -3157,11 +3157,14 @@ class SentientPipelineV2:
             if gemini_key:
                 try:
                     _gmodel = cfg.providers.gemini_default_model
-                    _gurl   = f"https://generativelanguage.googleapis.com/v1beta/models/{_gmodel}:generateContent?key={gemini_key}"
-                    rg = await _device_post(_gurl,
+                    _gurl = f"https://generativelanguage.googleapis.com/v1beta/models/{_gmodel}:generateContent"
+                    rg = await _device_post(
+                        _gurl,
                         json={"contents": [{"parts": [{"text": plan_prompt}]}],
                               "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2000}},
-                        timeout=20)
+                        headers={"x-goog-api-key": gemini_key, "Content-Type": "application/json"},
+                        timeout=20,
+                    )
                     rg.raise_for_status()
                     raw_g = rg.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                     mg = _r.search(r"\{.*\}", raw_g, _r.DOTALL)
