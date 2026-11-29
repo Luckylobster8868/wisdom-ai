@@ -17,14 +17,40 @@ import json
 import base64
 from typing import Optional, List
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from backend.routers.device_control import require_device_control
 from pydantic import BaseModel, Field
 
 from monitoring.logger import get_logger
 
 logger = get_logger("sentient.images_router")
-router = APIRouter(prefix="/images", tags=["images"])
+
+_PUBLIC_IMAGE_PATHS = {
+    "/images/styles",
+    "/images/images/providers",
+    "/images/canva_sizes",
+    "/images/themes",
+}
+
+
+async def _image_owner_gate(
+    request: Request,
+    x_device_control_secret: str = Header(default="", alias="X-Device-Control-Secret"),
+) -> None:
+    path = request.url.path
+    public_metadata = path in _PUBLIC_IMAGE_PATHS or (
+        request.method == "GET" and path.startswith("/images/themes/")
+    )
+    if public_metadata:
+        return
+    require_device_control(request, x_device_control_secret)
+
+
+router = APIRouter(
+    prefix="/images",
+    tags=["images"],
+    dependencies=[Depends(_image_owner_gate)],
+)
 
 
 # -- Request/Response models --------------------------------------------------
