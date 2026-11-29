@@ -19,10 +19,10 @@ if not exist "%AGENT%" (
     exit /b 1
 )
 
-:: Find a usable Python launcher before changing any user settings.
+:: Find Python and create an isolated environment beside this checkout.
 where py >nul 2>&1
 if %errorlevel%==0 (
-    set "PYTHON_CMD=py -3"
+    py -3 -m venv "%PROJECT%.venv"
 ) else (
     where python >nul 2>&1
     if errorlevel 1 (
@@ -31,16 +31,32 @@ if %errorlevel%==0 (
         pause
         exit /b 1
     )
-    set "PYTHON_CMD=python"
+    python -m venv "%PROJECT%.venv"
+)
+if errorlevel 1 (
+    echo  ERROR: Could not create the local Python environment.
+    pause
+    exit /b 1
 )
 
-:: Create a launcher that always uses this checkout's actual directory.
-echo  [1/4] Creating portable launcher...
+if not exist "%PROJECT%requirements-device.txt" (
+    echo  ERROR: requirements-device.txt is missing.
+    pause
+    exit /b 1
+)
+echo  [1/4] Installing device-agent dependencies...
+"%PROJECT%.venv\Scripts\python.exe" -m pip install --upgrade pip
+if errorlevel 1 goto :install_error
+"%PROJECT%.venv\Scripts\python.exe" -m pip install -r "%PROJECT%requirements-device.txt"
+if errorlevel 1 goto :install_error
+
+:: Create a launcher that always uses this checkout's isolated environment.
+echo  Creating portable launcher...
 (
     echo @echo off
     echo setlocal
     echo cd /d "%%~dp0"
-    echo %PYTHON_CMD% "%%~dp0wisdom_agent.py"
+    echo "%%~dp0.venv\Scripts\python.exe" "%%~dp0wisdom_agent.py"
 ) > "%LAUNCHER%"
 if errorlevel 1 (
     echo  ERROR: Could not create "%LAUNCHER%".
@@ -71,13 +87,18 @@ if errorlevel 1 (
 
 :: Start now. The launcher stays attached to the agent process for logs.
 echo  [4/4] Starting Wisdom Agent...
-start "WisdomAgent" /min "%ComSpec%" /c ""%LAUNCHER%""
+start "WisdomAgent" /min "%LAUNCHER%"
 echo.
 echo  Setup finished. Check the agent window or Task Manager.
 echo  Agent URL: http://127.0.0.1:8765
 echo.
 pause
 exit /b 0
+
+:install_error
+echo  ERROR: Dependency installation failed. Check the output above.
+pause
+exit /b 1
 
 :registry_error
 echo  ERROR: Could not register the per-user URL protocol.
