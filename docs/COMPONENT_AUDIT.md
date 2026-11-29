@@ -114,3 +114,10 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 - The full proposed plan is validated before the first action: no more than 25 steps, known device target, phone only when the user explicitly mentions phone/mobile, action name present in the live manifest, params must be an object, retries clamped to 1–3 and inter-step delay clamped to 0–10 seconds.
 - This does not impose a new blanket approval layer on valid owner-requested actions. It prevents stale/invented tool names and malformed plans from being dispatched.
 - Current tests verify source-level invariants. A live request through the backend to a running Windows/Omarchy agent remains untested.
+
+
+## Public health endpoint and runtime capability reporting
+
+- The unauthenticated root health route now returns only service status, platform and the authenticated capability-manifest route. It no longer returns process names, detailed capability lists or ADB state.
+- The authenticated capability manifest distinguishes actual optional dependency readiness: camera capture (OpenCV), screen capture (MSS), object detection (YOLO + NumPy), vision provider key presence, and Resemblyzer availability. A module import alone is no longer reported as proof that the capability is usable.
+- This remains a dependency/readiness report, not a substitute for exercising a real camera, microphone, screen or Android device.
