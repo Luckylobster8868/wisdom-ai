@@ -4726,6 +4726,7 @@ const CONN_SETUP = {
 };
 
 async function connOpen(){
+  if(!(await ensureDeviceControlSession())) return;
   document.getElementById("connPanel").classList.add("open");
   document.getElementById("connOverlay").classList.add("open");
   await connLoadStatus();
