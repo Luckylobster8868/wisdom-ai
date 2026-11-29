@@ -139,7 +139,7 @@ class DeviceControlAuthTests(unittest.TestCase):
     def test_shared_document_ingest_and_memory_counts_require_owner_session(self):
         ingest = self.client.post(
             "/ingest",
-            json={"content": "poisoned public knowledge", "source": "anonymous", "title": "bad"},
+            json={"content": "This is a sufficiently long document payload that would poison the shared knowledge base if anonymous ingestion were allowed.", "source": "anonymous", "title": "bad"},
         )
         self.assertEqual(ingest.status_code, 403, ingest.text)
         count = self.client.get("/memory/count")
