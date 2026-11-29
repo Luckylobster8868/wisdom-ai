@@ -1,0 +1,79 @@
+import ast
+import unittest
+from pathlib import Path
+
+
+AGENT_PATH = Path(__file__).resolve().parents[1] / "wisdom_agent.py"
+
+
+class DeviceAgentSecuritySourceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = AGENT_PATH.read_text(encoding="utf-8")
+        cls.tree = ast.parse(cls.source, filename=str(AGENT_PATH))
+        cls.functions = {
+            node.name: node
+            for node in ast.walk(cls.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+
+    def test_device_agent_source_compiles(self):
+        self.assertIsNotNone(self.tree)
+
+    def test_sensitive_voice_and_vision_routes_require_shared_secret(self):
+        protected = {
+            "enroll_voice_endpoint",
+            "list_voice_profiles",
+            "delete_voice_profile",
+            "vision_start",
+            "vision_stop",
+            "vision_query",
+            "vision_context",
+        }
+        for name in protected:
+            with self.subTest(route=name):
+                node = self.functions[name]
+                calls = {
+                    call.func.id
+                    for call in ast.walk(node)
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                }
+                self.assertIn("verify_secret", calls)
+
+    def test_vision_is_not_started_automatically_on_agent_boot(self):
+        loader = self.functions["_load_wisdom_modules"]
+        calls = [
+            call
+            for call in ast.walk(loader)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "start"
+        ]
+        self.assertEqual(calls, [])
+
+    def test_server_binds_to_configured_loopback_default(self):
+        host_assignment = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "AGENT_HOST"
+                    for target in node.targets)
+        )
+        self.assertIsInstance(host_assignment.value, ast.Call)
+        self.assertEqual(ast.literal_eval(host_assignment.value.args[1]), "127.0.0.1")
+
+        server_calls = [
+            node for node in ast.walk(self.tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "uvicorn"
+        ]
+        self.assertTrue(server_calls)
+        host_keywords = [kw.value.id for call in server_calls for kw in call.keywords
+                         if kw.arg == "host" and isinstance(kw.value, ast.Name)]
+        self.assertIn("AGENT_HOST", host_keywords)
+
+
+if __name__ == "__main__":
+    unittest.main()
