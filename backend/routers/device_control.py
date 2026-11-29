@@ -109,12 +109,15 @@ async def device_control_session_status(request: Request) -> dict:
 
 
 @router.delete("/device/session")
-async def destroy_device_control_session(response: Response) -> dict:
+async def destroy_device_control_session(
+    request: Request,
+    response: Response,
+) -> dict:
     response.delete_cookie(
         key=DEVICE_CONTROL_COOKIE,
         path="/",
         httponly=True,
-        secure=True,
+        secure=request.url.scheme == "https",
         samesite="strict",
     )
     return {"authenticated": False}
