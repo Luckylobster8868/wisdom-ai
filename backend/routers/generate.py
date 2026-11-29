@@ -5,7 +5,8 @@ Add to backend/main.py:
     app.include_router(generate_router)
 """
 import os, io, re, json, zipfile, time
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Header, Request
+from backend.routers.device_control import require_device_control
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
 import httpx
@@ -13,7 +14,14 @@ from monitoring.logger import get_logger
 
 logger = get_logger("wisdom.router.generate")
 
-router = APIRouter()
+async def _owner_gate(
+    request: Request,
+    x_device_control_secret: str = Header(default="", alias="X-Device-Control-Secret"),
+) -> None:
+    require_device_control(request, x_device_control_secret)
+
+
+router = APIRouter(dependencies=[Depends(_owner_gate)])
 
 class ProjectRequest(BaseModel):
     description: str
