@@ -179,7 +179,10 @@ class ProvidersConfig:
 
     # Teacher-student pipeline settings
     # Save every API response as potential training data
-    teacher_pipeline_enabled: bool  = _bool("TEACHER_PIPELINE_ENABLED", "true")
+    # Saving prompts and model responses can capture personal or confidential
+    # data. Keep collection opt-in; enable only after informing users and
+    # configuring an appropriate retention/access policy.
+    teacher_pipeline_enabled: bool  = _bool("TEACHER_PIPELINE_ENABLED", "false")
     # Minimum quality score (0-10) to include response in training data
     teacher_quality_threshold: float = _float("TEACHER_QUALITY_THRESHOLD", str(Limits.TEACHER_QUALITY_MIN))
     # When own model reaches this score → start using it instead of APIs
