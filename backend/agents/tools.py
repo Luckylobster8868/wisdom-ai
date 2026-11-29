@@ -59,6 +59,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from backend.agents.loop_guard import ExecutionLoopGuard
+
 import requests
 
 from backend.config import cfg, Limits
@@ -138,27 +140,6 @@ class AgentResult:
     total_steps: int
     run_id:      str
     quality:     float = 0.0
-
-class ExecutionLoopGuard:
-    """Detect repeated tool calls with identical inputs within one agent run."""
-
-    def __init__(self, repeat_window: int = 4) -> None:
-        self.repeat_window = max(2, repeat_window)
-        self._recent: list[str] = []
-
-    def is_repeat(self, tool_name: str, tool_input: dict) -> bool:
-        fingerprint = hashlib.sha256(
-            json.dumps(
-                [tool_name, tool_input], sort_keys=True, default=str
-            ).encode("utf-8")
-        ).hexdigest()
-        if fingerprint in self._recent[-self.repeat_window:]:
-            return True
-        self._recent.append(fingerprint)
-        self._recent = self._recent[-self.repeat_window:]
-        return False
-
-
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TOOL STATISTICS — learns which tools work best for each task
