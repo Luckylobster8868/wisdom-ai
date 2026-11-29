@@ -123,3 +123,9 @@ Do not reuse `ADMIN_SECRET`, provider API keys, or a personal password.
 - Account-backed connector operations (GitHub, Notion, Telegram, Discord, Spotify, Google, Microsoft, Vercel, Figma, Todoist, Linear, Canva, Airtable, Slack, Stripe, Supabase, Reddit, and similar integrations) require the owner device-control session.
 - Connector status and OAuth initiation are owner-gated. The connector catalog and explicitly public-data lookups (weather/news/Wikipedia/market data, etc.) remain public and do not use connected personal-account credentials.
 - The frontend authenticates before opening the connected-integrations panel. This prevents anonymous API callers from using tokens configured on the backend to read private account data or send messages/deployments on the owner's behalf.
+
+
+## Provider-backed image operations
+
+- Image generation, editing, style transfer, upscale, design generation and theme rendering require the owner session because they can consume configured provider credits or expose uploaded images to connected services.
+- Static image style/theme metadata remains public. The frontend requests owner login before generating or upscaling images.
