@@ -1814,6 +1814,9 @@ Return ONLY this JSON, nothing before or after:
         and here is specifically what was wrong with your first attempt."
         This is how it improves over time toward matching API quality.
         """
+        if not cfg.providers.teacher_pipeline_enabled:
+            return
+
         import json as _json, hashlib, time as _time
         from pathlib import Path
 
