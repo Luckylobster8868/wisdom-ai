@@ -123,6 +123,13 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertNotIn("popitem", calls)
         self.assertIn('_pkce_state.pop(state, "")', self.canva_source)
 
+    def test_public_health_endpoint_does_not_disclose_process_list(self):
+        node = self.functions["health"]
+        source = ast.get_source_segment(self.source, node)
+        self.assertNotIn("_running_procs", source)
+        self.assertNotIn("adb(", source)
+        self.assertIn("capabilities_endpoint", source)
+
     def test_local_device_exposes_authenticated_capability_manifest(self):
         node = self.functions["get_capabilities"]
         calls = {
