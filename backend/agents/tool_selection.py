@@ -26,7 +26,7 @@ def build_tool_candidates(
         overlap = len(task_words & words)
         benefit = min(1.0, overlap / max(1, min(len(task_words), 8)))
         permission = getattr(spec.permission, "value", str(spec.permission))
-        risk = {"safe": 0.10, "confirm": 0.55, "restricted": 0.95}.get(permission, 0.75)
+        risk = {"safe": 0.10, "confirm": 0.8, "restricted": 0.95}.get(permission, 0.75)
         record = stats.get(name, {})
         calls = int(record.get("calls", 0) or 0)
         average_ms = (float(record.get("ms_total", 0)) / calls) if calls else None
