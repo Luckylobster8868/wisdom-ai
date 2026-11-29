@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import os
 import re
+import hashlib
 import json
 import time
 from dataclasses import dataclass, field, asdict
@@ -262,5 +263,5 @@ class SessionMemoryStore:
     # ── Internal ──────────────────────────────────────────────────────────────
 
     def _path(self, user_id: str) -> str:
-        safe = re.sub(r"[^a-zA-Z0-9_\-]", "_", user_id)[:64]
-        return os.path.join(_DIR, f"{safe}.json")
+        identity = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:24]
+        return os.path.join(_DIR, f"{identity}.json")
