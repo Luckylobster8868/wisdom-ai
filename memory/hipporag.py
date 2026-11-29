@@ -69,18 +69,16 @@ class HippoRAG:
         logger.info("HippoRAG ready", extra={"backend": self._backend})
 
     def _init(self):
-        # Try Supabase first if configured
+        # Supabase is not a working storage backend in this class yet:
+        # store()/retrieve() have no Supabase implementation. Selecting it
+        # here previously reported success while silently persisting nothing.
         if cfg.memory.use_supabase:
-            try:
-                from supabase import create_client
-                self._supabase = create_client(cfg.memory.supabase_url, cfg.memory.supabase_key)
-                self._backend  = "supabase"
-                logger.info("Memory using Supabase")
-                return
-            except Exception as e:
-                logger.warning(f"Supabase failed, falling back to chromadb: {e}")
+            logger.warning(
+                "SUPABASE_URL/KEY are configured, but HippoRAG Supabase "
+                "persistence is not implemented; using local ChromaDB instead."
+            )
 
-        # ChromaDB fallback
+        # ChromaDB backend (local persistent storage)
         try:
             import chromadb
             Path(cfg.memory.chromadb_path).mkdir(parents=True, exist_ok=True)
