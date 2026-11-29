@@ -2,7 +2,7 @@
 
 **Scope:** source inspection of the current `wisdom/foundation-audit` branch, including one-time HUD pairing, owner voice-command verification, and Linux user-service setup.
 
-**Important:** This is a source-level audit, not a claim that the laptop agent was installed or exercised on a real Windows/Linux machine. The latest CI run passed 63 unit tests; those tests do not establish that the device agent, GUI automation, camera, microphone, ADB, ngrok tunnel, or deployment work end to end.
+**Important:** This is a source-level audit, not a claim that the laptop agent was installed or exercised on a real Windows/Linux machine. The latest completed CI run passed 64 unit tests; those tests do not establish that the device agent, GUI automation, camera, microphone, ADB, ngrok tunnel, or deployment work end to end.
 
 ## Findings
 
