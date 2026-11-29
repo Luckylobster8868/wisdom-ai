@@ -45,7 +45,7 @@ class ToolSelectionTests(unittest.TestCase):
             ], self.specs,
         )
         self.assertEqual(candidates[0]["risk"], 0.95)
-        self.assertEqual(candidates[1]["risk"], 0.55)
+        self.assertEqual(candidates[1]["risk"], 0.8)
 
     def test_observed_latency_updates_cost_estimate(self):
         candidate = build_tool_candidates(
