@@ -284,8 +284,8 @@ def verify(
     """
     Verify the speaker from audio bytes.
 
-    If resemblyzer is not installed → returns authorized=True (fail open).
-    If no profiles enrolled → returns authorized=True (bypass until enrolled).
+    If resemblyzer is unavailable or no profiles are enrolled → deny access.
+    Voice biometrics must never grant access when verification is unavailable.
     If speaker matches a profile → returns their name and role.
     If speaker is blocked → returns authorized=False.
     If speaker is unknown → returns authorized=False.
@@ -298,15 +298,27 @@ def verify(
     Returns:
         VerificationResult
     """
-    # Fail open if biometrics not available
+    # Authentication must fail closed when the verifier or enrollment data
+    # is unavailable. A missing optional dependency is not proof of identity.
     if not RESEMBLYZER_OK:
-        return VerificationResult(True, reason="resemblyzer not installed — open access")
+        logger.warning("Voice verification denied: resemblyzer is not installed")
+        return VerificationResult(
+            False,
+            reason="voice verification unavailable — install resemblyzer and enroll an authorized profile",
+        )
 
-    profiles = get_all_profiles()
+    try:
+        profiles = get_all_profiles()
+    except Exception as exc:
+        logger.error(f"Voice profile lookup failed: {exc}")
+        return VerificationResult(False, reason="voice profile lookup failed")
 
-    # No profiles enrolled yet — fail open with a warning
     if not profiles:
-        return VerificationResult(True, reason="no profiles enrolled — open access")
+        logger.warning("Voice verification denied: no voice profiles are enrolled")
+        return VerificationResult(
+            False,
+            reason="no voice profiles enrolled — enroll an authorized speaker before using voice authentication",
+        )
 
     # Extract embedding from incoming audio
     embedding = extract_embedding(audio_bytes, sample_rate)
