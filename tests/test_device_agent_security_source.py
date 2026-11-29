@@ -162,11 +162,11 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
 
         def implemented_actions(source):
             names = set(re.findall(
-                r"(?:if|elif)\\s+action\\s*==\\s*['\\\"]([^'\\\"]+)['\\\"]",
+                r"""(?:if|elif)\s+action\s*==\s*["']([^"']+)["']""",
                 source,
             ))
-            for group in re.findall(r"action\\s+in\\s*\\(([^)]*)\\)", source):
-                names.update(re.findall(r"['\\\"]([^'\\\"]+)['\\\"]", group))
+            for group in re.findall(r"""action\s+in\s*\(([^)]*)\)""", source):
+                names.update(re.findall(r"""["']([^"']+)["']""", group))
             return names
 
         self.assertEqual(implemented_actions(laptop_source),
