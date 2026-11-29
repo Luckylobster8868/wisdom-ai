@@ -2712,7 +2712,7 @@ class SentientPipelineV2:
         t0 = time.time()
         lr = self.learner.learn_from_interaction(
             user_message=request.message, ai_response=final_response,
-            domain=str(domain), user_id=request.user_id,
+            domain=str(domain), user_id=memory_user_id,
             session_id=request.session_id, verified=verified,
         )
         timings["learning"] = int((time.time() - t0) * 1000)
