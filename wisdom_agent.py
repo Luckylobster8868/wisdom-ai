@@ -5037,8 +5037,13 @@ def auto_register_backend(url: str):
     """
     import urllib.request, json as _json
 
-    backend_url = os.getenv("BACKEND_URL", "").strip().rstrip("/")
-    secret      = os.getenv("WISDOM_AGENT_SECRET", "").strip()
+    # The local .env loader maps WISDOM_BACKEND_URL into BACKEND_URL.
+    # Prefer an explicit BACKEND_URL override, then the documented setting.
+    backend_url = (
+        os.getenv("BACKEND_URL", "").strip().rstrip("/")
+        or BACKEND_URL.strip().rstrip("/")
+    )
+    secret = os.getenv("WISDOM_AGENT_SECRET", "").strip()
 
     if not secret:
         print("  ⚠  WISDOM_AGENT_SECRET is not configured; agent registration skipped.")
