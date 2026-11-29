@@ -992,6 +992,36 @@ async function checkHealth(){
   }catch{dot.className="sdot off";dot.style.background="var(--red)";txt.textContent="offline";}
 }
 checkHealth(); setInterval(checkHealth,30000);
+async function ensureDeviceControlSession(){
+  try{
+    const status=await fetch(`${API}/device/session`,{credentials:"same-origin",signal:AbortSignal.timeout(6000)});
+    if(status.ok&&(await status.json()).active)return true;
+    const key=window.prompt("Owner authentication required. Enter your Wisdom DEVICE_CONTROL_KEY (not your agent secret):");
+    if(!key)return false;
+    const login=await fetch(`${API}/device/session`,{
+      method:"POST",credentials:"same-origin",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({key}),signal:AbortSignal.timeout(6000)
+    });
+    if(!login.ok){
+      const detail=await login.json().catch(()=>({}));
+      showToast(detail.detail||"Device-control login failed.");
+      return false;
+    }
+    showToast("Owner device session active for 8 hours.");
+    return true;
+  }catch(e){
+    showToast("Could not authenticate device control. Check the backend connection.");
+    return false;
+  }
+}
+async function logoutDeviceControl(){
+  try{
+    await fetch(`${API}/device/session`,{method:"DELETE",credentials:"same-origin"});
+    showToast("Device-control session ended.");
+  }catch{showToast("Could not end device-control session.");}
+}
+
 
 // ── DOMAIN ────────────────────────────────────────────────
 let forceSearchMode = false;
@@ -3918,7 +3948,12 @@ async function jSend(){
     if(fastAction.action === "set_volume")     _lastCmd = { type:"volume",     value: fastAction.params.delta||0, time: Date.now() };
     if(fastAction.action === "set_brightness") _lastCmd = { type:"brightness", value: fastAction.params.delta||0, time: Date.now() };
     try{
-      // Route through /chat with agent_mode — backend forwards to local agent via ngrok
+      // Device actions require a short-lived owner session; never send the long-lived agent secret to the browser.
+      if(!(await ensureDeviceControlSession())){
+        jSetStatus("ready");
+        _enterAlwaysOn();
+        return;
+      }
       const res = await fetch(`${API}/chat`, {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
@@ -3961,9 +3996,10 @@ jSend._full = async function(txt){
 
   const deviceKeywords = ["open ","launch ","run ","play ","type ","click ","search ","screenshot","youtube","spotify","chrome","firefox","notepad","terminal","cmd","browser","tab","window","volume","brightness","avaz","awaaz"];
   const isDeviceCmd = deviceKeywords.some(k => txt.toLowerCase().includes(k));
+  const deviceControlReady = isDeviceCmd ? await ensureDeviceControlSession() : false;
   const body = {
     message: txt, domain, user_id: "web-user",
-    session_id: sessionId, agent_mode: isDeviceCmd,
+    session_id: sessionId, agent_mode: isDeviceCmd && deviceControlReady,
     history: jHistory.slice(-14)
   };
 
