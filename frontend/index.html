@@ -1729,6 +1729,7 @@ function renderAIImages(container, imageResults, meta){
     editBtn.className   = "aigen-btn";
     editBtn.textContent = "⟳ Upscale 4x";
     editBtn.onclick = async () => {
+      if(!(await ensureDeviceControlSession())) return;
       editBtn.textContent = "Upscaling...";
       editBtn.disabled    = true;
       try {
@@ -2104,6 +2105,11 @@ async function sendMessage(){
   const _imgEditSignals = /\b(ghibli|anime|painting|watercolor|pencil|3d)\s*(mein|style|convert|karo|transform)\b/i;
 
   if(_imgGenSignals.test(txt)){
+    if(!(await ensureDeviceControlSession())){
+      loading=false;
+      btn.disabled=false;
+      return;
+    }
     addUser(txt);
     showTyping(false, txt);
 
