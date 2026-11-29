@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from backend.routers.device_control import (
@@ -78,7 +78,7 @@ class DeviceControlAuthTests(unittest.TestCase):
 
     def test_invalid_device_agent_secret_is_rejected(self):
         request = SimpleNamespace(cookies={})
-        with self.assertRaises(Exception):
+        with self.assertRaises(HTTPException):
             require_device_control(request, "wrong-secret")
 
     def test_public_chat_cannot_request_device_actions_without_owner_session(self):
