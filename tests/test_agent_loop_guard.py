@@ -1,6 +1,6 @@
 import unittest
 
-from backend.agents.tools import ExecutionLoopGuard
+from backend.agents.loop_guard import ExecutionLoopGuard
 
 
 class ExecutionLoopGuardTests(unittest.TestCase):
