@@ -135,3 +135,8 @@ Do not reuse `ADMIN_SECRET`, provider API keys, or a personal password.
 
 - The provider-backed `/generate/project` endpoint requires the owner device-control session so anonymous callers cannot consume the deployment's configured model-provider quota.
 - The frontend requests owner login before using the server-side ZIP generation fallback. Client-side ZIP creation from already-returned code remains local to the browser.
+
+
+## Shared knowledge and memory mutation
+
+- `POST /ingest` and `GET /memory/count` require the owner session. Anonymous document ingestion could poison the shared knowledge base and episodic memory; public count inspection could reveal activity in the personal assistant.
