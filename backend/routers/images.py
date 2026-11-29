@@ -17,7 +17,8 @@ import json
 import base64
 from typing import Optional, List
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
+from backend.routers.device_control import require_device_control
 from pydantic import BaseModel, Field
 
 from monitoring.logger import get_logger
@@ -533,7 +534,12 @@ class CanvaPushRequest(BaseModel):
 
 
 @router.post("/send_to_canva")
-async def send_to_canva(req: CanvaPushRequest):
+async def send_to_canva(
+    req: CanvaPushRequest,
+    request: Request,
+    x_device_control_secret: str = Header(default="", alias="X-Device-Control-Secret"),
+):
+    require_device_control(request, x_device_control_secret)
     """
     Push a generated image to Canva as an editable design.
     Returns an edit_url you can click to open directly in Canva.
