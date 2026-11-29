@@ -32,6 +32,7 @@ from backend.layers.layer4_symbolic import SymbolicVerifier
 from backend.layers.layer5_gating import ContextGate
 from backend.knowledge.knowledge_base import KnowledgeBase
 from backend.knowledge.belief_system import BeliefSystem
+from backend.knowledge.world_model import TemporalWorldModel
 from backend.knowledge.commonsense import CommonSenseKB
 from backend.reasoning.rule_learner import SafeRuleLearner
 from backend.cognition.self_model import SelfModel
@@ -1857,7 +1858,10 @@ class SentientPipelineV2:
         self.kb              = KnowledgeBase()
         self.beliefs         = BeliefSystem(self.kb)
         self.reasoner        = ReasoningEngine(self.kb)
-        self.learner         = RealTimeLearner(self.kb, self.beliefs, self.reasoner)
+        self.world_model     = TemporalWorldModel()
+        self.learner         = RealTimeLearner(
+            self.kb, self.beliefs, self.reasoner, world_model=self.world_model
+        )
         self.rule_learner    = SafeRuleLearner()
         self.reasoner.inject_learned_rules(self.rule_learner)
         self.commonsense     = CommonSenseKB()
@@ -2387,6 +2391,9 @@ class SentientPipelineV2:
         t0       = time.time()
         memories = self.memory.retrieve(enriched, top_k=cfg.memory.top_k, user_id=memory_user_id)
         mem_ctx  = self.memory.format_context(memories)
+        world_ctx = self.world_model.context_for_text(enriched, user_id=memory_user_id)
+        if world_ctx:
+            mem_ctx = f"{mem_ctx}\\n\\n{world_ctx}" if mem_ctx else world_ctx
         timings["episodic"] = int((time.time() - t0) * 1000)
 
         self_ctx = self.self_model.get_identity_context(str(domain), self.kb)
