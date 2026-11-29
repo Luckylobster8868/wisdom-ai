@@ -1045,6 +1045,7 @@ SUPPORTED_LAPTOP_ACTIONS = frozenset([
     "restart",
     "toggle_wifi",
     "toggle_bluetooth",
+    "toggle_mute",
     "get_network_info",
     "send_whatsapp",
     "send_email",
