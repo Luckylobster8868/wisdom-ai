@@ -271,6 +271,7 @@ class SecurityConfig:
     # Secrets for protected endpoints
     kill_secret:    str = os.getenv("KILL_SECRET", "")
     admin_secret:   str = os.getenv("ADMIN_SECRET", "")
+    openai_compat_api_key: str = os.getenv("OPENAI_COMPAT_API_KEY", "")
 
 
 @dataclass
