@@ -18,6 +18,7 @@ from backend.routers.chat import router as chat_router
 from backend.routers.stream import router as stream_router
 from backend.routers.agent_progress import router as agent_progress_router
 from backend.routers.images import router as images_router
+from backend.routers.generate import router as generate_router
 from backend.connectors import router as connectors_router
 from backend.models.schemas import ChatResponse, ResponseStatus
 
@@ -43,6 +44,7 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.app.include_router(stream_router)
         self.app.include_router(agent_progress_router)
         self.app.include_router(images_router)
+        self.app.include_router(generate_router)
         self.app.include_router(connectors_router, prefix="/connectors")
         self.app.state.pipeline = _PipelineStub()
         self.client = TestClient(self.app)
@@ -131,6 +133,13 @@ class DeviceControlAuthTests(unittest.TestCase):
     def test_public_connector_catalog_remains_available(self):
         response = self.client.get("/connectors/list")
         self.assertEqual(response.status_code, 200, response.text)
+
+    def test_server_project_generation_requires_owner_session(self):
+        response = self.client.post(
+            "/generate/project",
+            json={"description": "private project", "project_name": "private", "language": "python"},
+        )
+        self.assertEqual(response.status_code, 403, response.text)
 
     def test_provider_backed_image_generation_requires_owner_session(self):
         response = self.client.post(
