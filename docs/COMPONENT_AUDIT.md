@@ -121,3 +121,12 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 - The unauthenticated root health route now returns only service status, platform and the authenticated capability-manifest route. It no longer returns process names, detailed capability lists or ADB state.
 - The authenticated capability manifest distinguishes actual optional dependency readiness: camera capture (OpenCV), screen capture (MSS), object detection (YOLO + NumPy), vision provider key presence, and Resemblyzer availability. A module import alone is no longer reported as proof that the capability is usable.
 - This remains a dependency/readiness report, not a substitute for exercising a real camera, microphone, screen or Android device.
+
+
+## Linux / Omarchy local-agent installation
+
+- Added `WISDOM_AGENT_SETUP_LINUX.sh` for a per-user installation from the repository checkout.
+- Creates an isolated `.venv`, installs the minimal device requirements, prompts for the shared backend/device secret without echoing it, and stores config under `~/.config/wisdom-agent/agent.env` with mode 0600.
+- Installs a user-level `systemd` service with restart-on-failure and journald logs; imports the active desktop environment variables for display access.
+- No root privileges are required. The installer checks for a running systemd user session and validates Linux/Python prerequisites.
+- CI runs `bash -n` and unit tests for the installer. This is not a substitute for testing on the user's actual Omarchy/Wayland session; GUI automation may need desktop-specific permissions and APIs.
