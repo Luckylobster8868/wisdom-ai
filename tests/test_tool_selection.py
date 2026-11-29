@@ -37,6 +37,18 @@ class ToolSelectionTests(unittest.TestCase):
         )
         self.assertEqual(candidates, [])
 
+    def test_parser_handles_nested_json_inputs(self):
+        from backend.agents.tool_selection import parse_tool_options
+        options = parse_tool_options(
+            'THINK: inspect file\\nOPTIONS: [{"tool":"read_file","input":{"filepath":"a.txt","parts":[1,2]}}]'
+        )
+        self.assertEqual(options[0]["input"]["parts"], [1, 2])
+
+    def test_parser_ignores_malformed_and_unregistered_names_are_filtered_later(self):
+        from backend.agents.tool_selection import parse_tool_options
+        self.assertEqual(parse_tool_options("OPTIONS: [broken"), [])
+        self.assertEqual(parse_tool_options("FINAL: done"), [])
+
     def test_risk_comes_from_permission_not_model_output(self):
         candidates = build_tool_candidates(
             "execute Python code", [
