@@ -224,6 +224,15 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertIn("SUPPORTED_LAPTOP_ACTIONS", self.source)
         self.assertIn("SUPPORTED_PHONE_ACTIONS", self.source)
 
+    def test_device_planning_and_dispatch_use_async_http(self):
+        node = self.orchestrator_functions["_execute_device_action"]
+        source = ast.get_source_segment(self.orchestrator_source, node)
+        self.assertIn("async def _device_get", source)
+        self.assertIn("async def _device_post", source)
+        self.assertIn("await _device_get(", source)
+        self.assertIn("await _device_post(", source)
+        self.assertNotRegex(source, r"(?<!await )httpx\\.(?:get|post)\\(")
+
     def test_central_device_planner_uses_live_manifest_and_validates_before_execution(self):
         node = self.orchestrator_functions["_execute_device_action"]
         source = ast.get_source_segment(self.orchestrator_source, node)
