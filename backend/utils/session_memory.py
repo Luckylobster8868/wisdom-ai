@@ -5,8 +5,8 @@ Solves the #1 Render deployment problem: every redeploy wipes RAM,
 which means WISDOM forgets all user context, preferences, and ongoing
 conversations.
 
-This module writes a compact per-user memory file to disk (/tmp on Render,
-configurable) so that context survives restarts.
+This module writes compact per-user memory files to configurable local storage.
+For cloud restarts, mount a persistent volume and point SESSION_MEMORY_DIR to it.
 
 What it remembers per user:
   - Name, language preference, expertise level
@@ -27,7 +27,7 @@ Integration:
   a personalisation block into the prompt. Updates after each response.
 
 Storage:
-  JSON files at SESSION_MEMORY_DIR (default /tmp/wisdom_sessions/).
+  JSON files at SESSION_MEMORY_DIR (default ./data/sessions).
   Each user_id gets one file. Total size per user: ~4KB.
   Safe to lose — degrades gracefully to no personalisation.
 """
@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 
-_DIR = os.getenv("SESSION_MEMORY_DIR", "/tmp/wisdom_sessions")
+_DIR = os.getenv("SESSION_MEMORY_DIR", "./data/sessions")
 _MAX_AGE_DAYS = float(os.getenv("SESSION_MEMORY_MAX_AGE_DAYS", "30"))
 _MAX_AGE_S    = _MAX_AGE_DAYS * 86400
 
