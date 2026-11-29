@@ -277,6 +277,90 @@ class TemporalWorldModel:
                     resolved += db.execute("SELECT changes()").fetchone()[0]
         return resolved
 
+
+    def simulate_scenario(
+        self,
+        initiators: Iterable[str],
+        user_id: str,
+        max_depth: int = 3,
+        limit: int = 30,
+    ) -> dict:
+        """Trace hypothetical consequences through explicitly stored causal links.
+
+        This is a transparent graph traversal, not a learned physical simulator.
+        It never treats ordinary temporal co-occurrence as a causal edge.
+        """
+        starts = list(dict.fromkeys(
+            value.strip().lower() for value in initiators if value and value.strip()
+        ))
+        if not user_id or not starts:
+            return {"initiators": starts, "consequences": [], "assumptions": []}
+        depth_limit = max(1, min(int(max_depth), 5))
+        result_limit = max(1, min(int(limit), 100))
+        causal_predicates = (
+            "causes", "cause", "caused", "leads_to", "lead_to",
+            "resulted_in", "results_in", "triggered", "because_of",
+        )
+        placeholders = ",".join("?" for _ in causal_predicates)
+        with self._connect() as db:
+            rows = db.execute(
+                f"""SELECT subject, predicate, object, confidence, source, occurred_at
+                    FROM events
+                    WHERE user_id = ? AND
+                    (predicate IN ({placeholders}) OR predicate LIKE 'causes_%')
+                    ORDER BY occurred_at ASC""",
+                (user_id, *causal_predicates),
+            ).fetchall()
+
+        graph: dict[str, list[dict]] = {}
+        for row in rows:
+            edge = dict(row)
+            graph.setdefault(edge["subject"], []).append(edge)
+
+        # Each path is kept independently so alternative causal routes remain visible.
+        queue = [(start, [start], 1.0, []) for start in starts]
+        consequences = []
+        while queue and len(consequences) < result_limit:
+            node, path, confidence, evidence = queue.pop(0)
+            if len(evidence) >= depth_limit:
+                continue
+            for edge in graph.get(node, []):
+                target = edge["object"]
+                if target in path:
+                    continue
+                next_path = path + [target]
+                next_confidence = confidence * max(0.0, min(1.0, float(edge["confidence"])))
+                next_evidence = evidence + [{
+                    "subject": edge["subject"],
+                    "predicate": edge["predicate"],
+                    "object": target,
+                    "source": edge["source"],
+                    "observed_at": edge["occurred_at"],
+                    "confidence": edge["confidence"],
+                }]
+                consequences.append({
+                    "consequence": target,
+                    "path": next_path,
+                    "depth": len(next_evidence),
+                    "confidence": round(next_confidence, 4),
+                    "evidence": next_evidence,
+                    "interpretation": "hypothetical consequence if the initiating condition holds",
+                })
+                queue.append((target, next_path, next_confidence, next_evidence))
+                if len(consequences) >= result_limit:
+                    break
+
+        return {
+            "initiators": starts,
+            "consequences": consequences,
+            "assumptions": [
+                "Initiating conditions are hypothetical, not confirmed events.",
+                "Only explicitly stored causal predicates are traversed.",
+                "Edge confidence values are multiplied as a heuristic, not a calibrated probability.",
+                "Missing causal links mean unknown consequences, not proof of no effect.",
+            ],
+        }
+
     def prediction_metrics(self, user_id: str) -> dict:
         if not user_id:
             return {"correct":0,"incorrect":0,"expired":0,"pending":0,"accuracy":None}
