@@ -8,7 +8,7 @@
 
 | Component | Status | Evidence | Practical impact |
 |---|---|---|---|
-| Central agent tool registry | **Working, limited scope** | `backend/agents/tools.py:521-563` | Registered tools cover web search, URL fetch, workspace read/write/list, Python (disabled), and calculation. Laptop actions are not registered as ordinary tools in this executor. |
+| Central agent tool registry | **Working, limited scope** | `backend/agents/tools.py:521-563`; `backend/orchestrator.py:2900+` | Registered tools cover web search, URL fetch, workspace read/write/list, Python (disabled), and calculation. Laptop actions are not registered in this executor, but a separate dedicated device-intent path (`_execute_device_action`) does plan and forward actions to the local agent. The two execution paths are not yet unified. |
 | Local laptop/phone agent | **Implemented, runtime unverified** | `wisdom_agent.py:938+`, `4882-5020` | A substantial local FastAPI agent exists with app, file, process, GUI, screenshot, vision and ADB actions. It needs a real-machine smoke test and a stable backend integration path. |
 | Local agent startup/setup | **Stale / non-portable** | `WISDOM_AGENT_SETUP.bat` | Hardcodes `C:\\proi\\WISDOM_AI\\wisdom_ai`, requires administrator elevation, and writes a startup task/URL protocol using that fixed path. This will fail on a normal clone in a different directory. |
 | Device-agent transport | **Fragile / needs redesign** | `wisdom_agent.py:5172-5193`, `5032-5080` | Relies on an optional ngrok tunnel to expose a laptop service publicly. Without pyngrok or a working tunnel, remote access is unavailable. Registration uses a shared secret and a single process-global device URL. |
@@ -32,7 +32,7 @@
 
 1. **Make local installation reproducible:** remove the hard-coded path, add a platform-aware setup, install/validate capability dependencies, and provide a diagnostic command that reports exactly which features are available.
 2. **Replace fragile device registration:** use an authenticated outbound device connection or a deliberately configured tunnel, with per-device identity, revocable credentials, health/heartbeat and reconnect handling. Do not make the laptop service publicly reachable by default.
-3. **Connect existing laptop actions to the central agent:** expose a typed capability manifest and route registered tool calls to the paired local agent. Avoid maintaining a second, disconnected tool registry.
+3. **Unify the existing laptop-action path with the central agent:** preserve `_execute_device_action` and the existing local action implementations, but expose a typed capability manifest and let the central agent select/dispatch those capabilities through one executor. Avoid duplicating or discarding the substantial existing laptop agent.
 4. **Repair voice and vision behavior:** fail closed for authentication, make camera/screen capture opt-in and visible, and report missing providers/dependencies as unavailable rather than silently pretending the feature is active.
 5. **Add end-to-end smoke tests:** local agent health, authentication, harmless file action, screenshot capability, disconnected-device behavior, and Windows/Linux startup. Keep OS-specific tests in appropriate CI jobs.
 6. **Refresh documentation and dependency groups:** distinguish core backend, Windows device, Linux device, vision, voice and optional phone/ADB installs.
