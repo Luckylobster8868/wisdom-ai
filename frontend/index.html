@@ -3958,6 +3958,7 @@ async function jSend(){
     try{
       // Device actions require a short-lived owner session; never send the long-lived agent secret to the browser.
       if(!(await ensureDeviceControlSession())){
+        jAddAI("Device control is locked. Unlock the owner session before asking me to perform computer actions.");
         jSetStatus("ready");
         _enterAlwaysOn();
         return;
@@ -4005,6 +4006,13 @@ jSend._full = async function(txt){
   const deviceKeywords = ["open ","launch ","run ","play ","type ","click ","search ","screenshot","youtube","spotify","chrome","firefox","notepad","terminal","cmd","browser","tab","window","volume","brightness","avaz","awaaz"];
   const isDeviceCmd = deviceKeywords.some(k => txt.toLowerCase().includes(k));
   const deviceControlReady = isDeviceCmd ? await ensureDeviceControlSession() : false;
+  if(isDeviceCmd && !deviceControlReady){
+    jAddAI("Device control is locked. No computer action was sent. Enter the owner key when prompted to unlock device control.");
+    jSetStatus("ready");
+    document.getElementById("jOrb").classList.remove("thinking");
+    jLoading = false; if(btn) btn.disabled = false;
+    return;
+  }
   const body = {
     message: txt, domain, user_id: "web-user",
     session_id: sessionId, agent_mode: isDeviceCmd && deviceControlReady,
