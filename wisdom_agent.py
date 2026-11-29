@@ -5261,6 +5261,9 @@ def canva_status():
 
 
 AGENT_PORT = int(os.getenv("AGENT_PORT", "8765"))
+# Keep the local control API private by default. ngrok can still tunnel to
+# loopback; LAN exposure must be an explicit operator choice.
+AGENT_HOST = os.getenv("AGENT_HOST", "127.0.0.1").strip() or "127.0.0.1"
 
 # ═══════════════════════════════════════════════════════════════════════════
 # JARVIS HUD ENDPOINTS
@@ -5718,4 +5721,4 @@ if __name__ == "__main__":
     time.sleep(2)
     print(f"\n   HUD available at: http://localhost:{AGENT_PORT}/hud")
     print(f"   Toggle HUD: Ctrl+Alt+H\n")
-    uvicorn.run(app, host="0.0.0.0", port=AGENT_PORT, log_level="warning")
+    uvicorn.run(app, host=AGENT_HOST, port=AGENT_PORT, log_level="warning")
