@@ -38,6 +38,7 @@ from backend.reasoning.rule_learner import SafeRuleLearner
 from backend.cognition.self_model import SelfModel
 from backend.cognition.predictive import PredictiveEngine
 from backend.cognition.goal_engine import GoalEngine
+from backend.cognition.decision_engine import DecisionEngine
 from backend.knowledge.ontology.layer import OntologyLayer
 from backend.knowledge.ontology.concept_formation import ConceptFormation
 from backend.cognition.cognitive_states import CognitiveStateEngine
@@ -1859,6 +1860,7 @@ class SentientPipelineV2:
         self.beliefs         = BeliefSystem(self.kb)
         self.reasoner        = ReasoningEngine(self.kb)
         self.world_model     = TemporalWorldModel()
+        self.decision_engine = DecisionEngine()
         self.learner         = RealTimeLearner(
             self.kb, self.beliefs, self.reasoner, world_model=self.world_model
         )
@@ -1930,6 +1932,28 @@ class SentientPipelineV2:
             storage_dir = Path("./data/goals/users") / identity
             self._goal_engines[identity] = GoalEngine(storage_dir=storage_dir)
         return self._goal_engines[identity]
+
+    def rank_actions(
+        self,
+        actions: list[dict],
+        user_id: str,
+        max_risk: float = 0.75,
+        max_cost: float = 1.0,
+    ) -> dict:
+        """Rank proposed actions against this user's active goals; execute nothing."""
+        if not user_id or user_id.startswith("anonymous"):
+            raise ValueError("Action ranking requires an authenticated user identity")
+        goal_engine = self._goals_for_user(user_id)
+        active_goals = [
+            goal for goal in goal_engine._active_goals.values() if goal.is_active
+        ]
+        return self.decision_engine.decide(
+            actions=actions,
+            user_id=user_id,
+            goals=active_goals,
+            max_risk=max_risk,
+            max_cost=max_cost,
+        )
 
     async def process(self, request: ChatRequest) -> ChatResponse:
         """Track every request, including early returns and raised exceptions."""
