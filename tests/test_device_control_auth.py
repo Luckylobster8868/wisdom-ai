@@ -1,0 +1,100 @@
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend.routers.device_control import (
+    DEVICE_CONTROL_COOKIE,
+    _session_token,
+    _valid_session,
+    require_device_control,
+    router as device_control_router,
+)
+from backend.routers.chat import router as chat_router
+from backend.routers.stream import router as stream_router
+
+
+class DeviceControlAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.env = patch.dict(
+            os.environ,
+            {
+                "DEVICE_CONTROL_KEY": "owner-control-key-for-ci",
+                "WISDOM_AGENT_SECRET": "device-secret-for-ci",
+            },
+        )
+        self.env.start()
+        self.app = FastAPI()
+        self.app.include_router(device_control_router)
+        self.app.include_router(chat_router)
+        self.app.include_router(stream_router)
+        self.client = TestClient(self.app)
+
+    def tearDown(self):
+        self.client.close()
+        self.env.stop()
+
+    def test_session_signature_expiry_and_tampering(self):
+        token = _session_token(now=1000)
+        self.assertTrue(_valid_session(token, now=1001))
+        self.assertFalse(
+            _valid_session(token, now=1000 + 8 * 60 * 60)
+        )
+        self.assertFalse(_valid_session(token + "x", now=1001))
+
+    def test_browser_login_sets_http_only_owner_cookie(self):
+        response = self.client.post(
+            "/device/session",
+            json={"key": "owner-control-key-for-ci"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        cookie = response.headers.get("set-cookie", "").lower()
+        self.assertIn(DEVICE_CONTROL_COOKIE, cookie)
+        self.assertIn("httponly", cookie)
+        self.assertIn("samesite=strict", cookie)
+        self.assertTrue(self.client.get("/device/session").json()["active"])
+
+    def test_invalid_or_missing_owner_key_cannot_create_session(self):
+        bad = self.client.post("/device/session", json={"key": "wrong"})
+        self.assertEqual(bad.status_code, 403)
+        missing = self.client.post("/device/session", json={"key": ""})
+        self.assertEqual(missing.status_code, 422)
+
+    def test_logout_revokes_browser_cookie(self):
+        self.client.post(
+            "/device/session",
+            json={"key": "owner-control-key-for-ci"},
+        )
+        response = self.client.delete("/device/session")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(self.client.get("/device/session").json()["active"])
+
+    def test_device_agent_process_can_authenticate_without_browser_cookie(self):
+        request = SimpleNamespace(cookies={})
+        require_device_control(request, "device-secret-for-ci")
+
+    def test_invalid_device_agent_secret_is_rejected(self):
+        request = SimpleNamespace(cookies={})
+        with self.assertRaises(Exception):
+            require_device_control(request, "wrong-secret")
+
+    def test_public_chat_cannot_request_device_actions_without_owner_session(self):
+        response = self.client.post(
+            "/chat",
+            json={"message": "open Chrome", "agent_mode": True},
+        )
+        self.assertEqual(response.status_code, 403, response.text)
+
+    def test_stream_chat_cannot_request_device_actions_without_owner_session(self):
+        response = self.client.post(
+            "/chat/stream",
+            json={"message": "open Chrome", "agent_mode": True},
+        )
+        self.assertEqual(response.status_code, 403, response.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
