@@ -1,12 +1,14 @@
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.config import cfg
-from backend.routers.health import router
+from backend.routers.health import router, health
+from backend.routers import admin as admin_router
 
 
 class HealthControlAuthTests(unittest.TestCase):
@@ -45,6 +47,28 @@ class HealthControlAuthTests(unittest.TestCase):
             )
             self.assertEqual(restored.status_code, 200, restored.text)
             self.assertTrue(cfg.app.active)
+
+    def test_health_reports_runtime_registered_agent_without_static_env_url(self):
+        class PipelineStub:
+            smart_cache = SimpleNamespace(stats=lambda: {})
+            deep_engine = SimpleNamespace(
+                quantum=SimpleNamespace(backend_status=lambda: {})
+            )
+
+            @staticmethod
+            def get_ai_stats():
+                return {"episodic_memory": 0, "knowledge_base": {"total_facts": 0}}
+
+        original_url = admin_router._device_agent_url
+        admin_router._device_agent_url = "https://agent.example.test"
+        try:
+            self.app.state.pipeline = PipelineStub()
+            with patch.dict(os.environ, {"DEVICE_AGENT_URL": ""}):
+                response = self.client.get("/health")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()["agent_connected"])
+        finally:
+            admin_router._device_agent_url = original_url
 
     def test_legacy_query_secret_remains_compatible(self):
         with patch.dict(os.environ, {"KILL_SECRET": "separate-long-kill-secret"}):
