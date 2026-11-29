@@ -132,6 +132,17 @@ class DeviceControlAuthTests(unittest.TestCase):
         response = self.client.get("/connectors/list")
         self.assertEqual(response.status_code, 200, response.text)
 
+    def test_provider_backed_image_generation_requires_owner_session(self):
+        response = self.client.post(
+            "/images/generate",
+            json={"prompt": "private test image", "count": 1},
+        )
+        self.assertEqual(response.status_code, 403, response.text)
+
+    def test_public_image_style_metadata_remains_available(self):
+        response = self.client.get("/images/styles")
+        self.assertEqual(response.status_code, 200, response.text)
+
     def test_canva_push_requires_owner_session(self):
         response = self.client.post(
             "/images/send_to_canva",
@@ -186,6 +197,7 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.assertIn("ensureDeviceControlSession", frontend)
         self.assertIn("credentials:\"same-origin\"", frontend)
         self.assertIn("DEVICE_CONTROL_KEY", frontend)
+        self.assertIn("if(!(await ensureDeviceControlSession()))", frontend)
         self.assertNotIn("mysecret123", frontend)
         self.assertNotIn("device-secret-for-ci", frontend)
 
