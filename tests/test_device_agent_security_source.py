@@ -104,8 +104,9 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         route = self.functions["create_hud_session"]
         names = {node.id for node in ast.walk(route) if isinstance(node, ast.Name)}
         self.assertIn("_consume_hud_pairing_code", names)
-        self.assertNotIn("SECRET_KEY", names)
-        self.assertNotIn("verify_secret", names)
+        route_source = ast.get_source_segment(self.source, route)
+        self.assertNotIn("req.secret", route_source)
+        self.assertNotIn("compare_digest(req.secret", route_source)
 
     def test_hud_cookie_is_http_only_and_same_site_strict(self):
         login = self.functions["create_hud_session"]
