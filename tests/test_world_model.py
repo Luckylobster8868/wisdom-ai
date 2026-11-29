@@ -97,5 +97,45 @@ class TemporalWorldModelTests(unittest.TestCase):
         self.assertEqual(self.model.timeline("user", user_id="anonymous"), [])
 
 
+
+    def test_prediction_is_evaluated_against_later_observation(self):
+        self.model.create_prediction(
+            user_id="owner", subject="service", predicate="status",
+            expected_object="healthy", rationale="Recent recovery trend",
+            confidence=0.65, evidence="Two prior recovery observations",
+        )
+        self.assertEqual(len(self.model.pending_predictions("owner")), 1)
+        later = Fact(subject="service", predicate="status", obj="healthy",
+                     timestamp="2099-01-01T10:00:00+00:00")
+        self.assertEqual(self.model.record_facts([later], user_id="owner"), 1)
+        self.assertEqual(self.model.pending_predictions("owner"), [])
+        self.assertEqual(self.model.prediction_metrics("owner"), {
+            "correct": 1, "incorrect": 0, "expired": 0, "pending": 0, "accuracy": 1.0,
+        })
+
+    def test_prediction_mismatch_is_scored_and_isolated_by_user(self):
+        for user in ("owner", "other"):
+            self.model.create_prediction(
+                user_id=user, subject="service", predicate="status",
+                expected_object="healthy", rationale="Expected recovery", confidence=0.4,
+            )
+        later = Fact(subject="service", predicate="status", obj="degraded",
+                     timestamp="2099-01-01T10:00:00+00:00")
+        self.model.record_facts([later], user_id="owner")
+        self.assertEqual(self.model.prediction_metrics("owner")["incorrect"], 1)
+        self.assertEqual(self.model.prediction_metrics("other")["pending"], 1)
+
+    def test_prediction_validation_and_anonymous_rejection(self):
+        with self.assertRaises(ValueError):
+            self.model.create_prediction(
+                user_id="anonymous", subject="service", predicate="status",
+                expected_object="healthy", rationale="test", confidence=0.5,
+            )
+        with self.assertRaises(ValueError):
+            self.model.create_prediction(
+                user_id="owner", subject="service", predicate="status",
+                expected_object="healthy", rationale="test", confidence=1.5,
+            )
+
 if __name__ == "__main__":
     unittest.main()
