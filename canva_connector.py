@@ -122,14 +122,11 @@ def exchange_code_for_token(code: str, state: str = "") -> dict:
     if not CANVA_CLIENT_ID:
         return {"error": "CANVA_CLIENT_ID not set in .env"}
 
-    # Retrieve verifier from memory
+    # Bind each authorization code to the exact state that initiated it.
+    # Never fall back to another pending verifier; concurrent flows must not mix.
     verifier = _pkce_state.pop(state, "") if state else ""
     if not verifier:
-        # Fallback: try the most recent pending verifier
-        if _pkce_state:
-            _, verifier = _pkce_state.popitem()
-        else:
-            return {"error": "PKCE code_verifier not found -- please restart the auth flow from /canva/auth"}
+        return {"error": "Invalid or expired OAuth state — restart the auth flow from /canva/auth"}
 
     payload = {
         "grant_type":    "authorization_code",
