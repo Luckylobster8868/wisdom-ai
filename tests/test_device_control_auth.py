@@ -17,6 +17,7 @@ from backend.routers.device_control import (
 from backend.routers.chat import router as chat_router
 from backend.routers.stream import router as stream_router
 from backend.routers.agent_progress import router as agent_progress_router
+from backend.routers.images import router as images_router
 from backend.models.schemas import ChatResponse, ResponseStatus
 
 
@@ -40,6 +41,7 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.app.include_router(chat_router)
         self.app.include_router(stream_router)
         self.app.include_router(agent_progress_router)
+        self.app.include_router(images_router)
         self.app.state.pipeline = _PipelineStub()
         self.client = TestClient(self.app)
 
@@ -114,6 +116,13 @@ class DeviceControlAuthTests(unittest.TestCase):
     def test_local_voice_agent_uses_private_device_secret_header(self):
         source = (Path(__file__).resolve().parents[1] / "wisdom_agent.py").read_text(encoding="utf-8")
         self.assertIn('headers={"X-Device-Control-Secret": SECRET_KEY}', source)
+
+    def test_canva_push_requires_owner_session(self):
+        response = self.client.post(
+            "/images/send_to_canva",
+            json={"image_b64": "ZmFrZQ==", "design_type": "poster", "title": "test"},
+        )
+        self.assertEqual(response.status_code, 403, response.text)
 
     def test_agent_progress_ingest_requires_configured_device_secret(self):
         missing = self.client.post(
