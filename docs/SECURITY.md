@@ -72,3 +72,18 @@ must be handled under the project's retention policy.
 Provider request windows count outbound attempts, including failed calls,
 rather than only successful responses. This avoids under-counting quota use
 when a provider returns errors or rate limits a request.
+
+
+## OpenAI-compatible API access
+
+The OpenAI-compatible `/v1/chat/completions` and `/v1/models` endpoints
+are protected by a dedicated `OPENAI_COMPAT_API_KEY` secret. Configure a
+strong, unique value in the deployment environment and pass it to clients
+using `Authorization: Bearer <key>` or `x-api-key: <key>`.
+
+Both endpoints fail closed:
+- If the secret is missing, they return HTTP 503 and do not serve requests.
+- If the supplied key is missing or incorrect, they return HTTP 401.
+- Key comparison uses constant-time comparison.
+
+Do not reuse `ADMIN_SECRET`, provider API keys, or a personal password.
