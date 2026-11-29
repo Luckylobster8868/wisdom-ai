@@ -118,8 +118,7 @@ def _load_wisdom_modules():
     if _memory_db:
         print("   Memory DB    : ✓ persistent learning active")
     if _vision_module:
-        _vision_module.start(cam_index=0, enable_screen=True)
-        print("   Vision       : ✓ camera + screen awareness active")
+        print("   Vision       : loaded; camera/screen capture is off until explicitly started")
     if _voice_biometrics:
         profiles = _voice_biometrics.list_profiles()
         if profiles:
@@ -5584,6 +5583,10 @@ class VisionQueryRequest(BaseModel):
     watch:      str = ""
     stop_watch: str = ""
 
+class VisionStartRequest(BaseModel):
+    cam_index: int = 0
+    enable_screen: bool = True
+
 @app.post("/enroll_voice")
 async def enroll_voice_endpoint(req: EnrollRequest):
     """
@@ -5617,8 +5620,33 @@ async def delete_voice_profile(name: str):
     return {"deleted": ok, "name": name}
 
 
+@app.post("/vision/start")
+async def vision_start(req: VisionStartRequest, x_secret: str = Header(None)):
+    """Explicitly enable camera and optional screen observation."""
+    verify_secret(x_secret)
+    if not _vision_module:
+        raise HTTPException(503, "vision_module not loaded")
+    _vision_module.start(cam_index=req.cam_index, enable_screen=req.enable_screen)
+    return {
+        "status": "started",
+        "camera_available": bool(getattr(_vision_module, "CV2_OK", False)),
+        "screen_requested": req.enable_screen,
+    }
+
+
+@app.post("/vision/stop")
+async def vision_stop(x_secret: str = Header(None)):
+    """Stop background camera and screen observation."""
+    verify_secret(x_secret)
+    if not _vision_module:
+        raise HTTPException(503, "vision_module not loaded")
+    _vision_module.stop()
+    return {"status": "stopped"}
+
+
 @app.post("/vision/query")
-async def vision_query(req: VisionQueryRequest):
+async def vision_query(req: VisionQueryRequest, x_secret: str = Header(None)):
+    verify_secret(x_secret)
     """
     Ask Wisdom what it sees (camera + screen combined).
     Question examples: 'what am I doing', 'what's on my desk', 'describe my screen'
@@ -5636,8 +5664,9 @@ async def vision_query(req: VisionQueryRequest):
 
 
 @app.get("/vision/context")
-async def vision_context():
+async def vision_context(x_secret: str = Header(None)):
     """Get current vision context (objects, activity, screen)."""
+    verify_secret(x_secret)
     if not _vision_module:
         return {"context": "vision not loaded"}
     return {
