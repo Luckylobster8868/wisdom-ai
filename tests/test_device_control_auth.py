@@ -102,6 +102,17 @@ class DeviceControlAuthTests(unittest.TestCase):
         with self.assertRaises(HTTPException):
             require_device_control(request, "wrong-secret")
 
+    def test_normal_chat_remains_available_without_device_control_login(self):
+        response = self.client.post(
+            "/chat",
+            json={"message": "Explain recursion", "agent_mode": False},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_local_voice_agent_uses_private_device_secret_header(self):
+        source = (Path(__file__).resolve().parents[1] / "wisdom_agent.py").read_text(encoding="utf-8")
+        self.assertIn('headers={"X-Device-Control-Secret": SECRET_KEY}', source)
+
     def test_public_chat_cannot_request_device_actions_without_owner_session(self):
         response = self.client.post(
             "/chat",
