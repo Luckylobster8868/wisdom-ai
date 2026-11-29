@@ -19,6 +19,7 @@ from backend.routers.images    import router as images_router
 from backend.connectors        import router as connectors_router
 from backend.routers.agent_progress import router as agent_progress_router
 from backend.routers.openai_compat import router as openai_compat_router
+from backend.routers.device_control import router as device_control_router
 from monitoring.logger import get_logger, metrics
 
 logger = get_logger("sentient.main")
@@ -87,6 +88,7 @@ app.include_router(images_router)
 app.include_router(connectors_router, prefix="/connectors")
 app.include_router(agent_progress_router)
 app.include_router(openai_compat_router)
+app.include_router(device_control_router)
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
 @app.api_route("/", methods=["GET","HEAD"], include_in_schema=False)
