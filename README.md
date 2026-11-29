@@ -31,6 +31,7 @@ Edit `.env` and configure at least:
 - `GROQ_API_KEY` (or another supported model provider)
 - `ADMIN_SECRET` (long, random admin credential)
 - `WISDOM_AGENT_SECRET` (long, random shared credential; must match the local agent)
+- `DEVICE_CONTROL_KEY` (a different long, random owner-only key; never put it in frontend code)
 
 Start the API:
 
@@ -42,7 +43,7 @@ API health and interactive docs are available at `/health` and `/docs` while the
 
 ## Connect your computer
 
-The device agent runs on the computer you want Wisdom to control. Keep the backend and device agent on matching `WISDOM_AGENT_SECRET` values.
+The device agent runs on the computer you want Wisdom to control. Keep the backend and device agent on matching `WISDOM_AGENT_SECRET` values. Browser-initiated device actions ask for `DEVICE_CONTROL_KEY` once and exchange it for an 8-hour HttpOnly owner session; the browser never receives the device-agent secret.
 
 ### Windows
 
