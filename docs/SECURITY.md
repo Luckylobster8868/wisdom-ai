@@ -129,3 +129,9 @@ Do not reuse `ADMIN_SECRET`, provider API keys, or a personal password.
 
 - Image generation, editing, style transfer, upscale, design generation and theme rendering require the owner session because they can consume configured provider credits or expose uploaded images to connected services.
 - Static image style/theme metadata remains public. The frontend requests owner login before generating or upscaling images.
+
+
+## Server-side project generation
+
+- The provider-backed `/generate/project` endpoint requires the owner device-control session so anonymous callers cannot consume the deployment's configured model-provider quota.
+- The frontend requests owner login before using the server-side ZIP generation fallback. Client-side ZIP creation from already-returned code remains local to the browser.
