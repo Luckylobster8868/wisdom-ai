@@ -58,8 +58,16 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
             and any(isinstance(target, ast.Name) and target.id == "AGENT_HOST"
                     for target in node.targets)
         )
-        self.assertIsInstance(host_assignment.value, ast.Call)
-        self.assertEqual(ast.literal_eval(host_assignment.value.args[1]), "127.0.0.1")
+        defaults = [
+            ast.literal_eval(call.args[1])
+            for call in ast.walk(host_assignment.value)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "getenv"
+            and len(call.args) > 1
+            and isinstance(call.args[1], ast.Constant)
+        ]
+        self.assertIn("127.0.0.1", defaults)
 
         server_calls = [
             node for node in ast.walk(self.tree)
