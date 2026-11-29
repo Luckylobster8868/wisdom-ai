@@ -146,3 +146,6 @@ Do not reuse `ADMIN_SECRET`, provider API keys, or a personal password.
 
 - Quantum job submission, cancellation, status, results and job listings require the owner session. Public access is limited to static backend/task metadata.
 - This prevents anonymous users from consuming configured quantum-provider resources or inspecting the owner's job history/results.
+
+
+The browser UI does not fall back to normal chat after a device command is denied or owner login is cancelled. It reports that no computer action was sent, avoiding misleading success claims.
