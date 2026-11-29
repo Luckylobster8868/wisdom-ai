@@ -122,7 +122,7 @@ class HippoRAG:
 
     def store(self, query: str, response: str, metadata: dict = None, user_id: str = None) -> str:
         content = f"Q: {query}\nA: {response}"
-        doc_id  = hashlib.sha256(content.encode()).hexdigest()[:16]
+        doc_id  = hashlib.sha256(((user_id or "shared") + ":" + content).encode()).hexdigest()[:16]
         meta    = dict(metadata or {})
         meta.update({"timestamp": datetime.now(timezone.utc).isoformat(), "query": query[:200], "type": "interaction"})
         if user_id:
