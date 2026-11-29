@@ -2392,8 +2392,13 @@ class SentientPipelineV2:
         memories = self.memory.retrieve(enriched, top_k=cfg.memory.top_k, user_id=memory_user_id)
         mem_ctx  = self.memory.format_context(memories)
         world_ctx = self.world_model.context_for_text(enriched, user_id=memory_user_id)
-        if world_ctx:
-            mem_ctx = f"{mem_ctx}\\n\\n{world_ctx}" if mem_ctx else world_ctx
+        reasoning_ctx = self.world_model.reasoning_context_for_text(
+            enriched, user_id=memory_user_id
+        )
+        world_parts = [part for part in (world_ctx, reasoning_ctx) if part]
+        if world_parts:
+            world_block = "\\n\\n".join(world_parts)
+            mem_ctx = f"{mem_ctx}\\n\\n{world_block}" if mem_ctx else world_block
         timings["episodic"] = int((time.time() - t0) * 1000)
 
         self_ctx = self.self_model.get_identity_context(str(domain), self.kb)
