@@ -177,3 +177,8 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 
 - Removed the default `change_me` credential from `/kill` and `/restore`; both require configured `KILL_SECRET` and fail closed when it is absent.
 - Added constant-time comparison, a dedicated `X-Kill-Secret` header (legacy query parameter retained for compatibility), and runtime tests for disabled, invalid, valid and restore paths.
+
+
+## Runtime health accuracy
+
+- `/health` now checks the same runtime-first registered-agent URL source used by the orchestrator, rather than only checking the static DEVICE_AGENT_URL environment variable. A device that self-registers at runtime is therefore reflected as connected without requiring a redeploy.
