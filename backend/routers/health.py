@@ -12,10 +12,11 @@ _start     = time.time()
 
 @router.api_route("/health", methods=["GET","HEAD"])
 async def health(request: Request) -> dict:
-    import os as _os
+    from backend.routers.admin import get_registered_agent_url
+
     p = request.app.state.pipeline
     ai_stats = p.get_ai_stats()
-    agent_connected = bool(_os.getenv("DEVICE_AGENT_URL", ""))
+    agent_connected = bool(get_registered_agent_url())
 
     cache_stats = {}
     try:
