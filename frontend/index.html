@@ -1686,6 +1686,7 @@ function renderAIImages(container, imageResults, meta){
     canvaBtn.className   = "aigen-btn canva";
     canvaBtn.textContent = "✦ Open in Canva";
     canvaBtn.onclick = async () => {
+      if(!(await ensureDeviceControlSession())) return;
       canvaBtn.textContent = "Sending...";
       canvaBtn.disabled    = true;
       try {
