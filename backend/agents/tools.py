@@ -854,7 +854,7 @@ What do you do next?"""
     @staticmethod
     def _parse_tool_options(text: str) -> list[dict]:
         """Parse optional planner alternatives; validate names against TOOLS later."""
-        match = re.search(r'OPTIONS:\\s*', text, re.I)
+        match = re.search(r'OPTIONS: *', text, re.I)
         if not match:
             return []
         try:
