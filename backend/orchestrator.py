@@ -2244,7 +2244,7 @@ class SentientPipelineV2:
                     request.message, agent_result.answer,
                     metadata={"mode": "agent", "steps": agent_result.total_steps,
                               "domain": str(request.domain)},
-                    user_id=request.user_id,
+                    user_id=memory_user_id,
                 )
             metrics.increment("requests_successful")
             return ChatResponse(
@@ -2287,7 +2287,7 @@ class SentientPipelineV2:
                     metadata = {"domain": str(request.domain), "mode": "deep",
                                 "passes": deep_result.total_passes,
                                 "session_id": request.session_id},
-                    user_id=request.user_id,
+                    user_id=memory_user_id,
                 )
                 self.learner.learn_from_interaction(
                     user_message = request.message,
