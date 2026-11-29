@@ -140,3 +140,57 @@ class TemporalWorldModel:
             for event in events[:limit]
         ]
         return "TEMPORAL WORLD MODEL (user-scoped observations):\n" + "\n".join(lines)
+
+    def reasoning_context_for_text(self, text: str, user_id: str, limit: int = 8) -> str:
+        """Summarize observed state changes and explicit causal links only."""
+        if not user_id:
+            return ""
+        tokens = list(dict.fromkeys(
+            token.lower() for token in re.findall(r"[A-Za-z][A-Za-z0-9_-]{3,}", text)
+        ))[:12]
+        events: list[dict] = []
+        seen: set[tuple[str, str, str, str]] = set()
+        for token in tokens:
+            for event in self.timeline(token, user_id, limit=20):
+                key = (event["subject"], event["predicate"], event["object"], event["occurred_at"])
+                if key not in seen:
+                    seen.add(key)
+                    events.append(event)
+
+        events.sort(key=lambda event: event["occurred_at"])
+        by_relation: dict[tuple[str, str], list[dict]] = {}
+        for event in events:
+            by_relation.setdefault((event["subject"], event["predicate"]), []).append(event)
+
+        changes = []
+        for (subject, predicate), history in by_relation.items():
+            values = list(dict.fromkeys(event["object"] for event in history))
+            if len(values) > 1:
+                changes.append(
+                    f"- {subject} [{predicate}]: " + " -> ".join(values[-4:])
+                    + " (observed values; not proof of causation)"
+                )
+
+        causal_predicates = {
+            "causes", "cause", "caused", "leads_to", "lead_to",
+            "resulted_in", "results_in", "triggered", "because_of",
+        }
+        causal = [
+            event for event in events
+            if event["predicate"] in causal_predicates
+            or event["predicate"].startswith("causes_")
+        ]
+
+        sections = []
+        if changes:
+            sections.append("OBSERVED STATE CHANGES (chronological; causality not inferred):\n"
+                            + "\n".join(changes[-limit:]))
+        if causal:
+            sections.append("EXPLICIT CAUSAL RELATIONSHIPS (from stored statements):\n" + "\n".join(
+                f"- {event['subject']} --[{event['predicate']}]--> {event['object']} "
+                f"(source: {event['source']}, confidence: {event['confidence']:.2f})"
+                for event in causal[-limit:]
+            ))
+        if not sections:
+            return ""
+        return "WORLD-MODEL REASONING:\n" + "\n".join(sections)
