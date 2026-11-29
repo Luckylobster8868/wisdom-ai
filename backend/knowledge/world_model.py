@@ -61,7 +61,7 @@ class TemporalWorldModel:
                 expires_at TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
                 observed_object TEXT NOT NULL DEFAULT '', observed_at TEXT NOT NULL DEFAULT '')""")
             db.execute("CREATE INDEX IF NOT EXISTS idx_predictions_user_status ON predictions(user_id, status, subject, predicate)")
-def record_facts(
+    def record_facts(
         self,
         facts: Iterable[object],
         user_id: str,
