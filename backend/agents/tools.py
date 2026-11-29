@@ -774,6 +774,7 @@ class JarvisAgent:
         history_block = "\n\n".join(history[-4:]) if history else "No steps taken yet."
         context_block = f"\nKNOWLEDGE CONTEXT:\n{context[:600]}\n" if context else ""
         stats_block   = self.stats.summary_for_prompt()
+        stats_section = f"TOOL PERFORMANCE:\n{stats_block}" if stats_block else ""
         hint_block    = self.library.get_hint(task_type)
 
         return f"""You are a rational AI agent. Complete the task step by step using tools.
@@ -784,7 +785,7 @@ AVAILABLE TOOLS:
 {tools_block}
 
 {f'EXPERIENCE HINT: {hint_block}' if hint_block else ''}
-{f'TOOL PERFORMANCE:\n{stats_block}' if stats_block else ''}
+{stats_section}
 
 PREVIOUS STEPS:
 {history_block}
