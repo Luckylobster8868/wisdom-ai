@@ -130,3 +130,11 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 - Installs a user-level `systemd` service with restart-on-failure and journald logs; imports the active desktop environment variables for display access.
 - No root privileges are required. The installer checks for a running systemd user session and validates Linux/Python prerequisites.
 - CI runs `bash -n` and unit tests for the installer. This is not a substitute for testing on the user's actual Omarchy/Wayland session; GUI automation may need desktop-specific permissions and APIs.
+
+
+## Device registration recovery
+
+- After the initial successful /admin/agent-register, the local agent starts a daemon heartbeat that re-registers its current ngrok URL every 60 seconds by default (AGENT_HEARTBEAT_SECONDS, minimum 30 seconds).
+- This restores the in-memory backend URL after a backend process restart without requiring the laptop agent to restart.
+- Temporary registration failures are logged and retried on the next interval; they do not terminate the local agent.
+- This remains a single active device URL and shared-secret registration design. It is not yet multi-device identity, per-device revocation, or a cryptographically separate device credential system.
