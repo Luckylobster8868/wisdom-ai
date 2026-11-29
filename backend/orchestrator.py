@@ -3240,7 +3240,7 @@ class SentientPipelineV2:
             device = step.get("device", intent.get("device", "laptop"))
             if device not in {"laptop", "phone"}:
                 return {"response": f"Step {index} targets an unsupported device. Nothing was executed.", "screenshot": None}
-            if device == "phone" and not _r.search(r"\\b(phone|mobile)\\b", message, _r.IGNORECASE):
+            if device == "phone" and not _r.search(r"\b(phone|mobile)\b", message, _r.IGNORECASE):
                 return {"response": "The plan attempted to target a phone, but your request did not explicitly mention a phone or mobile device. Nothing was executed.", "screenshot": None}
             allowed = phone_actions if device == "phone" else laptop_actions
             if not isinstance(action, str) or action not in allowed:
