@@ -160,6 +160,7 @@ class Goal:
     created_at:  float      = field(default_factory=time.time)
     expires_at:  float      = field(default_factory=lambda: time.time() + SESSION_GOAL_TTL)
     updated_at:  float      = field(default_factory=time.time)
+    domain:      str        = "general"
 
     @property
     def is_active(self) -> bool:
@@ -301,7 +302,7 @@ class GoalEngine:
                 continue
 
             # Update progress based on quality and domain match
-            if domain in goal.description.lower() or domain == goal.goal_type:
+            if goal.domain == domain or goal.goal_type == SYSTEM:
                 progress_delta = 0.0
                 if quality >= 7.0 and verified:
                     progress_delta = 0.08
@@ -387,6 +388,8 @@ class GoalEngine:
             context     = trigger[:100],
             status      = ACTIVE,
             expires_at  = time.time() + LEARNING_GOAL_TTL,
+            domain      = weak_domain,
+            domain      = domain,
             sub_goals   = [
                 SubGoal("Assess current knowledge level", 1.0),
                 SubGoal(f"Explain {topic} core concepts clearly", 0.9),
@@ -408,6 +411,7 @@ class GoalEngine:
             context     = trigger[:100],
             status      = ACTIVE,
             expires_at  = time.time() + SESSION_GOAL_TTL,
+            domain      = domain,
             sub_goals   = [
                 SubGoal("Identify the exact error or problem", 1.0),
                 SubGoal("Diagnose root cause", 0.95),
@@ -428,6 +432,7 @@ class GoalEngine:
             context     = trigger[:100],
             status      = ACTIVE,
             expires_at  = time.time() + SESSION_GOAL_TTL * 4,
+            domain      = domain,
             sub_goals   = [
                 SubGoal("Understand requirements clearly", 1.0),
                 SubGoal("Design architecture and approach", 0.9),
@@ -509,7 +514,7 @@ class GoalEngine:
 
     def _has_learning_goal_for(self, domain: str) -> bool:
         return any(
-            domain in g.description.lower() and g.goal_type in (USER, SYSTEM)
+            g.domain == domain and g.goal_type in (USER, SYSTEM)
             for g in self._active_goals.values()
             if g.is_active
         )
@@ -547,6 +552,7 @@ class GoalEngine:
                         "goal_id":     g.goal_id,
                         "description": g.description,
                         "goal_type":   g.goal_type,
+                        "domain":      g.domain,
                         "priority":    g.priority,
                         "progress":    g.progress,
                         "context":     g.context,
@@ -596,6 +602,7 @@ class GoalEngine:
                     created_at  = gd.get("created_at", time.time()),
                     expires_at  = gd.get("expires_at",  time.time() + SESSION_GOAL_TTL),
                     updated_at  = gd.get("updated_at",  time.time()),
+                    domain      = gd.get("domain", "general"),
                     sub_goals   = sub_goals,
                 )
             active_count = sum(1 for g in self._active_goals.values() if g.is_active)
