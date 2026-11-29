@@ -148,3 +148,10 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 - YOLO object detection: install `requirements-object-detection.txt`; this pulls in Ultralytics and PyTorch and can consume substantial disk/bandwidth, so it is intentionally separate.
 - Voice biometrics: install `requirements-voice.txt`; Resemblyzer brings PyTorch and audio dependencies. Linux may also need system audio libraries and a working microphone/desktop audio session.
 - Optional groups are not installed automatically by either platform installer to avoid unexpectedly large downloads on low-storage or CPU-only machines.
+
+
+## Device execution I/O and provider credential handling
+
+- The asynchronous device-action path now uses awaited HTTPX AsyncClient requests for device capability discovery, remote planner-provider calls and action dispatch instead of blocking synchronous HTTP calls inside the async orchestrator method.
+- The Gemini planner fallback sends its API key in the x-goog-api-key request header rather than the URL query string, avoiding credential exposure through URL logs.
+- CI source regression tests assert that device planning/dispatch remains async and that the Gemini key is not embedded in the request URL.
