@@ -1958,7 +1958,8 @@ async function genZip(description, bubEl){
       showToast("Zip failed — trying full regeneration instead");
     }
   }
-  // Fallback: no file cards available client-side, regenerate on the server
+  // Fallback: server-side generation consumes the configured model provider.
+  if(!(await ensureDeviceControlSession())) return;
   showToast("Generating ZIP...");
   try{
     const name=(description||"project").replace(/[^a-z0-9\s]/gi,"").trim().split(" ").slice(0,4).join("_").toLowerCase()||"project";
