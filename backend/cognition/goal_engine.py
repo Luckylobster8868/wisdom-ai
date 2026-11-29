@@ -194,7 +194,10 @@ class GoalEngine:
     This is what takes WISDOM from reactive to purposeful.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, storage_dir: Optional[Path] = None) -> None:
+        self._goals_file = (storage_dir or _GOAL_DIR) / "active_goals.json"
+        self._history_file = (storage_dir or _GOAL_DIR) / "goal_history.jsonl"
+        self._goals_file.parent.mkdir(parents=True, exist_ok=True)
         self._active_goals:   dict[str, Goal] = {}
         self._session_id:     str = ""
         self._total_goals:    int = 0
@@ -528,7 +531,7 @@ class GoalEngine:
 
     def _log_achieved(self, goal: Goal, expired: bool = False) -> None:
         try:
-            with open(_HIST_FILE, "a") as f:
+            with open(self._history_file, "a") as f:
                 f.write(json.dumps({
                     "ts":          time.time(),
                     "goal_id":     goal.goal_id,
@@ -571,15 +574,15 @@ class GoalEngine:
                     if g.status == ACTIVE
                 }
             }
-            _GOALS_FILE.write_text(json.dumps(data, indent=2))
+            self._goals_file.write_text(json.dumps(data, indent=2))
         except OSError as e:
             logger.error(f"GoalEngine save failed: {e}")
 
     def _load(self) -> None:
-        if not _GOALS_FILE.exists():
+        if not self._goals_file.exists():
             return
         try:
-            data      = json.loads(_GOALS_FILE.read_text())
+            data      = json.loads(self._goals_file.read_text())
             self._total_goals    = data.get("total_goals",    0)
             self._achieved_goals = data.get("achieved_goals", 0)
             for gid, gd in data.get("goals", {}).items():
