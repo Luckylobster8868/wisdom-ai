@@ -40,7 +40,7 @@ Generate a fresh value for each secret; do not reuse one value across settings:
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Run that command three or four times and copy each output to its matching backend environment variable. Copy only `WISDOM_AGENT_SECRET` to the local device agent configuration.
+Run that command three or four times and copy each output to its matching backend environment variable. Copy only `WISDOM_AGENT_SECRET` to the local device agent configuration. For Render, set backend values in the service's Environment dashboard; the repository's local `.env` file is not uploaded automatically.
 
 Start the API:
 
