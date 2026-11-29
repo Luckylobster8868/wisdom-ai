@@ -136,6 +136,17 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertIn("SUPPORTED_PHONE_ACTIONS", self.source)
         self.assertIn('"toggle_mute"', self.source)
 
+    def test_optional_capabilities_report_dependency_health_not_module_import_only(self):
+        manifest = self.functions["device_capability_manifest"]
+        source = ast.get_source_segment(self.source, manifest)
+        for capability in ("camera_capture", "screen_capture", "object_detection",
+                           "vision_provider", "voice_biometrics"):
+            with self.subTest(capability=capability):
+                self.assertIn(capability, source)
+        self.assertIn("RESEMBLYZER_OK", source)
+        self.assertIn("MSS_OK", source)
+        self.assertIn("YOLO_OK", source)
+
     def test_local_action_endpoint_rejects_unknown_device_actions(self):
         node = self.functions["execute_action"]
         names = {
