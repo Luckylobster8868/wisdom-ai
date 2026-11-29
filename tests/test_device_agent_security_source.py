@@ -90,6 +90,23 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertIn("time", self.source)
         self.assertIn("HUD_SESSION_TTL_SECONDS", self.source)
 
+    def test_hud_pairing_uses_one_time_expiring_console_code(self):
+        issuer = self.functions["_issue_hud_pairing_code"]
+        consumer = self.functions["_consume_hud_pairing_code"]
+        self.assertIn("token_urlsafe", ast.get_source_segment(self.source, issuer))
+        self.assertIn("HUD_PAIRING_TTL_SECONDS", ast.get_source_segment(self.source, issuer))
+        consume_source = ast.get_source_segment(self.source, consumer)
+        self.assertIn("compare_digest", consume_source)
+        self.assertIn("_HUD_PAIRING_CODE = \"\"", consume_source)
+        self.assertIn("current < _HUD_PAIRING_EXPIRES_AT", consume_source)
+
+    def test_hud_login_accepts_pairing_code_not_device_secret(self):
+        route = self.functions["create_hud_session"]
+        names = {node.id for node in ast.walk(route) if isinstance(node, ast.Name)}
+        self.assertIn("_consume_hud_pairing_code", names)
+        self.assertNotIn("SECRET_KEY", names)
+        self.assertNotIn("verify_secret", names)
+
     def test_hud_cookie_is_http_only_and_same_site_strict(self):
         login = self.functions["create_hud_session"]
         cookie_keywords = {
