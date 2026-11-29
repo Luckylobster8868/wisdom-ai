@@ -17,6 +17,7 @@ import json
 import hashlib
 import httpx
 from typing import Optional
+from pathlib import Path
 
 from backend.config import cfg, Limits
 from backend.groq_client import GroqClient
@@ -1870,6 +1871,7 @@ class SentientPipelineV2:
         self.belief_revision = BeliefRevisionEngine()
         self.predictor       = PredictiveEngine()
         self.goals           = GoalEngine()
+        self._goal_engines: dict[str, GoalEngine] = {}
         self.reflection      = ReflectionEngine()
         self.tone_adapter    = ToneAdapter(self.kb)
         self.conv_tracker    = ConversationTracker()
@@ -1907,6 +1909,14 @@ class SentientPipelineV2:
     # ══════════════════════════════════════════════════════════════════════════
     # MAIN PROCESS
     # ══════════════════════════════════════════════════════════════════════════
+
+    def _goals_for_user(self, user_id: str) -> GoalEngine:
+        """Return a persistent goal engine isolated to one authenticated user."""
+        identity = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:24]
+        if identity not in self._goal_engines:
+            storage_dir = Path("./data/goals/users") / identity
+            self._goal_engines[identity] = GoalEngine(storage_dir=storage_dir)
+        return self._goal_engines[identity]
 
     async def process(self, request: ChatRequest) -> ChatResponse:
         """Track every request, including early returns and raised exceptions."""
@@ -2026,6 +2036,7 @@ class SentientPipelineV2:
                 self.memory.store(
                     query=request.message, response=vision_text,
                     metadata={"domain": str(request.domain), "multimodal": True},
+                    user_id=request.user_id,
                 )
                 return ChatResponse(
                     status        = ResponseStatus.OK,
@@ -2192,7 +2203,7 @@ class SentientPipelineV2:
             device_result = await self._execute_device_action(request.message)
             timings["device_action"] = int((time.time() - t0) * 1000)
             response_text = device_result["response"]
-            self.memory.store(query=request.message, response=response_text, metadata={"domain": "device_control"})
+            self.memory.store(query=request.message, response=response_text, metadata={"domain": "device_control"}, user_id=request.user_id)
             metrics.increment("requests_successful")
             return ChatResponse(
                 status=ResponseStatus.OK, response=response_text, response_id=rid,
@@ -2225,6 +2236,7 @@ class SentientPipelineV2:
                     request.message, agent_result.answer,
                     metadata={"mode": "agent", "steps": agent_result.total_steps,
                               "domain": str(request.domain)},
+                    user_id=request.user_id,
                 )
             metrics.increment("requests_successful")
             return ChatResponse(
@@ -2267,6 +2279,7 @@ class SentientPipelineV2:
                     metadata = {"domain": str(request.domain), "mode": "deep",
                                 "passes": deep_result.total_passes,
                                 "session_id": request.session_id},
+                    user_id=request.user_id,
                 )
                 self.learner.learn_from_interaction(
                     user_message = request.message,
@@ -2340,7 +2353,8 @@ class SentientPipelineV2:
         timings["prediction"] = int((time.time() - t0) * 1000)
 
         t0        = time.time()
-        new_goals = self.goals.infer_goals(
+        user_goals = self._goals_for_user(request.user_id)
+        new_goals = user_goals.infer_goals(
             message=request.message, session_id=request.session_id,
             domain=str(domain), self_model=self.self_model)
         timings["goals"] = int((time.time() - t0) * 1000)
@@ -2361,13 +2375,13 @@ class SentientPipelineV2:
         timings["planning"] = int((time.time() - t0) * 1000)
 
         t0       = time.time()
-        memories = self.memory.retrieve(enriched, top_k=cfg.memory.top_k)
+        memories = self.memory.retrieve(enriched, top_k=cfg.memory.top_k, user_id=request.user_id)
         mem_ctx  = self.memory.format_context(memories)
         timings["episodic"] = int((time.time() - t0) * 1000)
 
         self_ctx = self.self_model.get_identity_context(str(domain), self.kb)
         cog_ctx  = cog.format_for_prompt()
-        goal_ctx = self.goals.get_active_context(str(domain))
+        goal_ctx = user_goals.get_active_context(str(domain))
         prompt   = self._build_generation_prompt(
             message=enriched, plan=plan, intel_context=intel_context,
             mem_context=mem_ctx, domain=domain, self_context=self_ctx,
@@ -2442,6 +2456,7 @@ class SentientPipelineV2:
                 self.memory.store(
                     query=request.message, response=code_response,
                     metadata={"domain": "coding", "multimodal": False},
+                    user_id=request.user_id,
                 )
                 metrics.increment("requests_successful")
                 images = []
@@ -2701,6 +2716,7 @@ class SentientPipelineV2:
                 "facts_new": lr.facts_stored, "session_id": request.session_id,
                 "multimodal": is_mm,
             },
+            user_id=request.user_id,
         )
         self.self_model.update_facts_learned(lr.facts_stored)
 
@@ -2728,7 +2744,7 @@ class SentientPipelineV2:
             logger.warning(f"Predictive update skipped: {e}")
 
         try:
-            self.goals.update_from_interaction(
+            user_goals.update_from_interaction(
                 message=request.message, response=final_response,
                 domain=str(domain), quality=ref.quality_score if ref else 5.0,
                 verified=verified,
