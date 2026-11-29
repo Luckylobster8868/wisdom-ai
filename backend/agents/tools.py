@@ -654,7 +654,8 @@ class JarvisAgent:
                     history.append("No valid registered tool candidates; planner must revise the options.")
                     continue
                 try:
-                    decision = action_ranker(candidates)
+                    ranked_candidates = [{key: value for key, value in item.items() if key != 'input'} for item in candidates]
+                    decision = action_ranker(ranked_candidates)
                     decision_id = decision.get('decision_id')
                     selected_id = (decision.get('selected') or {}).get('id')
                     selected = next((item for item in candidates if item['id'] == selected_id), None)
@@ -853,11 +854,11 @@ What do you do next?"""
     @staticmethod
     def _parse_tool_options(text: str) -> list[dict]:
         """Parse optional planner alternatives; validate names against TOOLS later."""
-        match = re.search(r'OPTIONS:\s*(\[.*?\])', text, re.DOTALL | re.I)
+        match = re.search(r'OPTIONS:\\s*', text, re.I)
         if not match:
             return []
         try:
-            value = json.loads(match.group(1))
+            value, _ = json.JSONDecoder().raw_decode(text[match.end():].lstrip())
         except json.JSONDecodeError:
             return []
         if not isinstance(value, list):
