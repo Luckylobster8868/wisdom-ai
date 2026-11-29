@@ -2831,8 +2831,14 @@ class SentientPipelineV2:
         import json as _j, re as _r
         from backend.routers.admin import get_registered_agent_url, clear_agent_url
         agent_url    = get_registered_agent_url()
-        agent_secret = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
+        agent_secret = os.getenv("WISDOM_AGENT_SECRET", "")
         groq_key     = os.getenv("GROQ_API_KEY", "")
+
+        if not agent_secret:
+            return {
+                "response": "Device-agent authentication is not configured. Set WISDOM_AGENT_SECRET on both the backend and device agent.",
+                "screenshot": None,
+            }
 
         if not agent_url:
             return {
