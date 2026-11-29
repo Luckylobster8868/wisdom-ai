@@ -34,3 +34,9 @@ Do not commit real secrets to Git, paste them into issues, or expose them in fro
 This change hardens the admin and device-agent routes only. It does **not** establish that every public API route is authenticated. In particular, review the OpenAI-compatible `/v1` endpoints, chat/generation routes, CORS policy, rate limiting across multiple workers, tool execution isolation, and persistent secret management before exposing Wisdom to untrusted users.
 
 Regex-based prompt or code filters are not a security sandbox. Any tool that executes user- or model-generated code must run in a separately constrained environment with resource limits and no ambient credentials.
+
+## Agent tool execution
+
+Agent tools marked `CONFIRM` now fail closed unless the caller explicitly enables confirmation. The current agent does not yet implement an interactive approval handshake, so those tools are unavailable by default.
+
+The `execute_python` tool is marked restricted and disabled. Its current implementation uses regex filtering plus a subprocess timeout; that is not an OS-level sandbox and must not be treated as one. Re-enable it only after implementing isolated execution (separate container or equivalent), resource limits, filesystem/network isolation, and secret removal.
