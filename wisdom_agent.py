@@ -878,6 +878,50 @@ def verify_secret(x_secret: str = Header(default="")):
         raise HTTPException(status_code=403, detail="Invalid secret key")
 
 
+HUD_SESSION_COOKIE = "wisdom_hud_session"
+HUD_SESSION_TTL_SECONDS = 8 * 60 * 60
+
+
+def _make_hud_session(now: int | None = None) -> str:
+    """Create an expiring, signed HUD cookie without storing the device secret in JS."""
+    if not SECRET_KEY:
+        raise HTTPException(status_code=503, detail="Device-agent authentication is not configured")
+    expires = int(time.time() if now is None else now) + HUD_SESSION_TTL_SECONDS
+    payload = str(expires)
+    signature = hmac.new(
+        SECRET_KEY.encode("utf-8"),
+        f"wisdom-hud:{payload}".encode("utf-8"),
+        digestmod="sha256",
+    ).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def _valid_hud_session(token: str, now: int | None = None) -> bool:
+    if not SECRET_KEY or not token or "." not in token:
+        return False
+    payload, signature = token.split(".", 1)
+    if not payload.isdigit() or len(signature) != 64:
+        return False
+    expires = int(payload)
+    current = int(time.time() if now is None else now)
+    if expires <= current or expires > current + HUD_SESSION_TTL_SECONDS:
+        return False
+    expected = hmac.new(
+        SECRET_KEY.encode("utf-8"),
+        f"wisdom-hud:{payload}".encode("utf-8"),
+        digestmod="sha256",
+    ).hexdigest()
+    return hmac.compare_digest(signature, expected)
+
+
+def verify_hud_session(request: Request) -> None:
+    """Authorize same-origin HUD requests using an expiring HttpOnly cookie."""
+    if not SECRET_KEY:
+        raise HTTPException(status_code=503, detail="Device-agent authentication is not configured")
+    if not _valid_hud_session(request.cookies.get(HUD_SESSION_COOKIE, "")):
+        raise HTTPException(status_code=401, detail="HUD session expired or not authenticated")
+
+
 # ══════════════════════════════════════════════════════════════
 # HELPERS
 # ══════════════════════════════════════════════════════════════
@@ -5273,11 +5317,69 @@ AGENT_HOST = os.getenv("AGENT_HOST", "127.0.0.1").strip() or "127.0.0.1"
 # JARVIS HUD ENDPOINTS
 # ═══════════════════════════════════════════════════════════════════════════
 
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
+
+class HudSessionRequest(BaseModel):
+    secret: str
+
 
 @app.get("/hud", response_class=HTMLResponse)
 def serve_hud():
-    """Serve the JARVIS HUD dashboard HTML."""
+    """Serve a login screen; the permanent device secret is never embedded in HUD JS."""
+    return HTMLResponse(content="""<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wisdom HUD Login</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0a0a;color:#eee;font:15px system-ui}
+main{width:min(360px,calc(100% - 40px));padding:28px;background:#141414;border:1px solid #333;border-radius:14px}
+h1{font-size:20px;letter-spacing:3px;font-weight:400}p{color:#999;font-size:13px;line-height:1.5}
+input,button{width:100%;box-sizing:border-box;padding:12px;margin-top:12px;border-radius:8px}
+input{background:#080808;color:#eee;border:1px solid #444}button{background:#eee;color:#111;border:0;font-weight:600;cursor:pointer}
+#error{color:#ef7777;min-height:20px}
+</style>
+<main><h1>WISDOM</h1><p>Unlock this local HUD with your device secret. The secret is sent only to this agent to establish an expiring session.</p>
+<form id="login"><input id="secret" type="password" autocomplete="current-password" placeholder="Device secret" required>
+<button type="submit">Unlock HUD</button><p id="error" role="alert"></p></form></main>
+<script>
+document.getElementById('login').addEventListener('submit',async function(e){
+ e.preventDefault();const error=document.getElementById('error');error.textContent='Authenticating…';
+ try{const r=await fetch('/hud/session',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({secret:document.getElementById('secret').value})});
+ if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.detail||'Authentication failed');}
+ document.getElementById('secret').value='';location.replace('/hud/app');
+ }catch(err){error.textContent=err.message;}
+});
+</script></html>""")
+
+
+@app.post("/hud/session")
+def create_hud_session(req: HudSessionRequest, request: Request, response: Response):
+    """Exchange the device secret for an expiring HttpOnly HUD session."""
+    if not SECRET_KEY:
+        raise HTTPException(status_code=503, detail="Device-agent authentication is not configured")
+    if not req.secret or not hmac.compare_digest(req.secret, SECRET_KEY):
+        raise HTTPException(status_code=403, detail="Invalid device secret")
+    response.set_cookie(
+        key=HUD_SESSION_COOKIE,
+        value=_make_hud_session(),
+        max_age=HUD_SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=request.url.scheme == "https",
+        samesite="strict",
+        path="/",
+    )
+    return {"authenticated": True, "expires_in": HUD_SESSION_TTL_SECONDS}
+
+
+@app.post("/hud/logout")
+def destroy_hud_session(response: Response):
+    response.delete_cookie(key=HUD_SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+    return {"authenticated": False}
+
+
+@app.get("/hud/app", response_class=HTMLResponse)
+def serve_hud_app(request: Request):
+    """Serve the dashboard only after the browser has a valid HUD session."""
+    verify_hud_session(request)
     try:
         from jarvis_hud import HUD_HTML
         return HTMLResponse(content=HUD_HTML)
@@ -5286,8 +5388,9 @@ def serve_hud():
 
 
 @app.get("/hud/data")
-def hud_data():
-    """Return ALL live data for the HUD — system, finance, news, tasks, space, AI stats."""
+def hud_data(request: Request):
+    """Return live HUD data only to an authenticated HUD session."""
+    verify_hud_session(request)
     import concurrent.futures
     from startup_greeting import get_briefing_data, _get_news, _get_weather
     from datetime import datetime
@@ -5564,8 +5667,9 @@ def hud_data():
 
 
 @app.get("/admin/learning_stats")
-def learning_stats():
-    """Return auto-learner statistics."""
+def learning_stats(request: Request):
+    """Return auto-learner statistics to the authenticated HUD."""
+    verify_hud_session(request)
     try:
         from auto_learner import get_stats
         return get_stats()
@@ -5683,24 +5787,27 @@ async def vision_context(x_secret: str = Header(None)):
 
 
 @app.get("/memory/stats")
-async def memory_stats():
+async def memory_stats(request: Request):
     """Get learning database statistics."""
+    verify_hud_session(request)
     if not _memory_db:
         return {"error": "memory_db not loaded"}
     return _memory_db.get_stats()
 
 
 @app.get("/memory/context")
-async def memory_context():
+async def memory_context(request: Request):
     """Get the personalised context block for this user."""
+    verify_hud_session(request)
     if not _memory_db:
         return {"context": ""}
     return {"context": _memory_db.get_context_block()}
 
 
 @app.post("/memory/export_finetune")
-async def export_finetune():
+async def export_finetune(request: Request):
     """Export fine-tuning data accumulated since last export."""
+    verify_hud_session(request)
     if not _command_learner:
         raise HTTPException(503, "command_learner not loaded")
     n = _command_learner.run_weekly_export()
@@ -5708,8 +5815,9 @@ async def export_finetune():
 
 
 @app.get("/task/history")
-async def task_history(query: str = ""):
+async def task_history(request: Request, query: str = ""):
     """Get history of past task attempts for debugging."""
+    verify_hud_session(request)
     if not _memory_db:
         return {"history": []}
     history = _memory_db.get_task_history(query or "click", limit=10)
