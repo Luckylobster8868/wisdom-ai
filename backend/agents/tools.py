@@ -606,6 +606,7 @@ class JarvisAgent:
         task_type:    str = "general",
         auto_confirm: bool = False,
         action_ranker: Optional[Any] = None,
+        action_outcome_recorder: Optional[Any] = None,
     ) -> AgentResult:
         """
         Execute a task using available tools.
@@ -629,6 +630,7 @@ class JarvisAgent:
         confirm = auto_confirm or cfg.agents.auto_confirm
 
         for step_num in range(1, cfg.agents.max_steps + 1):
+            decision_id = None
             # THINK: build prompt with everything the agent knows so far
             prompt = self._build_react_prompt(task, steps, history, context, task_type)
 
@@ -651,6 +653,7 @@ class JarvisAgent:
                 if candidates:
                     try:
                         decision = action_ranker(candidates)
+                        decision_id = decision.get('decision_id')
                         selected_id = (decision.get('selected') or {}).get('id')
                         selected = next((item for item in candidates if item['id'] == selected_id), None)
                         if selected:
@@ -729,6 +732,15 @@ class JarvisAgent:
             if verification["status"] == "failed" and tool_result.success:
                 tool_result.success = False
                 tool_result.error = verification["reason"]
+            if decision_id and action_outcome_recorder and verification["status"] in {"verified", "failed"}:
+                try:
+                    action_outcome_recorder(
+                        decision_id,
+                        1.0 if verification["status"] == "verified" else 0.0,
+                        f"Tool-level verification: {verification['status']}; {verification['reason']}",
+                    )
+                except Exception as exc:
+                    logger.warning("Could not record decision outcome", extra={"error": str(exc)[:160]})
 
             # Record step
             step = AgentStep(
