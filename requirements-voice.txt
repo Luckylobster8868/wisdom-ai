@@ -1,7 +1,10 @@
-# Optional local speaker verification. Resemblyzer installs PyTorch transitively.
-# Install only when voice biometrics are needed: python -m pip install -r requirements-voice.txt
+# Optional local voice stack. Resemblyzer installs PyTorch transitively.
+# Install only when local wake-word commands and speaker verification are needed.
 scipy>=1.11,<2
 soundfile>=0.12,<1
 sounddevice>=0.4,<1
 resemblyzer>=0.1.4,<1
 librosa>=0.10,<1
+SpeechRecognition>=3.10,<4
+noisereduce>=3,<4
+pynput>=1.7,<2
