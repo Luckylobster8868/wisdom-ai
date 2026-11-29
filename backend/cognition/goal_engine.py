@@ -388,7 +388,6 @@ class GoalEngine:
             context     = trigger[:100],
             status      = ACTIVE,
             expires_at  = time.time() + LEARNING_GOAL_TTL,
-            domain      = weak_domain,
             domain      = domain,
             sub_goals   = [
                 SubGoal("Assess current knowledge level", 1.0),
@@ -452,6 +451,7 @@ class GoalEngine:
             context     = f"Self-model identified {weak_domain} as weak area",
             status      = ACTIVE,
             expires_at  = time.time() + LEARNING_GOAL_TTL,
+            domain      = weak_domain,
             sub_goals   = [
                 SubGoal(f"Gather more {weak_domain} facts from interactions", 0.9),
                 SubGoal(f"Verify existing {weak_domain} facts via belief revision", 0.8),
