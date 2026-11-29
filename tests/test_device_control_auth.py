@@ -20,6 +20,7 @@ from backend.routers.agent_progress import router as agent_progress_router
 from backend.routers.images import router as images_router
 from backend.routers.generate import router as generate_router
 from backend.routers.documents import router as documents_router
+from backend.routers.quantum import router as quantum_router
 from backend.connectors import router as connectors_router
 from backend.models.schemas import ChatResponse, ResponseStatus
 
@@ -47,6 +48,7 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.app.include_router(images_router)
         self.app.include_router(generate_router)
         self.app.include_router(documents_router)
+        self.app.include_router(quantum_router)
         self.app.include_router(connectors_router, prefix="/connectors")
         self.app.state.pipeline = _PipelineStub()
         self.client = TestClient(self.app)
@@ -135,6 +137,19 @@ class DeviceControlAuthTests(unittest.TestCase):
     def test_public_connector_catalog_remains_available(self):
         response = self.client.get("/connectors/list")
         self.assertEqual(response.status_code, 200, response.text)
+
+    def test_quantum_jobs_require_owner_session_but_metadata_is_public(self):
+        run = self.client.post(
+            "/quantum/run",
+            json={"task_type": "bell_state", "params": {}, "shots": 128},
+        )
+        self.assertEqual(run.status_code, 403, run.text)
+        jobs = self.client.get("/quantum/jobs")
+        self.assertEqual(jobs.status_code, 403, jobs.text)
+        backends = self.client.get("/quantum/backends")
+        self.assertEqual(backends.status_code, 200, backends.text)
+        tasks = self.client.get("/quantum/tasks")
+        self.assertEqual(tasks.status_code, 200, tasks.text)
 
     def test_shared_document_ingest_and_memory_counts_require_owner_session(self):
         ingest = self.client.post(
