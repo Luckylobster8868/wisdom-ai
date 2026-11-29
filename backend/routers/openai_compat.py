@@ -27,16 +27,18 @@ at this server's base URL + /v1, e.g.:
       }
     }
   }
-No API key needed on OpenCode's side — this endpoint doesn't require
-auth itself (same trust boundary as the rest of this app's unauthenticated
-routes; see the KILL_SECRET/ADMIN_SECRET warnings already flagged
-elsewhere in this project for the broader auth gap worth closing).
+Set OPENAI_COMPAT_API_KEY on the server and pass it from OpenCode
+as an Authorization: Bearer token (or x-api-key header). Both /v1 routes
+fail closed if the secret is not configured.
 """
 
+import hmac
 import time
 import uuid
-from fastapi import APIRouter
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import JSONResponse
+
+from backend.config import cfg
 from pydantic import BaseModel
 
 from backend.providers.router import get_router
@@ -59,8 +61,29 @@ class OAIChatRequest(BaseModel):
     stream:      bool  = False   # streaming not implemented — see note below
 
 
+def _require_api_key(authorization: str | None, x_api_key: str | None) -> None:
+    """Fail closed unless a dedicated OpenAI-compatible API key is configured."""
+    expected = cfg.security.openai_compat_api_key
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="OpenAI-compatible API is disabled: configure OPENAI_COMPAT_API_KEY.",
+        )
+
+    supplied = x_api_key or ""
+    if authorization and authorization.lower().startswith("bearer "):
+        supplied = authorization[7:].strip()
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+
+
 @router.post("/v1/chat/completions")
-async def chat_completions(req: OAIChatRequest):
+async def chat_completions(
+    req: OAIChatRequest,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None),
+):
+    _require_api_key(authorization, x_api_key)
     """
     Minimal OpenAI-compatible chat completion. Non-streaming only for
     now — if OpenCode (or whatever you're wiring this to) requires
@@ -127,7 +150,11 @@ async def chat_completions(req: OAIChatRequest):
 
 
 @router.get("/v1/models")
-async def list_models():
+async def list_models(
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None),
+):
+    _require_api_key(authorization, x_api_key)
     """OpenCode (and most OpenAI-SDK clients) call this on startup to
     populate the model picker — needs to return at least one entry or
     the custom provider won't show up as usable."""
