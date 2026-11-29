@@ -32,7 +32,7 @@ Run:
 Prints a public URL — add to Render as DEVICE_AGENT_URL
 """
 
-import os, sys, json, time, base64, subprocess, platform, threading, shutil, tempfile, re, difflib, hmac
+import os, sys, json, time, base64, subprocess, platform, threading, shutil, tempfile, re, difflib, hmac, secrets
 from typing import Optional, List, Dict, Any
 from fastapi import FastAPI, HTTPException, Header, Request
 
@@ -880,6 +880,37 @@ def verify_secret(x_secret: str = Header(default="")):
 
 HUD_SESSION_COOKIE = "wisdom_hud_session"
 HUD_SESSION_TTL_SECONDS = 8 * 60 * 60
+HUD_PAIRING_TTL_SECONDS = 15 * 60
+_HUD_PAIRING_CODE = ""
+_HUD_PAIRING_EXPIRES_AT = 0.0
+_HUD_PAIRING_LOCK = threading.Lock()
+
+
+def _issue_hud_pairing_code(now: float | None = None) -> str:
+    """Create a one-time, short-lived code shown only in the local agent console."""
+    global _HUD_PAIRING_CODE, _HUD_PAIRING_EXPIRES_AT
+    code = secrets.token_urlsafe(24)
+    with _HUD_PAIRING_LOCK:
+        _HUD_PAIRING_CODE = code
+        _HUD_PAIRING_EXPIRES_AT = (time.time() if now is None else now) + HUD_PAIRING_TTL_SECONDS
+    return code
+
+
+def _consume_hud_pairing_code(candidate: str, now: float | None = None) -> bool:
+    """Consume the pairing code exactly once; never accept an expired code."""
+    global _HUD_PAIRING_CODE, _HUD_PAIRING_EXPIRES_AT
+    current = time.time() if now is None else now
+    with _HUD_PAIRING_LOCK:
+        valid = bool(
+            _HUD_PAIRING_CODE
+            and current < _HUD_PAIRING_EXPIRES_AT
+            and candidate
+            and hmac.compare_digest(candidate, _HUD_PAIRING_CODE)
+        )
+        if valid:
+            _HUD_PAIRING_CODE = ""
+            _HUD_PAIRING_EXPIRES_AT = 0.0
+        return valid
 
 
 def _make_hud_session(now: int | None = None) -> str:
@@ -5482,7 +5513,7 @@ AGENT_HOST = os.getenv("AGENT_HOST", "127.0.0.1").strip() or "127.0.0.1"
 from fastapi.responses import HTMLResponse, Response
 
 class HudSessionRequest(BaseModel):
-    secret: str
+    pairing_code: str
 
 
 @app.get("/hud", response_class=HTMLResponse)
@@ -5499,15 +5530,15 @@ input,button{width:100%;box-sizing:border-box;padding:12px;margin-top:12px;borde
 input{background:#080808;color:#eee;border:1px solid #444}button{background:#eee;color:#111;border:0;font-weight:600;cursor:pointer}
 #error{color:#ef7777;min-height:20px}
 </style>
-<main><h1>WISDOM</h1><p>Unlock this local HUD with your device secret. The secret is sent only to this agent to establish an expiring session.</p>
-<form id="login"><input id="secret" type="password" autocomplete="current-password" placeholder="Device secret" required>
-<button type="submit">Unlock HUD</button><p id="error" role="alert"></p></form></main>
+<main><h1>WISDOM</h1><p>Enter the one-time pairing code printed in the local agent terminal. It expires after 15 minutes and can be used once.</p>
+<form id="login"><input id="pairing" type="password" autocomplete="one-time-code" placeholder="One-time pairing code" required>
+<button type="submit">Pair this browser</button><p id="error" role="alert"></p></form></main>
 <script>
 document.getElementById('login').addEventListener('submit',async function(e){
- e.preventDefault();const error=document.getElementById('error');error.textContent='Authenticating…';
- try{const r=await fetch('/hud/session',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({secret:document.getElementById('secret').value})});
- if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.detail||'Authentication failed');}
- document.getElementById('secret').value='';location.replace('/hud/app');
+ e.preventDefault();const error=document.getElementById('error');error.textContent='Pairing…';
+ try{const r=await fetch('/hud/session',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({pairing_code:document.getElementById('pairing').value})});
+ if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.detail||'Pairing failed');}
+ document.getElementById('pairing').value='';location.replace('/hud/app');
  }catch(err){error.textContent=err.message;}
 });
 </script></html>""")
@@ -5515,11 +5546,11 @@ document.getElementById('login').addEventListener('submit',async function(e){
 
 @app.post("/hud/session")
 def create_hud_session(req: HudSessionRequest, request: Request, response: Response):
-    """Exchange the device secret for an expiring HttpOnly HUD session."""
+    """Exchange the one-time console pairing code for an expiring HttpOnly HUD session."""
     if not SECRET_KEY:
         raise HTTPException(status_code=503, detail="Device-agent authentication is not configured")
-    if not req.secret or not hmac.compare_digest(req.secret, SECRET_KEY):
-        raise HTTPException(status_code=403, detail="Invalid device secret")
+    if not _consume_hud_pairing_code(req.pairing_code):
+        raise HTTPException(status_code=403, detail="Invalid, expired, or already-used pairing code")
     response.set_cookie(
         key=HUD_SESSION_COOKIE,
         value=_make_hud_session(),
@@ -5988,6 +6019,11 @@ async def task_history(request: Request, query: str = ""):
 
 if __name__ == "__main__":
     print(f"\n🤖 WISDOM Jarvis Agent starting...")
+    if SECRET_KEY:
+        pairing_code = _issue_hud_pairing_code()
+        print(f"   HUD pairing code (one use, 15 min): {pairing_code}")
+    else:
+        print("   HUD pairing unavailable: set WISDOM_AGENT_SECRET in .env")
     print(f"   Platform  : {PLATFORM}")
     print(f"   GUI control: {'✓' if PYAUTOGUI_OK else '✗  pip install pyautogui'}")
     print(f"   Monitoring : {'✓' if PSUTIL_OK else '✗  pip install psutil'}")
