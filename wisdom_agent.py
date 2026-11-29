@@ -352,6 +352,7 @@ def _floating_orb_run_main_thread():
     # 2. On wake → record command audio → Groq Whisper → execute/respond
     # 3. Speak response via ElevenLabs or pyttsx3
     _wake_active = [True]   # set to False to pause
+    _voice_auth_notice = [False]
 
     def _fuzzy_wake_match(text, wake_words, threshold=0.72):
         """
@@ -655,6 +656,23 @@ def _floating_orb_run_main_thread():
         except Exception as e:
             return "Connection error.", str(e)
 
+    def _orb_authorize_voice_command(audio_bytes):
+        """Fail closed unless the recorded command matches an enrolled owner voice."""
+        if not audio_bytes or _voice_biometrics is None:
+            logger.warning("Voice command denied: voice biometric module unavailable")
+            return False
+        try:
+            result = _voice_biometrics.verify(
+                audio_bytes, sample_rate=16000, require_role="owner"
+            )
+            if not getattr(result, "authorized", False):
+                logger.warning("Voice command denied: %s", getattr(result, "reason", "unverified speaker"))
+                return False
+            return True
+        except Exception as exc:
+            logger.warning("Voice command denied: biometric verification failed: %s", exc)
+            return False
+
     def _orb_wake_loop():
         """
         Always-on wake word listener — starts on orb launch, no button needed.
@@ -736,6 +754,14 @@ def _floating_orb_run_main_thread():
                     _orb_speak("Didn't catch that.")
                     _ui_queue.put(("pulse", False))
                     continue
+
+                if not _orb_authorize_voice_command(audio_bytes):
+                    if not _voice_auth_notice[0]:
+                        _orb_speak("I could not verify your owner voice. Please enroll your voice profile first.")
+                        _voice_auth_notice[0] = True
+                    _ui_queue.put(("pulse", False))
+                    continue
+                _voice_auth_notice[0] = False
 
                 cmd = _orb_transcribe(audio_bytes)
                 if not cmd or len(cmd.strip()) < 2:
