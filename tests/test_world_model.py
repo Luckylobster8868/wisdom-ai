@@ -137,5 +137,56 @@ class TemporalWorldModelTests(unittest.TestCase):
                 expected_object="healthy", rationale="test", confidence=1.5,
             )
 
+
+    def test_scenario_simulation_traces_only_explicit_causal_links(self):
+        facts = [
+            Fact(subject="power_failure", predicate="causes", obj="service_outage",
+                 confidence=0.8, source="verified_incident",
+                 timestamp="2026-11-28T10:00:00+00:00"),
+            Fact(subject="service_outage", predicate="leads_to", obj="missed_jobs",
+                 confidence=0.5, source="incident_report",
+                 timestamp="2026-11-28T10:05:00+00:00"),
+            Fact(subject="service_outage", predicate="status", obj="degraded",
+                 confidence=0.99, source="observation",
+                 timestamp="2026-11-28T10:06:00+00:00"),
+        ]
+        self.model.record_facts(facts, user_id="owner")
+        scenario = self.model.simulate_scenario(["power_failure"], user_id="owner")
+
+        consequences = scenario["consequences"]
+        self.assertEqual(
+            [item["consequence"] for item in consequences],
+            ["service_outage", "missed_jobs"],
+        )
+        self.assertEqual(consequences[1]["path"],
+                         ["power_failure", "service_outage", "missed_jobs"])
+        self.assertAlmostEqual(consequences[1]["confidence"], 0.4)
+        self.assertIn("Only explicitly stored causal predicates are traversed.",
+                      scenario["assumptions"])
+
+    def test_scenario_simulation_is_user_scoped_and_cycle_safe(self):
+        self.model.record_facts([
+            Fact(subject="a", predicate="causes", obj="b",
+                 timestamp="2026-11-28T10:00:00+00:00"),
+            Fact(subject="b", predicate="causes", obj="a",
+                 timestamp="2026-11-28T10:01:00+00:00"),
+        ], user_id="owner")
+        self.model.record_facts([
+            Fact(subject="a", predicate="causes", obj="private_effect",
+                 timestamp="2026-11-28T10:02:00+00:00"),
+        ], user_id="other")
+
+        owner_result = self.model.simulate_scenario(["a"], user_id="owner")
+        other_result = self.model.simulate_scenario(["a"], user_id="other")
+        self.assertEqual([x["consequence"] for x in owner_result["consequences"]], ["b"])
+        self.assertEqual([x["consequence"] for x in other_result["consequences"]],
+                         ["private_effect"])
+
+    def test_scenario_simulation_handles_unknown_initiators(self):
+        result = self.model.simulate_scenario(["unknown_condition"], user_id="owner")
+        self.assertEqual(result["consequences"], [])
+        self.assertEqual(result["initiators"], ["unknown_condition"])
+
+
 if __name__ == "__main__":
     unittest.main()
