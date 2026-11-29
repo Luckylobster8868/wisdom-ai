@@ -1,6 +1,6 @@
 # Wisdom Component Audit
 
-**Scope:** source inspection of `wisdom/foundation-audit` at `edcf5344658a73fd5dcb9d288d4648eef09b1a67`.
+**Scope:** source inspection of `wisdom/foundation-audit` (continuously updated; latest HUD-session work is in commit `b4dd72b` and subsequent tests).
 
 **Important:** This is a source-level audit, not a claim that the laptop agent was installed or exercised on a real Windows/Linux machine. The latest CI run at the time of this audit passed the Python unit-test job (37 tests); those tests do not establish that the device agent, GUI automation, camera, microphone, ADB, ngrok tunnel, or deployment work end to end.
 
@@ -13,25 +13,25 @@
 | Local agent startup/setup | **Portable setup patch committed; Windows runtime test pending** | `WISDOM_AGENT_SETUP.bat`, `requirements-device.txt` | Setup now derives paths from its own location, creates a project-local virtual environment, installs a dedicated device dependency set, registers protocol/startup per-user without requesting elevation, and launches the local environment. It has not yet been executed on a real Windows machine. |
 | Device-agent transport | **Fragile / needs redesign** | `wisdom_agent.py:5172-5193`, `5032-5080` | Relies on an optional ngrok tunnel to expose a laptop service publicly. Without pyngrok or a working tunnel, remote access is unavailable. Registration uses a shared secret and a single process-global device URL. |
 | Backend registration config | **Patched; live registration not yet exercised** | `wisdom_agent.py` config and `auto_register_backend()` | Registration now honors explicit `BACKEND_URL` and falls back to the already-loaded `WISDOM_BACKEND_URL` configuration. A successful registration still depends on a configured shared secret, reachable backend, and working ngrok tunnel. |
-| Device-agent listener | **Loopback-by-default patch committed; pairing still needs work** | `wisdom_agent.py` startup configuration and protected action routes | The service now binds to `127.0.0.1` by default; an operator can explicitly override `AGENT_HOST`. ngrok can still tunnel to loopback. Action routes require `WISDOM_AGENT_SECRET` and deny requests when it is missing. The service still uses a shared secret rather than per-device pairing/rotatable sessions, and informational/UI routes need a separate exposure review. |
-| Voice biometrics | **Unsafe fail-open behavior** | `voice_biometrics.py:279-309` | Returns `authorized=True` when Resemblyzer is unavailable or no voice profiles exist. It must never be treated as an authorization boundary in this state. Voice similarity also should not be the sole factor for high-impact actions. |
+| Device-agent listener and HUD | **Local HUD session added; per-device pairing remains outstanding** | `wisdom_agent.py` session helpers and HUD routes | Listener binds to loopback by default. `/hud` now serves a login page; the owner exchanges the device secret for an 8-hour signed HttpOnly, SameSite=Strict cookie. The dashboard and its data endpoint, memory stats/context/export, task history and learning stats require that session. The long-lived secret is not embedded in HUD JavaScript. The agent still uses one shared device secret for machine-to-machine actions rather than per-device pairing/rotation. |
+| Voice biometrics | **Fail-closed behavior patched; command authorization integration pending** | `voice_biometrics.py`; `tests/test_voice_biometrics.py` | Missing Resemblyzer, empty enrollment and profile lookup errors deny access. Tests cover these cases and a valid owner match. Voice biometrics are not yet wired into every voice-command authorization path and should not be the sole factor for high-impact actions. |
 | Vision / screen capture | **Explicit opt-in and route-auth patch committed; device validation pending** | `vision_module.py`; `wisdom_agent.py` vision startup and routes | Camera/screen background loops no longer start automatically at agent boot. Authenticated `/vision/start` and `/vision/stop` routes control background capture; query/context routes now require the device secret. Optional OpenCV, Ultralytics, NumPy, MSS and HTTPX dependencies can still disable individual paths. On-demand screen capture occurs only after an authenticated query request. |
 | Voice input endpoint | **Provider-dependent** | `backend/routers/transcribe.py` | Transcription requires a configured Groq key; without it the endpoint returns 503. This is not an offline/local speech path. |
 | Python execution in central agent | **Disabled by design** | `backend/agents/tools.py:427-482`, `521-557` | The registry marks execution restricted and describes it as disabled. Regex filtering is not a security sandbox; enable only after OS/container isolation and resource limits are tested. |
-| Dependency installation | **Incomplete for device capabilities** | `requirements.txt`, `wisdom_agent.py:24-27` | Core requirements do not install all optional device/voice/vision dependencies. The local agent's docstring lists a separate manual install command, so a standard project install does not produce the advertised full capability set. |
+| Dependency installation | **Separated core/device dependencies; optional vision and voice still need validation** | `requirements.txt`, `requirements-device.txt`, `WISDOM_AGENT_SETUP.bat` | Windows setup creates a local virtual environment and installs a dedicated device dependency set. Optional speech/vision model packages remain separate because of their size and platform-specific requirements. Physical Windows/Linux install tests are still outstanding. |
 | Documentation identity | **Stale** | `README.md` | README still calls the project “SENTIENT AI v2” and contains a clone URL using `your-username/sentient-ai-v2`; it does not describe the current Wisdom architecture or local agent setup. |
 
 ## What the current CI does and does not prove
 
-- The feature branch's latest recorded unit-test workflow passed 37 tests.
+- The feature branch's current unit-test workflow includes source-level security checks for the local device agent and HUD session; see the latest CI run linked from PR #1.
 - Those tests cover memory recovery, goal tracking, world-model behavior, decision ranking, tool selection, loop detection and execution verification.
 - They do **not** exercise the local FastAPI device agent on Windows/Linux, GUI input, real screen capture, camera access, ADB connectivity, ngrok registration, speech transcription against Groq, or a complete request from the central agent through to a laptop action.
 - Therefore, “CI green” must not be described as “Jarvis works on the laptop.”
 
 ## Recommended repair order
 
-1. **Finish installation validation:** the Windows setup now uses a location-independent path and isolated environment; run it on a real Windows machine, add the Omarchy/Linux user-service installer, and provide a diagnostic command that reports exactly which features are available.
-2. **Replace fragile device registration:** loopback binding is now the default and the ngrok tunnel remains optional. Next use an authenticated outbound device connection or a deliberately configured tunnel, with per-device identity, revocable credentials, health/heartbeat and reconnect handling.
+1. **Finish installation validation:** run the Windows setup on a real machine, add the Omarchy/Linux user-service installer, and provide a diagnostic command that reports exactly which features are available.
+2. **Replace fragile device registration:** loopback binding is the default and ngrok remains optional. Use an authenticated outbound device connection or a deliberately configured tunnel, with per-device identity, revocable credentials, health/heartbeat and reconnect handling.
 3. **Unify the existing laptop-action path with the central agent:** preserve `_execute_device_action` and the existing local action implementations, but expose a typed capability manifest and let the central agent select/dispatch those capabilities through one executor. Avoid duplicating or discarding the substantial existing laptop agent.
 4. **Finish voice and vision behavior:** voice fail-open is patched and tested, but biometric verification is not yet wired into every voice-command authorization path. Vision background capture is now opt-in and its sensitive routes require the device secret. Next validate real Resemblyzer enrollment/matching, visible capture status, and dependency diagnostics.
 5. **Add end-to-end smoke tests:** local agent health, authentication, harmless file action, screenshot capability, disconnected-device behavior, and Windows/Linux startup. Keep OS-specific tests in appropriate CI jobs.
@@ -80,13 +80,18 @@ The source scan also found routes that are still unauthenticated. Because the cu
 
 | Route | Current behavior | Risk / next action |
 |---|---|---|
-| `/hud/data` | Returns system metrics and aggregated briefing data (including configured GitHub activity and other dashboard data). | Add authenticated HUD session/pairing without breaking the local HUD client. |
-| `/memory/context` | Returns the personalized memory context block. | Require owner authentication. |
-| `/memory/stats` | Returns memory database statistics. | Require owner authentication. |
-| `/memory/export_finetune` | Triggers a fine-tuning data export. | Require owner authentication and audit the export destination/data. |
-| `/task/history` | Returns recent task-attempt history. | Require owner authentication; review whether screenshots or private paths can appear. |
-| `/admin/learning_stats` | Returns auto-learner statistics. | Require owner authentication. |
 | `/canva/auth`, `/canva/status` | OAuth initiation and connection status. | Restrict initiation/status to the paired owner; keep the OAuth callback reachable for the provider redirect and validate state/PKCE in the connector. |
 | `/`, `/hud`, `/canva/callback` | Health, static HUD HTML and OAuth callback. | Review individually; callback must remain reachable for OAuth but must validate state. |
 
-These routes are explicitly **not** covered by the current source-level protected-route tests. Do not describe the whole device agent as secured until this residual exposure is resolved. The next security milestone is a paired local HUD session that can authenticate dashboard requests without embedding the long-lived device secret in browser JavaScript.
+The listed HUD, memory, history and learning-stat routes are now protected by an expiring signed HttpOnly HUD cookie; regression tests check that these routes call the session verifier. Remaining exposure includes the Canva OAuth initiation/status routes and other informational routes not listed here. The current shared-secret model is still not equivalent to per-device pairing, revocation or a full threat-model review. Do not describe the whole device agent as fully secured.
+
+
+## HUD session security
+
+- `/hud` is a login page, not the dashboard itself.
+- The device secret is submitted only to the local agent login endpoint and is not stored in localStorage/sessionStorage or embedded in the dashboard JavaScript.
+- Successful login sets an 8-hour signed HMAC cookie with HttpOnly and SameSite=Strict attributes; HTTPS requests receive Secure cookies.
+- `/hud/app`, `/hud/data`, `/admin/learning_stats`, `/memory/stats`, `/memory/context`, `/memory/export_finetune` and `/task/history` require the signed session.
+- Logout clears the cookie. Rotating the device secret invalidates previously signed sessions.
+- This is a local browser session, not a multi-device pairing protocol. It does not solve the broader shared-secret design or authenticate every remaining informational/OAuth route.
+- Tests are source-level invariants; live browser, ngrok and CSRF integration testing remains pending.
