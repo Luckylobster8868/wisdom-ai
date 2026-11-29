@@ -1,8 +1,9 @@
 """WISDOM — Chat Router"""
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Header, Request
 from backend.models.schemas import ChatRequest, ChatResponse, FeedbackRequest
 from backend.layers.layer7_sdft import FeedbackCollector, FeedbackRecord
 from monitoring.logger import get_logger
+from backend.routers.device_control import require_device_control
 
 logger = get_logger("wisdom.router.chat")
 router = APIRouter()
@@ -12,7 +13,13 @@ def get_pipeline(request: Request):
     return request.app.state.pipeline
 
 @router.post("/chat", response_model=ChatResponse)
-async def chat(body: ChatRequest, request: Request) -> ChatResponse:
+async def chat(
+    body: ChatRequest,
+    request: Request,
+    x_device_control_secret: str = Header(default="", alias="X-Device-Control-Secret"),
+) -> ChatResponse:
+    if body.agent_mode:
+        require_device_control(request, x_device_control_secret)
     return await get_pipeline(request).process(body)
 
 @router.post("/feedback")
