@@ -72,3 +72,21 @@ This checks project health and integration suitability, not a guarantee that eve
 ## Acceptance criteria
 
 A component is considered **working** only after its installation path succeeds and a representative operation is executed successfully on the target platform. Import success, a README claim, a green unrelated unit-test suite, or a route existing in source is not sufficient.
+
+
+## Remaining device-agent exposure (not yet repaired)
+
+The source scan also found routes that are still unauthenticated. Because the current ngrok design forwards the whole FastAPI service, loopback binding alone does **not** make these routes private when the tunnel is active.
+
+| Route | Current behavior | Risk / next action |
+|---|---|---|
+| `/hud/data` | Returns system metrics and aggregated briefing data (including configured GitHub activity and other dashboard data). | Add authenticated HUD session/pairing without breaking the local HUD client. |
+| `/memory/context` | Returns the personalized memory context block. | Require owner authentication. |
+| `/memory/stats` | Returns memory database statistics. | Require owner authentication. |
+| `/memory/export_finetune` | Triggers a fine-tuning data export. | Require owner authentication and audit the export destination/data. |
+| `/task/history` | Returns recent task-attempt history. | Require owner authentication; review whether screenshots or private paths can appear. |
+| `/admin/learning_stats` | Returns auto-learner statistics. | Require owner authentication. |
+| `/canva/auth`, `/canva/status` | OAuth initiation and connection status. | Restrict initiation/status to the paired owner; keep the OAuth callback reachable for the provider redirect and validate state/PKCE in the connector. |
+| `/`, `/hud`, `/canva/callback` | Health, static HUD HTML and OAuth callback. | Review individually; callback must remain reachable for OAuth but must validate state. |
+
+These routes are explicitly **not** covered by the current source-level protected-route tests. Do not describe the whole device agent as secured until this residual exposure is resolved. The next security milestone is a paired local HUD session that can authenticate dashboard requests without embedding the long-lived device secret in browser JavaScript.
