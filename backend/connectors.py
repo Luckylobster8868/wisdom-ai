@@ -24,10 +24,39 @@ Set env vars for each connector you want to use.
 import os, json
 from typing import Optional
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel
 
-router = APIRouter()
+from backend.routers.device_control import require_device_control
+
+# These connectors only query public information and do not use connected
+# personal accounts or perform account writes. All account-backed actions,
+# OAuth initiation and connection-status inspection require owner auth.
+_PUBLIC_CONNECTOR_PATHS = {
+    "/connectors/list",
+    "/connectors/weather",
+    "/connectors/news",
+    "/connectors/wolfram",
+    "/connectors/wikipedia",
+    "/connectors/coingecko",
+    "/connectors/nasa",
+    "/connectors/ipinfo",
+    "/connectors/exchange",
+    "/connectors/tmdb",
+    "/connectors/openlibrary",
+}
+
+
+async def _connector_owner_gate(
+    request: Request,
+    x_device_control_secret: str = Header(default="", alias="X-Device-Control-Secret"),
+) -> None:
+    if request.url.path in _PUBLIC_CONNECTOR_PATHS:
+        return
+    require_device_control(request, x_device_control_secret)
+
+
+router = APIRouter(dependencies=[Depends(_connector_owner_gate)])
 
 
 # ══════════════════════════════════════════════════════════════
