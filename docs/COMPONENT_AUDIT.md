@@ -195,3 +195,9 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 - Added a router-level owner-session dependency for account-backed connectors, OAuth initiation and connection-status inspection.
 - Kept the connector catalog and explicitly public-data lookups available without login; these do not act on connected personal accounts.
 - The frontend now authenticates before opening the Connectors panel. Runtime tests verify account-backed connector requests are rejected anonymously while the public connector catalog remains accessible.
+
+
+## Image provider cost boundary
+
+- All provider-backed image POST operations now require owner authentication. Static style/theme/provider metadata remains public.
+- Frontend image generation and upscale flows request the same short-lived owner session used for device actions. This prevents anonymous visitors from spending the owner's configured image-provider credits.
