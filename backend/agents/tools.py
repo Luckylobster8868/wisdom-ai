@@ -60,6 +60,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 from backend.agents.loop_guard import ExecutionLoopGuard
+from backend.agents.execution_verifier import ExecutionVerifier
 
 import requests
 
@@ -588,6 +589,7 @@ class JarvisAgent:
         from backend.providers.router import get_router
         self.router    = get_router()
         self.executor  = ToolExecutor()
+        self.verifier  = ExecutionVerifier(_WORKSPACE)
         self.stats     = ToolStatistics()
         self.library   = PlanLibrary()
         self._run_count = 0
@@ -693,6 +695,13 @@ class JarvisAgent:
             else:
                 tool_result = self._execute(tool_name, tool_input)
 
+            # Verify the observable effect before updating learning statistics.
+            verification = self.verifier.verify(tool_name, tool_input, tool_result)
+            tool_result.metadata["verification"] = verification
+            if verification["status"] == "failed" and tool_result.success:
+                tool_result.success = False
+                tool_result.error = verification["reason"]
+
             # Record step
             step = AgentStep(
                 step_num   = step_num,
@@ -716,7 +725,8 @@ class JarvisAgent:
             obs_text   = tool_result.output or tool_result.error
             history.append(
                 f"Step {step_num}: {tool_name}({json.dumps(tool_input)[:100]})\n"
-                f"  → {obs_status}: {obs_text[:300]}"
+                f"  → {obs_status} | verification={verification['status']}: "
+                f"{verification['reason']}\n  {obs_text[:300]}"
             )
 
             logger.info(f"Agent step {step_num}",
