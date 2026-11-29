@@ -21,17 +21,27 @@ If `ADMIN_SECRET` is missing, these routes fail closed with HTTP 503. There is n
 
 The vision task proxy also requires `ADMIN_SECRET`, requires `WISDOM_AGENT_SECRET`, and limits `max_steps` to 1–10.
 
-## Required deployment configuration
+## Owner authentication for device control
 
-Set long, random, independent values for:
-- `ADMIN_SECRET`
-- `WISDOM_AGENT_SECRET`
+Browser-initiated device actions are owner-gated:
+- `POST /device/session` exchanges the separate `DEVICE_CONTROL_KEY` for an 8-hour signed HttpOnly cookie.
+- `GET /device/session` reports whether the browser session is active.
+- `DELETE /device/session` clears the browser session.
+- `/chat` and `/chat/stream` reject `agent_mode=true` unless the request has a valid owner cookie or the local device process supplies `X-Device-Control-Secret` matching `WISDOM_AGENT_SECRET`.
+- The local voice orb sends that header from its process environment. The frontend prompts for `DEVICE_CONTROL_KEY`; it never receives or stores `WISDOM_AGENT_SECRET`.
 
-Do not commit real secrets to Git, paste them into issues, or expose them in frontend JavaScript. Rotate them if they have ever been shared publicly.
+Configure three independent values:
+- `ADMIN_SECRET` — administration
+- `WISDOM_AGENT_SECRET` — backend-to-device and local-agent authentication
+- `DEVICE_CONTROL_KEY` — owner browser login
 
-## Known follow-up work
+All must be long, random and kept out of Git and frontend source. The browser session is same-site and intended for the same-origin frontend served by the backend. Cross-origin frontend deployments need a separately reviewed credentialed CORS configuration; do not enable wildcard credentialed CORS.
 
-This change hardens the admin and device-agent routes only. It does **not** establish that every public API route is authenticated. In particular, review the OpenAI-compatible `/v1` endpoints, chat/generation routes, CORS policy, rate limiting across multiple workers, tool execution isolation, and persistent secret management before exposing Wisdom to untrusted users.
+Normal chat remains available without device-control login; only device-action mode is gated.
+
+## Remaining public API review
+
+This owner gate protects the chat paths that can invoke the registered local device. It does **not** mean every API route is private. Continue reviewing public document/generation routes, rate limiting across multiple workers, tool execution isolation, and persistent secret management before exposing Wisdom to untrusted users.
 
 Regex-based prompt or code filters are not a security sandbox. Any tool that executes user- or model-generated code must run in a separately constrained environment with resource limits and no ambient credentials.
 
@@ -43,10 +53,10 @@ The `execute_python` tool is marked restricted and disabled. Its current impleme
 
 ## Memory durability and privacy status
 
-- The per-user session memory currently defaults to `/tmp/wisdom_sessions`. On ephemeral hosts (including typical free web-service instances), this is not durable across restarts or redeploys. Configure a persistent volume or implement a real shared database before promising cross-restart memory.
-- HippoRAG currently supports local ChromaDB persistence and an in-process dictionary fallback. Supabase selection was disabled in this class because its read/write operations were not implemented; configuring Supabase credentials must not be mistaken for cloud persistence.
+- Per-user session memory defaults to `./data/sessions` and can be overridden with `SESSION_MEMORY_DIR`. On ephemeral hosts, files are still lost across restarts/redeploys unless a persistent disk is mounted.
+- HippoRAG supports local ChromaDB persistence and an in-process dictionary fallback. Supabase selection remains disabled in this class because its read/write operations are not implemented; configuring Supabase credentials must not be mistaken for cloud persistence.
 - Session memory stores inferred profile fields and recent conversation-derived details as plaintext JSON. Treat the storage directory as sensitive, restrict filesystem access, define retention/deletion controls, and obtain appropriate user consent before production use.
-- The graph index in HippoRAG is currently in process memory; it is not reconstructed from ChromaDB on startup. Graph expansion therefore does not yet provide durable cross-restart relationships.
+- HippoRAG rebuilds its in-memory graph from persisted ChromaDB records on startup. The graph itself is still in process memory and is reconstructed from the durable vector records rather than persisted as an independent graph database.
 
 
 ## Provider data collection and privacy
