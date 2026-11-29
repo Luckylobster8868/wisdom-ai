@@ -97,3 +97,9 @@ Both endpoints fail closed:
 - Key comparison uses constant-time comparison.
 
 Do not reuse `ADMIN_SECRET`, provider API keys, or a personal password.
+
+
+## Agent progress channel
+
+- `POST /agent/progress` requires `X-Agent-Secret` matching the configured `WISDOM_AGENT_SECRET`; there is no hardcoded fallback credential.
+- `GET /agent/progress/status/{run_id}` and `GET /agent/progress/stream/{run_id}` require the same owner browser session or the local device-control header as other owner-only device routes. Progress messages can contain private task details and are not public.
