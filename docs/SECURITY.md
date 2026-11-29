@@ -116,3 +116,10 @@ Do not reuse `ADMIN_SECRET`, provider API keys, or a personal password.
 
 - `POST /images/send_to_canva` requires the owner device-control session (or local device-control secret) before using the connected Canva account. The frontend asks for the separate owner key before sending a design.
 - Public image generation and editing endpoints do not automatically receive account-control privileges; connected-account actions must remain owner-gated.
+
+
+## Connected integrations
+
+- Account-backed connector operations (GitHub, Notion, Telegram, Discord, Spotify, Google, Microsoft, Vercel, Figma, Todoist, Linear, Canva, Airtable, Slack, Stripe, Supabase, Reddit, and similar integrations) require the owner device-control session.
+- Connector status and OAuth initiation are owner-gated. The connector catalog and explicitly public-data lookups (weather/news/Wikipedia/market data, etc.) remain public and do not use connected personal-account credentials.
+- The frontend authenticates before opening the connected-integrations panel. This prevents anonymous API callers from using tokens configured on the backend to read private account data or send messages/deployments on the owner's behalf.
