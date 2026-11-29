@@ -2261,8 +2261,15 @@ class SentientPipelineV2:
                     context      = kb_context,
                     task_type    = str(request.domain),
                     auto_confirm = cfg.agents.auto_confirm,
-                    action_ranker = (lambda actions: self.rank_actions(actions, request.user_id))
-                        if request.user_id and request.user_id != "anonymous" else None,
+                    action_ranker = (lambda actions: self.decision_engine.decide(
+                        actions=actions,
+                        user_id=request.user_id,
+                        goals=[g for g in self._goals_for_user(request.user_id)._active_goals.values() if g.is_active],
+                        max_risk=1.0 if cfg.agents.auto_confirm else 0.75,
+                    )) if request.user_id and request.user_id != "anonymous" else None,
+                    action_outcome_recorder = (lambda decision_id, outcome, notes: self.decision_engine.record_outcome(
+                        decision_id, request.user_id, outcome, notes
+                    )) if request.user_id and request.user_id != "anonymous" else None,
                 )
             )
             timings["agent"] = int((time.time() - t0) * 1000)
