@@ -644,6 +644,7 @@ def _floating_orb_run_main_thread():
                     "domain":     "general",
                     "history":    _orb_history[-10:],
                 },
+                headers={"X-Device-Control-Secret": SECRET_KEY},
                 timeout=30
             )
             if r.status_code == 200:
