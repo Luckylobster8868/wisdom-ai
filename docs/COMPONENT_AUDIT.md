@@ -207,3 +207,9 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 
 - Added the owner session dependency to `/generate/project`, which makes external model-provider calls and returns generated project archives.
 - The frontend authenticates before invoking the server-side ZIP generation fallback; client-side ZIP assembly of already available code remains local.
+
+
+## Shared memory API owner gate
+
+- Protected document ingestion and memory-count endpoints with the owner session. This prevents unauthenticated visitors from writing into the shared knowledge base or inspecting personal memory activity.
+- Runtime tests verify both routes reject anonymous requests.
