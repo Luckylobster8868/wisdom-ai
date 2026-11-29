@@ -61,7 +61,7 @@ from urllib.parse import urlparse
 
 from backend.agents.loop_guard import ExecutionLoopGuard
 from backend.agents.execution_verifier import ExecutionVerifier
-from backend.agents.tool_selection import build_tool_candidates
+from backend.agents.tool_selection import build_tool_candidates, parse_tool_options
 
 import requests
 
@@ -647,7 +647,7 @@ class JarvisAgent:
             tool_name, tool_input, final_answer = self._parse_response(raw)
 
             # Rank planner alternatives before executing the selected registered tool.
-            options = self._parse_tool_options(raw)
+            options = parse_tool_options(raw)
             if options and action_ranker and not final_answer:
                 candidates = build_tool_candidates(task, options, TOOLS, self.stats._stats)
                 if not candidates:
@@ -850,24 +850,6 @@ Do not invent alternatives merely to fill the list. The decision engine ranks op
 What do you do next?"""
 
     # ── Response parsing ───────────────────────────────────────────────────────
-
-    @staticmethod
-    def _parse_tool_options(text: str) -> list[dict]:
-        """Parse optional planner alternatives; validate names against TOOLS later."""
-        match = re.search(r'OPTIONS: *', text, re.I)
-        if not match:
-            return []
-        try:
-            value, _ = json.JSONDecoder().raw_decode(text[match.end():].lstrip())
-        except json.JSONDecodeError:
-            return []
-        if not isinstance(value, list):
-            return []
-        options = []
-        for item in value[:4]:
-            if isinstance(item, dict) and isinstance(item.get('tool'), str) and isinstance(item.get('input'), dict):
-                options.append({'tool': item['tool'].lower(), 'input': item['input']})
-        return options
 
     def _parse_response(self, text: str) -> tuple[str, dict, str]:
         """
