@@ -142,9 +142,23 @@ class HippoRAG:
         top_k = top_k or cfg.memory.top_k
         try:
             if self._backend == "dict":
-                results = [{"content": v["content"], "score": 0.5, "source": "dict", "meta": v["meta"]}
-                           for v in list(self._store.values())[-(top_k):]]
-                return results
+                query_terms = set(query.lower().split())
+                ranked = []
+                for value in self._store.values():
+                    content = value["content"]
+                    terms = set(content.lower().split())
+                    overlap = len(query_terms & terms)
+                    score = overlap / max(1, len(query_terms))
+                    if score > 0:
+                        ranked.append({
+                            "content": content,
+                            "score": round(score, 3),
+                            "source": "dict",
+                            "meta": value["meta"],
+                        })
+                ranked.sort(key=lambda item: item["score"], reverse=True)
+                metrics.increment("memory_retrievals")
+                return ranked[:max(1, top_k)]
             if self._backend == "chromadb":
                 count = self.collection.count()
                 if count == 0: return []
@@ -219,6 +233,10 @@ class HippoRAG:
 
     def count(self) -> int:
         try:
-            if self._backend == "chromadb": return self.collection.count()
-        except Exception: pass
+            if self._backend == "chromadb":
+                return self.collection.count()
+            if self._backend == "dict":
+                return len(self._store)
+        except Exception as e:
+            logger.warning(f"Memory count failed: {e}")
         return 0
