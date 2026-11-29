@@ -1111,8 +1111,17 @@ def device_capability_manifest() -> dict:
             "gui_control": PYAUTOGUI_OK,
             "process_monitor": PSUTIL_OK,
             "clipboard": PYPERCLIP_OK,
-            "vision": _vision_module is not None,
-            "voice_biometrics": _voice_biometrics is not None,
+            "camera_capture": bool(_vision_module and getattr(_vision_module, "CV2_OK", False)),
+            "screen_capture": bool(_vision_module and getattr(_vision_module, "MSS_OK", False)),
+            "object_detection": bool(
+                _vision_module
+                and getattr(_vision_module, "YOLO_OK", False)
+                and getattr(_vision_module, "NP_OK", False)
+            ),
+            "vision_provider": bool(os.getenv("GROQ_API_KEY")),
+            "voice_biometrics": bool(
+                _voice_biometrics and getattr(_voice_biometrics, "RESEMBLYZER_OK", False)
+            ),
         },
     }
 
