@@ -231,7 +231,8 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertIn("async def _device_post", source)
         self.assertIn("await _device_get(", source)
         self.assertIn("await _device_post(", source)
-        self.assertNotRegex(source, r"(?<!await )httpx\\.(?:get|post)\\(")
+        self.assertNotIn("= httpx.get(", source)
+        self.assertNotIn("= httpx.post(", source)
 
     def test_central_device_planner_uses_live_manifest_and_validates_before_execution(self):
         node = self.orchestrator_functions["_execute_device_action"]
