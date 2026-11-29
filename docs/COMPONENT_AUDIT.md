@@ -164,3 +164,10 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 - The local voice orb sends its device secret from process memory, so local voice control remains available without placing the shared secret in browser code.
 - Normal non-agent chat remains available without device-control login. Runtime tests cover unauthenticated rejection, successful owner-session access, local-agent secret access, cookie expiry/tampering, logout, and frontend secret non-exposure.
 - This is the required owner boundary for the current single-device deployment. A full multi-device registry and per-device revocation remain future work.
+
+
+## Agent progress stream access control
+
+- Removed the hardcoded `wisdom-secret-change-me` fallback from the progress ingest route. Missing device secret now fails closed with HTTP 503; mismatches return HTTP 401 using constant-time comparison.
+- Progress status and SSE stream endpoints now require the owner browser session or local device-control secret. This prevents public visitors from reading file paths, task descriptions, or other private progress events.
+- Runtime tests cover ingest authentication and owner gating for status/stream.
