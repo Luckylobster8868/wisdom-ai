@@ -86,16 +86,44 @@ class HippoRAG:
             self.collection = self._chroma.get_or_create_collection(
                 name=cfg.memory.collection_name, metadata={"hnsw:space": "cosine"})
             self._backend   = "chromadb"
+            self._rebuild_graph()
             logger.info("Memory using ChromaDB")
         except Exception as e:
             logger.warning(f"ChromaDB failed, using in-memory dict: {e}")
             self._backend = "dict"
             self._store: dict = {}
 
+    def _rebuild_graph(self, batch_size: int = 1000) -> None:
+        """Rebuild the in-memory entity index from durable ChromaDB records."""
+        offset = 0
+        try:
+            while True:
+                batch = self.collection.get(
+                    limit=batch_size,
+                    offset=offset,
+                    include=["documents", "metadatas"],
+                )
+                ids = batch.get("ids", [])
+                if not ids:
+                    break
+                documents = batch.get("documents") or []
+                metadatas = batch.get("metadatas") or []
+                for index, doc_id in enumerate(ids):
+                    if index < len(documents) and documents[index]:
+                        metadata = metadatas[index] if index < len(metadatas) else {}
+                        self.graph.add_document(doc_id, documents[index], metadata or {})
+                offset += len(ids)
+                if len(ids) < batch_size:
+                    break
+            logger.info("Memory graph rebuilt from ChromaDB", extra={"documents": offset})
+        except Exception as e:
+            # Vector retrieval remains available even if graph reconstruction fails.
+            logger.warning(f"Memory graph rebuild failed; vector search remains available: {e}")
+
     def store(self, query: str, response: str, metadata: dict = None) -> str:
         content = f"Q: {query}\nA: {response}"
         doc_id  = hashlib.sha256(content.encode()).hexdigest()[:16]
-        meta    = metadata or {}
+        meta    = dict(metadata or {})
         meta.update({"timestamp": datetime.now(timezone.utc).isoformat(), "query": query[:200], "type": "interaction"})
         try:
             if self._backend == "dict":
@@ -172,12 +200,16 @@ class HippoRAG:
             try:
                 if self._backend == "chromadb":
                     self.collection.upsert(documents=[chunk], ids=[doc_id], metadatas=[meta])
+                elif self._backend == "dict":
+                    self._store[doc_id] = {"content": chunk, "meta": meta}
                 self.graph.add_document(doc_id, chunk, meta)
             except Exception as e: logger.warning(f"Chunk {i} failed: {e}")
         logger.info(f"Ingested: {title} ({len(chunks)} chunks)")
 
     def _chunk(self, text: str) -> list:
-        words = text.split(); size = cfg.memory.chunk_size; overlap = cfg.memory.chunk_overlap
+        words = text.split()
+        size = max(20, int(cfg.memory.chunk_size))
+        overlap = min(max(0, int(cfg.memory.chunk_overlap)), size - 1)
         chunks = []; i = 0
         while i < len(words):
             chunk = " ".join(words[i:i+size])
