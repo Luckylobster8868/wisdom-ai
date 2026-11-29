@@ -155,3 +155,12 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 - The asynchronous device-action path now uses awaited HTTPX AsyncClient requests for device capability discovery, remote planner-provider calls and action dispatch instead of blocking synchronous HTTP calls inside the async orchestrator method.
 - The Gemini planner fallback sends its API key in the x-goog-api-key request header rather than the URL query string, avoiding credential exposure through URL logs.
 - CI source regression tests assert that device planning/dispatch remains async and that the Gemini key is not embedded in the request URL.
+
+
+## Public chat device-control boundary
+
+- The public /chat and /chat/stream endpoints now reject agent_mode=true unless the request carries a valid owner browser session or the local device process authenticates with X-Device-Control-Secret matching WISDOM_AGENT_SECRET.
+- Browser login uses the separate DEVICE_CONTROL_KEY to mint an 8-hour signed HttpOnly + SameSite=Strict cookie. The frontend prompts for this key only when it detects a device action; it does not embed or store WISDOM_AGENT_SECRET.
+- The local voice orb sends its device secret from process memory, so local voice control remains available without placing the shared secret in browser code.
+- Normal non-agent chat remains available without device-control login. Runtime tests cover unauthenticated rejection, successful owner-session access, local-agent secret access, cookie expiry/tampering, logout, and frontend secret non-exposure.
+- This is the required owner boundary for the current single-device deployment. A full multi-device registry and per-device revocation remain future work.
