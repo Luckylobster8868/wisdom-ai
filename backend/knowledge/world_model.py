@@ -53,7 +53,15 @@ class TemporalWorldModel:
                 "ON events(user_id, object, occurred_at DESC)"
             )
 
-    def record_facts(
+    
+            db.execute("""CREATE TABLE IF NOT EXISTS predictions (
+                prediction_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, subject TEXT NOT NULL,
+                predicate TEXT NOT NULL, expected_object TEXT NOT NULL, rationale TEXT NOT NULL,
+                confidence REAL NOT NULL, evidence TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+                observed_object TEXT NOT NULL DEFAULT '', observed_at TEXT NOT NULL DEFAULT '')""")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_predictions_user_status ON predictions(user_id, status, subject, predicate)")
+def record_facts(
         self,
         facts: Iterable[object],
         user_id: str,
@@ -63,6 +71,7 @@ class TemporalWorldModel:
         if not user_id or user_id == "anonymous":
             return 0
 
+        facts = list(facts)
         rows = []
         for fact in facts:
             subject = str(getattr(fact, "subject", "")).strip().lower()
@@ -95,7 +104,9 @@ class TemporalWorldModel:
                 """,
                 rows,
             )
-            return db.total_changes - before
+            inserted = db.total_changes - before
+        self.evaluate_predictions(facts, user_id)
+        return inserted
 
     def timeline(self, entity: str, user_id: str, limit: int = 20) -> list[dict]:
         """Return an entity's observations, newest first, for one user only."""
@@ -200,3 +211,80 @@ class TemporalWorldModel:
         if not sections:
             return ""
         return "WORLD-MODEL REASONING:\n" + "\n".join(sections)
+
+
+    def create_prediction(self, user_id: str, subject: str, predicate: str,
+                          expected_object: str, rationale: str, confidence: float,
+                          expires_at: str = "", evidence: str = "") -> str:
+        """Persist a falsifiable hypothesis; callers must provide its evidence."""
+        subject, predicate, expected_object = (subject.strip().lower(),
+            predicate.strip().lower(), expected_object.strip().lower())
+        if not user_id or user_id == "anonymous":
+            raise ValueError("A persistent prediction requires an authenticated user")
+        if not (subject and predicate and expected_object and rationale.strip()):
+            raise ValueError("subject, predicate, expected_object and rationale are required")
+        if not 0.0 <= confidence <= 1.0:
+            raise ValueError("confidence must be between 0 and 1")
+        from datetime import datetime, timezone
+        created_at = datetime.now(timezone.utc).isoformat()
+        prediction_id = hashlib.sha256(
+            f"{user_id}|{subject}|{predicate}|{expected_object}|{created_at}|{os.urandom(8).hex()}".encode()
+        ).hexdigest()
+        with self._connect() as db:
+            db.execute("""INSERT INTO predictions
+                (prediction_id,user_id,subject,predicate,expected_object,rationale,confidence,
+                 evidence,created_at,expires_at,status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'pending')""",
+                (prediction_id,user_id,subject,predicate,expected_object,rationale.strip(),
+                 confidence,evidence.strip(),created_at,expires_at))
+        return prediction_id
+
+    def pending_predictions(self, user_id: str, limit: int = 50) -> list[dict]:
+        if not user_id:
+            return []
+        with self._connect() as db:
+            rows = db.execute("""SELECT prediction_id,subject,predicate,expected_object,rationale,
+                confidence,evidence,created_at,expires_at FROM predictions
+                WHERE user_id=? AND status='pending' ORDER BY created_at ASC LIMIT ?""",
+                (user_id,max(1,min(limit,200)))).fetchall()
+        return [dict(row) for row in rows]
+
+    def evaluate_predictions(self, facts: Iterable[object], user_id: str) -> int:
+        """Resolve predictions against later observations of the same relation."""
+        if not user_id or user_id == "anonymous":
+            return 0
+        observations = []
+        for fact in facts:
+            values = (str(getattr(fact,"subject","")).strip().lower(),
+                str(getattr(fact,"predicate","")).strip().lower(),
+                str(getattr(fact,"obj","")).strip().lower(),
+                str(getattr(fact,"timestamp","")).strip())
+            if all(values):
+                observations.append(values)
+        resolved = 0
+        with self._connect() as db:
+            for subject,predicate,obj,observed_at in observations:
+                pending = db.execute("""SELECT prediction_id,expected_object,expires_at
+                    FROM predictions WHERE user_id=? AND subject=? AND predicate=?
+                    AND status='pending' AND created_at<=?""",
+                    (user_id,subject,predicate,observed_at)).fetchall()
+                for prediction in pending:
+                    status = ("expired" if prediction["expires_at"] and observed_at > prediction["expires_at"]
+                        else "correct" if obj == prediction["expected_object"] else "incorrect")
+                    db.execute("""UPDATE predictions SET status=?,observed_object=?,observed_at=?
+                        WHERE prediction_id=? AND user_id=? AND status='pending'""",
+                        (status,obj,observed_at,prediction["prediction_id"],user_id))
+                    resolved += db.execute("SELECT changes()").fetchone()[0]
+        return resolved
+
+    def prediction_metrics(self, user_id: str) -> dict:
+        if not user_id:
+            return {"correct":0,"incorrect":0,"expired":0,"pending":0,"accuracy":None}
+        with self._connect() as db:
+            rows=db.execute("SELECT status,COUNT(*) AS n FROM predictions WHERE user_id=? GROUP BY status",
+                (user_id,)).fetchall()
+        counts={row["status"]:row["n"] for row in rows}
+        correct,incorrect=counts.get("correct",0),counts.get("incorrect",0)
+        scored=correct+incorrect
+        return {"correct":correct,"incorrect":incorrect,"expired":counts.get("expired",0),
+            "pending":counts.get("pending",0),"accuracy":round(correct/scored,4) if scored else None}
