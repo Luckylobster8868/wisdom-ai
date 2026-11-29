@@ -2901,6 +2901,16 @@ class SentientPipelineV2:
         """Parse natural language Jarvis command -> plan multi-step actions -> execute -> monitor -> report."""
         import json as _j, re as _r
         from backend.routers.admin import get_registered_agent_url, clear_agent_url
+
+        async def _device_get(url: str, **kwargs):
+            timeout = kwargs.pop("timeout", 20)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                return await client.get(url, **kwargs)
+
+        async def _device_post(url: str, **kwargs):
+            timeout = kwargs.pop("timeout", 20)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                return await client.post(url, **kwargs)
         agent_url    = get_registered_agent_url()
         agent_secret = os.getenv("WISDOM_AGENT_SECRET", "")
         groq_key     = os.getenv("GROQ_API_KEY", "")
@@ -2928,7 +2938,7 @@ class SentientPipelineV2:
         # prevents the LLM from guessing action names from a stale hard-coded list.
         headers = {"x-secret": agent_secret, "Content-Type": "application/json"}
         try:
-            capability_response = httpx.get(
+            capability_response = await _device_get(
                 f"{agent_url.rstrip('/')}/capabilities",
                 headers={"x-secret": agent_secret},
                 timeout=8,
@@ -3121,7 +3131,7 @@ class SentientPipelineV2:
             try:
                 _wait = [0, 3, 7][_attempt]
                 if _wait: await asyncio.sleep(_wait)
-                r = httpx.post(
+                r = await _device_post(
                     "https://api.groq.com/openai/v1/chat/completions",
                     json={"model": "llama-3.3-70b-versatile", "messages": [{"role": "user", "content": plan_prompt}],
                           "max_tokens": 2000, "temperature": 0.1},
@@ -3148,7 +3158,7 @@ class SentientPipelineV2:
                 try:
                     _gmodel = cfg.providers.gemini_default_model
                     _gurl   = f"https://generativelanguage.googleapis.com/v1beta/models/{_gmodel}:generateContent?key={gemini_key}"
-                    rg = httpx.post(_gurl,
+                    rg = await _device_post(_gurl,
                         json={"contents": [{"parts": [{"text": plan_prompt}]}],
                               "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2000}},
                         timeout=20)
@@ -3166,7 +3176,7 @@ class SentientPipelineV2:
             cerebras_key = os.getenv("CEREBRAS_API_KEY", "")
             if cerebras_key:
                 try:
-                    rc = httpx.post(
+                    rc = await _device_post(
                         "https://api.cerebras.ai/v1/chat/completions",
                         json={"model": "llama-3.3-70b", "messages": [{"role": "user", "content": plan_prompt}],
                               "max_tokens": 2000, "temperature": 0.1},
@@ -3187,7 +3197,7 @@ class SentientPipelineV2:
             openrouter_key = os.getenv("OPENROUTER_API_KEY", "")
             if openrouter_key:
                 try:
-                    ro = httpx.post(
+                    ro = await _device_post(
                         "https://openrouter.ai/api/v1/chat/completions",
                         json={"model": "openrouter/free",
                               "messages": [{"role": "user", "content": plan_prompt}],
@@ -3273,7 +3283,7 @@ class SentientPipelineV2:
 
             for attempt in range(retries):
                 try:
-                    resp = httpx.post(
+                    resp = await _device_post(
                         f"{agent_url}/action",
                         json={"action": action, "params": params, "device": device},
                         headers=headers,
