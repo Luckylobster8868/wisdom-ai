@@ -188,3 +188,10 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 
 - `POST /images/send_to_canva` now requires the owner device-control session before it can publish a design into a connected Canva account.
 - The frontend prompts for the owner key before the Canva push action; it does not send the device-agent secret. Runtime tests cover rejection without an owner session.
+
+
+## Connected integrations owner gate
+
+- Added a router-level owner-session dependency for account-backed connectors, OAuth initiation and connection-status inspection.
+- Kept the connector catalog and explicitly public-data lookups available without login; these do not act on connected personal accounts.
+- The frontend now authenticates before opening the Connectors panel. Runtime tests verify account-backed connector requests are rejected anonymously while the public connector catalog remains accessible.
