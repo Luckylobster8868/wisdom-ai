@@ -978,6 +978,144 @@ def find_window(title_substr: str) -> bool:
 # LAPTOP ACTIONS
 # ══════════════════════════════════════════════════════════════
 
+SUPPORTED_LAPTOP_ACTIONS = frozenset([
+    "open_app",
+    "close_app",
+    "run_command",
+    "run_background",
+    "check_process",
+    "kill_process",
+    "write_file",
+    "read_file",
+    "edit_file",
+    "delete_file",
+    "list_dir",
+    "run_code",
+    "watch_file",
+    "type_text",
+    "click",
+    "right_click",
+    "press_key",
+    "fullscreen",
+    "minimize_window",
+    "edit_action",
+    "window_snap",
+    "system_volume",
+    "open_via_search",
+    "floating_orb",
+    "refresh_page",
+    "media_control",
+    "browser_nav",
+    "switch_app",
+    "scroll",
+    "move_mouse",
+    "drag",
+    "triple_click",
+    "hover",
+    "select_text",
+    "mouse_position",
+    "middle_click",
+    "screenshot",
+    "screenshot_region",
+    "read_screen",
+    "get_clipboard",
+    "set_clipboard",
+    "open_url",
+    "search_web",
+    "play_media",
+    "system_info",
+    "list_processes",
+    "wait",
+    "focus_window",
+    "notify",
+    "pip_install",
+    "git",
+    "read_zip",
+    "read_tar",
+    "set_volume",
+    "set_dark_mode",
+    "set_app_volume",
+    "mute_volume",
+    "unmute_volume",
+    "set_brightness",
+    "set_wallpaper",
+    "lock_screen",
+    "sleep_pc",
+    "shutdown",
+    "restart",
+    "toggle_wifi",
+    "toggle_bluetooth",
+    "get_network_info",
+    "send_whatsapp",
+    "send_email",
+    "empty_trash",
+    "clear_temp",
+    "move_file",
+    "copy_file",
+    "rename_file",
+    "create_folder",
+    "create_zip",
+    "open_settings",
+    "take_note",
+    "set_timezone",
+    "get_battery",
+    "get_disk_space",
+    "install_app",
+    "browser_task",
+    "browser_continue",
+    "app_continue",
+    "continue_task",
+    "app_task",
+    "deploy_project",
+    "debug_and_fix",
+    "review_and_humanize",
+    "audit_project",
+    "run_until_success",
+    "build_from_source"
+])
+SUPPORTED_PHONE_ACTIONS = frozenset([
+    "open_app",
+    "close_app",
+    "tap",
+    "long_press",
+    "swipe",
+    "type_text",
+    "press_key",
+    "screenshot",
+    "get_screen_text",
+    "run_shell",
+    "push_file",
+    "pull_file",
+    "wake_screen",
+    "connect_wifi",
+    "install_apk",
+    "get_battery",
+    "ask_user",
+    "click",
+    "double_click",
+    "right_click",
+    "type",
+    "scroll",
+    "wait"
+])
+
+
+def device_capability_manifest() -> dict:
+    """Return the implemented local action surface; this is the source of truth."""
+    return {
+        "platform": PLATFORM,
+        "laptop_actions": sorted(SUPPORTED_LAPTOP_ACTIONS),
+        "phone_actions": sorted(SUPPORTED_PHONE_ACTIONS),
+        "features": {
+            "gui_control": PYAUTOGUI_OK,
+            "process_monitor": PSUTIL_OK,
+            "clipboard": PYPERCLIP_OK,
+            "vision": _vision_module is not None,
+            "voice_biometrics": _voice_biometrics is not None,
+        },
+    }
+
+
 def laptop_action(action: str, params: dict) -> ActionResult:
 
     # ── Open Application ──────────────────────────────────────
@@ -4938,9 +5076,23 @@ def health():
         "running_procs": list(_running_procs.keys()),
     }
 
+@app.get("/capabilities")
+def get_capabilities(x_secret: str = Header(None)):
+    """Authenticated action manifest consumed by the central orchestrator."""
+    verify_secret(x_secret)
+    return device_capability_manifest()
+
+
 @app.post("/action", response_model=ActionResult)
 def execute_action(req: ActionRequest, x_secret: str = Header(None)):
     verify_secret(x_secret)
+    if req.device not in {"laptop", "phone"}:
+        raise HTTPException(status_code=400, detail="Unsupported device target")
+    allowed_actions = SUPPORTED_PHONE_ACTIONS if req.device == "phone" else SUPPORTED_LAPTOP_ACTIONS
+    if req.action not in allowed_actions:
+        raise HTTPException(status_code=400, detail=f"Unsupported {req.device} action: {req.action}")
+    if not isinstance(req.params, dict):
+        raise HTTPException(status_code=422, detail="Action params must be an object")
     _task_log.append({"time": time.time(), "action": req.action, "device": req.device})
 
     if req.device == "phone":
