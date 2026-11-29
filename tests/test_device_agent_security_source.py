@@ -3,7 +3,9 @@ import unittest
 from pathlib import Path
 
 
-AGENT_PATH = Path(__file__).resolve().parents[1] / "wisdom_agent.py"
+ROOT = Path(__file__).resolve().parents[1]
+AGENT_PATH = ROOT / "wisdom_agent.py"
+CANVA_PATH = ROOT / "canva_connector.py"
 
 
 class DeviceAgentSecuritySourceTests(unittest.TestCase):
@@ -14,6 +16,13 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         cls.functions = {
             node.name: node
             for node in ast.walk(cls.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        cls.canva_source = CANVA_PATH.read_text(encoding="utf-8")
+        cls.canva_tree = ast.parse(cls.canva_source, filename=str(CANVA_PATH))
+        cls.canva_functions = {
+            node.name: node
+            for node in ast.walk(cls.canva_tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
@@ -82,6 +91,27 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         }
         self.assertTrue(ast.literal_eval(cookie_keywords["httponly"]))
         self.assertEqual(ast.literal_eval(cookie_keywords["samesite"]), "strict")
+
+    def test_canva_management_routes_require_authenticated_hud_session(self):
+        for name in ("canva_auth", "canva_status"):
+            with self.subTest(route=name):
+                calls = {
+                    call.func.id
+                    for call in ast.walk(self.functions[name])
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                }
+                self.assertIn("verify_hud_session", calls)
+
+    def test_canva_oauth_never_falls_back_to_an_unmatched_pkce_verifier(self):
+        exchange = self.canva_functions["exchange_code_for_token"]
+        calls = {
+            call.func.attr
+            for call in ast.walk(exchange)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        }
+        self.assertIn("pop", calls)
+        self.assertNotIn("popitem", calls)
+        self.assertIn('_pkce_state.pop(state, "")', self.canva_source)
 
     def test_vision_is_not_started_automatically_on_agent_boot(self):
         loader = self.functions["_load_wisdom_modules"]
