@@ -1,0 +1,63 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from backend.knowledge.knowledge_base import Fact
+from backend.knowledge.world_model import TemporalWorldModel
+
+
+class TemporalWorldModelTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.model = TemporalWorldModel(Path(self.temp_dir.name) / "events.sqlite3")
+
+    def test_timeline_is_scoped_to_user(self):
+        fact_a = Fact(
+            subject="wisdom", predicate="uses", obj="hipporag",
+            source="user_message", session_id="session-a",
+            timestamp="2026-11-29T10:00:00+00:00",
+        )
+        fact_b = Fact(
+            subject="wisdom", predicate="uses", obj="chromadb",
+            source="user_message", session_id="session-b",
+            timestamp="2026-11-30T10:00:00+00:00",
+        )
+        self.model.record_facts([fact_a], user_id="user-a", session_id="session-a")
+        self.model.record_facts([fact_b], user_id="user-b", session_id="session-b")
+
+        timeline_a = self.model.timeline("wisdom", user_id="user-a")
+        timeline_b = self.model.timeline("wisdom", user_id="user-b")
+
+        self.assertEqual([event["object"] for event in timeline_a], ["hipporag"])
+        self.assertEqual([event["object"] for event in timeline_b], ["chromadb"])
+
+    def test_timeline_is_newest_first_and_context_is_retrievable(self):
+        older = Fact(
+            subject="project", predicate="uses", obj="python",
+            timestamp="2026-11-28T10:00:00+00:00",
+        )
+        newer = Fact(
+            subject="project", predicate="uses", obj="fastapi",
+            timestamp="2026-11-29T10:00:00+00:00",
+        )
+        self.model.record_facts([older, newer], user_id="owner", session_id="s1")
+
+        events = self.model.timeline("project", user_id="owner")
+        context = self.model.context_for_text("Tell me about project", user_id="owner")
+
+        self.assertEqual([event["object"] for event in events], ["fastapi", "python"])
+        self.assertIn("TEMPORAL WORLD MODEL", context)
+        self.assertIn("fastapi", context)
+
+    def test_anonymous_facts_are_not_persisted(self):
+        fact = Fact(subject="user", predicate="prefers", obj="python")
+        self.assertEqual(
+            self.model.record_facts([fact], user_id="anonymous", session_id="s1"),
+            0,
+        )
+        self.assertEqual(self.model.timeline("user", user_id="anonymous"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
