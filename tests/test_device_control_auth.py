@@ -18,6 +18,7 @@ from backend.routers.chat import router as chat_router
 from backend.routers.stream import router as stream_router
 from backend.routers.agent_progress import router as agent_progress_router
 from backend.routers.images import router as images_router
+from backend.connectors import router as connectors_router
 from backend.models.schemas import ChatResponse, ResponseStatus
 
 
@@ -42,6 +43,7 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.app.include_router(stream_router)
         self.app.include_router(agent_progress_router)
         self.app.include_router(images_router)
+        self.app.include_router(connectors_router, prefix="/connectors")
         self.app.state.pipeline = _PipelineStub()
         self.client = TestClient(self.app)
 
@@ -116,6 +118,19 @@ class DeviceControlAuthTests(unittest.TestCase):
     def test_local_voice_agent_uses_private_device_secret_header(self):
         source = (Path(__file__).resolve().parents[1] / "wisdom_agent.py").read_text(encoding="utf-8")
         self.assertIn('headers={"X-Device-Control-Secret": SECRET_KEY}', source)
+
+    def test_connected_account_connectors_require_owner_session(self):
+        status = self.client.get("/connectors/status")
+        self.assertEqual(status.status_code, 403, status.text)
+        write = self.client.post(
+            "/connectors/discord",
+            json={"action": "send_message", "text": "not authorized"},
+        )
+        self.assertEqual(write.status_code, 403, write.text)
+
+    def test_public_connector_catalog_remains_available(self):
+        response = self.client.get("/connectors/list")
+        self.assertEqual(response.status_code, 200, response.text)
 
     def test_canva_push_requires_owner_session(self):
         response = self.client.post(
