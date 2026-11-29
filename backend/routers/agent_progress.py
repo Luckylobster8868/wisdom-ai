@@ -54,10 +54,12 @@ class ProgressMessage(BaseModel):
 
 
 def _verify_agent_secret(x_agent_secret: str | None):
-    """Reuse the same shared secret the laptop agent already authenticates with."""
-    if x_agent_secret != _AGENT_SECRET:
+    """Reuse the configured device secret; never fall back to a hardcoded value."""
+    expected = os.getenv("WISDOM_AGENT_SECRET", "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="Agent progress authentication is not configured")
+    if not x_agent_secret or not hmac.compare_digest(x_agent_secret, expected):
         raise HTTPException(status_code=401, detail="Invalid agent secret")
-
 
 @router.post("/progress")
 async def post_progress(msg: ProgressMessage, x_agent_secret: str | None = Header(None)):
