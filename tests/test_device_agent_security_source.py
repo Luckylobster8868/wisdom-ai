@@ -40,6 +40,49 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
                 }
                 self.assertIn("verify_secret", calls)
 
+    def test_sensitive_hud_routes_require_expiring_session(self):
+        protected = {
+            "serve_hud_app",
+            "hud_data",
+            "learning_stats",
+            "memory_stats",
+            "memory_context",
+            "export_finetune",
+            "task_history",
+        }
+        for name in protected:
+            with self.subTest(route=name):
+                calls = {
+                    call.func.id
+                    for call in ast.walk(self.functions[name])
+                    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                }
+                self.assertIn("verify_hud_session", calls)
+
+    def test_hud_session_uses_expiry_and_constant_time_signature_check(self):
+        validator = self.functions["_valid_hud_session"]
+        calls = {
+            call.func.attr
+            for call in ast.walk(validator)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        }
+        self.assertIn("compare_digest", calls)
+        self.assertIn("time", self.source)
+        self.assertIn("HUD_SESSION_TTL_SECONDS", self.source)
+
+    def test_hud_cookie_is_http_only_and_same_site_strict(self):
+        login = self.functions["create_hud_session"]
+        cookie_keywords = {
+            keyword.arg: keyword.value
+            for node in ast.walk(login)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "set_cookie"
+            for keyword in node.keywords
+        }
+        self.assertTrue(ast.literal_eval(cookie_keywords["httponly"]))
+        self.assertEqual(ast.literal_eval(cookie_keywords["samesite"]), "strict")
+
     def test_vision_is_not_started_automatically_on_agent_boot(self):
         loader = self.functions["_load_wisdom_modules"]
         calls = [
