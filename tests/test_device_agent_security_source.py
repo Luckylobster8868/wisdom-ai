@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_PATH = ROOT / "wisdom_agent.py"
 CANVA_PATH = ROOT / "canva_connector.py"
+ORCHESTRATOR_PATH = ROOT / "backend" / "orchestrator.py"
 
 
 class DeviceAgentSecuritySourceTests(unittest.TestCase):
@@ -23,6 +24,15 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         cls.canva_functions = {
             node.name: node
             for node in ast.walk(cls.canva_tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        cls.orchestrator_source = ORCHESTRATOR_PATH.read_text(encoding="utf-8")
+        cls.orchestrator_tree = ast.parse(
+            cls.orchestrator_source, filename=str(ORCHESTRATOR_PATH)
+        )
+        cls.orchestrator_functions = {
+            node.name: node
+            for node in ast.walk(cls.orchestrator_tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
@@ -112,6 +122,36 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertIn("pop", calls)
         self.assertNotIn("popitem", calls)
         self.assertIn('_pkce_state.pop(state, "")', self.canva_source)
+
+    def test_local_device_exposes_authenticated_capability_manifest(self):
+        node = self.functions["get_capabilities"]
+        calls = {
+            call.func.id
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+        }
+        self.assertIn("verify_secret", calls)
+        self.assertIn("device_capability_manifest", calls)
+        self.assertIn("SUPPORTED_LAPTOP_ACTIONS", self.source)
+        self.assertIn("SUPPORTED_PHONE_ACTIONS", self.source)
+
+    def test_local_action_endpoint_rejects_unknown_device_actions(self):
+        node = self.functions["execute_action"]
+        names = {
+            child.id for child in ast.walk(node) if isinstance(child, ast.Name)
+        }
+        self.assertIn("allowed_actions", names)
+        self.assertIn("SUPPORTED_LAPTOP_ACTIONS", self.source)
+        self.assertIn("SUPPORTED_PHONE_ACTIONS", self.source)
+
+    def test_central_device_planner_uses_live_manifest_and_validates_before_execution(self):
+        node = self.orchestrator_functions["_execute_device_action"]
+        source = ast.get_source_segment(self.orchestrator_source, node)
+        self.assertIn("/capabilities", source)
+        self.assertIn("validated_steps = []", source)
+        self.assertIn("len(steps) > 25", source)
+        self.assertIn("action not in allowed", source)
+        self.assertIn("Nothing was executed", source)
 
     def test_vision_is_not_started_automatically_on_agent_boot(self):
         loader = self.functions["_load_wisdom_modules"]
