@@ -1943,6 +1943,7 @@ class SentientPipelineV2:
         except Exception:
             rid = str(uuid.uuid4())[:8]
         timings: dict = {}
+        memory_user_id = self._memory_user_id(request)
         self._interaction_count += 1
         metrics.increment("requests_total")
 
@@ -2186,7 +2187,6 @@ class SentientPipelineV2:
 
         # ── SESSION MEMORY — inject persistent user profile ────────────────
         t0 = time.time()
-        memory_user_id = self._memory_user_id(request)
         try:
             _user_mem  = self.session_store.load(memory_user_id)
             _mem_block = self.session_store.build_prompt_block(_user_mem)
@@ -2383,7 +2383,7 @@ class SentientPipelineV2:
         timings["planning"] = int((time.time() - t0) * 1000)
 
         t0       = time.time()
-        memories = self.memory.retrieve(enriched, top_k=cfg.memory.top_k, user_id=request.user_id)
+        memories = self.memory.retrieve(enriched, top_k=cfg.memory.top_k, user_id=memory_user_id)
         mem_ctx  = self.memory.format_context(memories)
         timings["episodic"] = int((time.time() - t0) * 1000)
 
@@ -2464,7 +2464,7 @@ class SentientPipelineV2:
                 self.memory.store(
                     query=request.message, response=code_response,
                     metadata={"domain": "coding", "multimodal": False},
-                    user_id=request.user_id,
+                    user_id=memory_user_id,
                 )
                 metrics.increment("requests_successful")
                 images = []
@@ -2724,7 +2724,7 @@ class SentientPipelineV2:
                 "facts_new": lr.facts_stored, "session_id": request.session_id,
                 "multimodal": is_mm,
             },
-            user_id=request.user_id,
+            user_id=memory_user_id,
         )
         self.self_model.update_facts_learned(lr.facts_stored)
 
