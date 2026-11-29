@@ -1,0 +1,4 @@
+# Optional local YOLO object detection. PyTorch can be a large CPU-only install.
+# Install only when object detection is needed: python -m pip install -r requirements-object-detection.txt
+-r requirements-vision.txt
+ultralytics>=8.2,<9
