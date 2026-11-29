@@ -5072,18 +5072,13 @@ def execute_task(task_req: TaskRequest) -> dict:
 
 @app.get("/")
 def health():
-    caps = ["file_ops", "terminal", "screenshots", "web_search", "code_execution"]
-    if PYAUTOGUI_OK:  caps.append("gui_control")
-    if PSUTIL_OK:     caps.append("process_monitor")
-    if PYPERCLIP_OK:  caps.append("clipboard")
-    ok, out = adb(["devices"])
-    if "device" in out: caps.append("phone_adb")
+    # Public tunnel health check: deliberately omit process names, detailed
+    # capabilities and host telemetry. Authenticated callers use /capabilities.
     return {
-        "status":       "online",
-        "platform":     PLATFORM,
-        "pyautogui":    PYAUTOGUI_OK,
-        "capabilities": caps,
-        "running_procs": list(_running_procs.keys()),
+        "status": "online",
+        "service": "Wisdom Device Agent",
+        "platform": PLATFORM,
+        "capabilities_endpoint": "/capabilities",
     }
 
 @app.get("/capabilities")
