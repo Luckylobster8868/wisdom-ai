@@ -103,3 +103,10 @@ Do not reuse `ADMIN_SECRET`, provider API keys, or a personal password.
 
 - `POST /agent/progress` requires `X-Agent-Secret` matching the configured `WISDOM_AGENT_SECRET`; there is no hardcoded fallback credential.
 - `GET /agent/progress/status/{run_id}` and `GET /agent/progress/stream/{run_id}` require the same owner browser session or the local device-control header as other owner-only device routes. Progress messages can contain private task details and are not public.
+
+
+## Emergency kill/restore controls
+
+- `POST /kill` and `POST /restore` require the configured `KILL_SECRET`, preferably in the `X-Kill-Secret` header.
+- If `KILL_SECRET` is missing, both routes fail closed with HTTP 503. Invalid values return HTTP 403 and are compared in constant time.
+- The old `change_me` fallback has been removed. The legacy `?secret=` parameter remains temporarily supported for compatibility; use the header for new clients.
