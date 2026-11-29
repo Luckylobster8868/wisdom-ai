@@ -1910,6 +1910,13 @@ class SentientPipelineV2:
     # MAIN PROCESS
     # ══════════════════════════════════════════════════════════════════════════
 
+    @staticmethod
+    def _memory_user_id(request: ChatRequest) -> str:
+        """Avoid sharing private memory when requests use the anonymous identity."""
+        if request.user_id and request.user_id != "anonymous":
+            return request.user_id
+        return f"anonymous:{request.session_id}"
+
     def _goals_for_user(self, user_id: str) -> GoalEngine:
         """Return a persistent goal engine isolated to one authenticated user."""
         identity = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:24]
@@ -2036,7 +2043,7 @@ class SentientPipelineV2:
                 self.memory.store(
                     query=request.message, response=vision_text,
                     metadata={"domain": str(request.domain), "multimodal": True},
-                    user_id=request.user_id,
+                    user_id=memory_user_id,
                 )
                 return ChatResponse(
                     status        = ResponseStatus.OK,
@@ -2179,8 +2186,9 @@ class SentientPipelineV2:
 
         # ── SESSION MEMORY — inject persistent user profile ────────────────
         t0 = time.time()
+        memory_user_id = self._memory_user_id(request)
         try:
-            _user_mem  = self.session_store.load(request.user_id)
+            _user_mem  = self.session_store.load(memory_user_id)
             _mem_block = self.session_store.build_prompt_block(_user_mem)
             if _mem_block:
                 enriched = f"{_mem_block}\n\n{enriched}"
@@ -2203,7 +2211,7 @@ class SentientPipelineV2:
             device_result = await self._execute_device_action(request.message)
             timings["device_action"] = int((time.time() - t0) * 1000)
             response_text = device_result["response"]
-            self.memory.store(query=request.message, response=response_text, metadata={"domain": "device_control"}, user_id=request.user_id)
+            self.memory.store(query=request.message, response=response_text, metadata={"domain": "device_control"}, user_id=memory_user_id)
             metrics.increment("requests_successful")
             return ChatResponse(
                 status=ResponseStatus.OK, response=response_text, response_id=rid,
@@ -2291,7 +2299,7 @@ class SentientPipelineV2:
                 )
                 try:
                     self.session_store.update(
-                        user_id      = request.user_id,
+                        user_id      = memory_user_id,
                         user_message = request.message,
                         ai_response  = deep_result.final_answer,
                         domain       = str(request.domain),
@@ -2353,7 +2361,7 @@ class SentientPipelineV2:
         timings["prediction"] = int((time.time() - t0) * 1000)
 
         t0        = time.time()
-        user_goals = self._goals_for_user(request.user_id)
+        user_goals = self._goals_for_user(memory_user_id)
         new_goals = user_goals.infer_goals(
             message=request.message, session_id=request.session_id,
             domain=str(domain), self_model=self.self_model)
@@ -2807,7 +2815,7 @@ class SentientPipelineV2:
         # Update persistent session memory
         try:
             self.session_store.update(
-                user_id      = request.user_id,
+                user_id      = memory_user_id,
                 user_message = request.message,
                 ai_response  = final_response,
                 domain       = str(domain),
