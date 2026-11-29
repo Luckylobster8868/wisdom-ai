@@ -927,7 +927,10 @@ class AIRouter:
         # HF's servers, not locally. Falls back to APIs if HF is unavailable.
         own_response_cache: str | None = None
 
-        if cfg.providers.own_model_repo and cfg.providers.own_model_token:
+        # The model is served by the configured HF Space, not the
+        # authenticated HF Inference API. A token is optional for public
+        # Spaces; requiring HF_TOKEN here silently disabled the own model.
+        if os.getenv("HF_SPACE_URL", "").strip():
             try:
                 own_response_cache = self._own_provider.generate(
                     prompt      = prompt,
@@ -1014,7 +1017,7 @@ class AIRouter:
 
         # ── All API providers failed — try own model regardless of quality threshold ──
         # Better to give an imperfect response than an error message.
-        if cfg.providers.own_model_repo:
+        if os.getenv("HF_SPACE_URL", "").strip():
             logger.info("All APIs exhausted — attempting own model as fallback")
             try:
                 fallback = own_response_cache or self._own_provider.generate(
@@ -1347,7 +1350,7 @@ class AIRouter:
         """Call Google Gemini API (different format from OpenAI)."""
         api_key = os.getenv("GEMINI_API_KEY", "")
         url     = self._PROVIDER_URLS["gemini"].format(model=candidate.model_id)
-        url    += f"?key={api_key}"
+        headers = {"x-goog-api-key": api_key}
 
         # Build contents (system goes into first user message for Gemini)
         combined_prompt = f"{system}\n\n{prompt}" if system else prompt
@@ -1359,7 +1362,7 @@ class AIRouter:
             },
         }
 
-        r = requests.post(url, json=payload, timeout=cfg.providers.timeout)
+        r = requests.post(url, headers=headers, json=payload, timeout=cfg.providers.timeout)
         r.raise_for_status()
 
         data = r.json()
@@ -1391,7 +1394,7 @@ class AIRouter:
         if candidate.provider_name == "gemini":
             api_key = os.getenv("GEMINI_API_KEY", "")
             url     = self._PROVIDER_URLS["gemini"].format(model=candidate.model_id)
-            url    += f"?key={api_key}"
+            headers = {"x-goog-api-key": api_key}
             payload = {
                 "contents": [{
                     "parts": [
@@ -1404,7 +1407,7 @@ class AIRouter:
                     "temperature":     temperature,
                 },
             }
-            r = requests.post(url, json=payload, timeout=cfg.providers.timeout)
+            r = requests.post(url, headers=headers, json=payload, timeout=cfg.providers.timeout)
             r.raise_for_status()
             parts = r.json()["candidates"][0]["content"]["parts"]
             return GenerationResult(
