@@ -16,6 +16,7 @@ from backend.routers.device_control import (
 )
 from backend.routers.chat import router as chat_router
 from backend.routers.stream import router as stream_router
+from backend.routers.agent_progress import router as agent_progress_router
 from backend.models.schemas import ChatResponse, ResponseStatus
 
 
@@ -38,6 +39,7 @@ class DeviceControlAuthTests(unittest.TestCase):
         self.app.include_router(device_control_router)
         self.app.include_router(chat_router)
         self.app.include_router(stream_router)
+        self.app.include_router(agent_progress_router)
         self.app.state.pipeline = _PipelineStub()
         self.client = TestClient(self.app)
 
@@ -112,6 +114,32 @@ class DeviceControlAuthTests(unittest.TestCase):
     def test_local_voice_agent_uses_private_device_secret_header(self):
         source = (Path(__file__).resolve().parents[1] / "wisdom_agent.py").read_text(encoding="utf-8")
         self.assertIn('headers={"X-Device-Control-Secret": SECRET_KEY}', source)
+
+    def test_agent_progress_ingest_requires_configured_device_secret(self):
+        missing = self.client.post(
+            "/agent/progress",
+            json={"run_id": "ci-run", "message": "private task output"},
+        )
+        self.assertEqual(missing.status_code, 401)
+        accepted = self.client.post(
+            "/agent/progress",
+            headers={"X-Agent-Secret": "device-secret-for-ci"},
+            json={"run_id": "ci-run", "message": "private task output"},
+        )
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+
+    def test_agent_progress_status_and_stream_require_owner_session(self):
+        status = self.client.get("/agent/progress/status/ci-run")
+        self.assertEqual(status.status_code, 403)
+        stream = self.client.get("/agent/progress/stream/ci-run")
+        self.assertEqual(stream.status_code, 403)
+
+        self.client.post(
+            "/device/session",
+            json={"key": "owner-control-key-for-ci"},
+        )
+        status = self.client.get("/agent/progress/status/ci-run")
+        self.assertEqual(status.status_code, 200, status.text)
 
     def test_public_chat_cannot_request_device_actions_without_owner_session(self):
         response = self.client.post(
