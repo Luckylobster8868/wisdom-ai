@@ -1912,10 +1912,12 @@ class SentientPipelineV2:
 
     @staticmethod
     def _memory_user_id(request: ChatRequest) -> str:
-        """Avoid sharing private memory when requests use the anonymous identity."""
+        """Use authenticated identity, or an isolated fallback for anonymous calls."""
         if request.user_id and request.user_id != "anonymous":
             return request.user_id
-        return f"anonymous:{request.session_id}"
+        if request.session_id and request.session_id != "default":
+            return f"anonymous:{request.session_id}"
+        return f"anonymous:{uuid.uuid4().hex}"
 
     def _goals_for_user(self, user_id: str) -> GoalEngine:
         """Return a persistent goal engine isolated to one authenticated user."""
