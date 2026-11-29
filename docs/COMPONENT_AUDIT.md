@@ -80,10 +80,10 @@ The source scan also found routes that are still unauthenticated. Because the cu
 
 | Route | Current behavior | Risk / next action |
 |---|---|---|
-| `/canva/auth`, `/canva/status` | OAuth initiation and connection status. | Restrict initiation/status to the paired owner; keep the OAuth callback reachable for the provider redirect and validate state/PKCE in the connector. |
+| `/canva/auth`, `/canva/status` | Now require the authenticated HUD session. | OAuth callback remains reachable to Canva; callback exchanges only the exact initiating PKCE state. |
 | `/`, `/hud`, `/canva/callback` | Health, static HUD HTML and OAuth callback. | Review individually; callback must remain reachable for OAuth but must validate state. |
 
-The listed HUD, memory, history and learning-stat routes are now protected by an expiring signed HttpOnly HUD cookie; regression tests check that these routes call the session verifier. Remaining exposure includes the Canva OAuth initiation/status routes and other informational routes not listed here. The current shared-secret model is still not equivalent to per-device pairing, revocation or a full threat-model review. Do not describe the whole device agent as fully secured.
+The listed HUD, memory, history, learning-stat and Canva management routes are protected by an expiring signed HttpOnly HUD cookie; the Canva OAuth callback remains public by necessity and now accepts only its exact PKCE state. Regression tests check route authentication and strict state matching. Other informational routes not listed here still need review. The current shared-secret model is not equivalent to per-device pairing, device revocation or a full threat-model review. Do not describe the whole device agent as fully secured.
 
 
 ## HUD session security
@@ -95,3 +95,12 @@ The listed HUD, memory, history and learning-stat routes are now protected by an
 - Logout clears the cookie. Rotating the device secret invalidates previously signed sessions.
 - This is a local browser session, not a multi-device pairing protocol. It does not solve the broader shared-secret design or authenticate every remaining informational/OAuth route.
 - Tests are source-level invariants; live browser, ngrok and CSRF integration testing remains pending.
+
+
+## Canva OAuth repair
+
+- Starting Canva OAuth and checking connection status now require the authenticated HUD browser session.
+- The provider callback remains reachable without a HUD cookie so Canva can redirect to it.
+- OAuth code exchange now consumes only the verifier indexed by the exact returned state. The previous fallback that selected the most recent verifier when state did not match was removed; concurrent flows cannot silently exchange against another pending verifier.
+- OAuth error text is HTML-escaped before rendering.
+- Source-level regression tests cover route protection and absence of the PKCE fallback. A live Canva OAuth round-trip still requires configured Canva credentials and has not been exercised in CI.
