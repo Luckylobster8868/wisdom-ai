@@ -47,3 +47,28 @@ The `execute_python` tool is marked restricted and disabled. Its current impleme
 - HippoRAG currently supports local ChromaDB persistence and an in-process dictionary fallback. Supabase selection was disabled in this class because its read/write operations were not implemented; configuring Supabase credentials must not be mistaken for cloud persistence.
 - Session memory stores inferred profile fields and recent conversation-derived details as plaintext JSON. Treat the storage directory as sensitive, restrict filesystem access, define retention/deletion controls, and obtain appropriate user consent before production use.
 - The graph index in HippoRAG is currently in process memory; it is not reconstructed from ChromaDB on startup. Graph expansion therefore does not yet provide durable cross-restart relationships.
+
+
+## Provider data collection and privacy
+
+The teacher-student collection pipeline is **disabled by default**. It can
+write user prompts and model responses to local JSONL files under
+`data/teacher_student/`. Those records may contain personal, confidential,
+or otherwise sensitive information.
+
+Only enable it with `TEACHER_PIPELINE_ENABLED=true` after:
+- informing users what is collected and why;
+- obtaining any consent required for your use case;
+- defining retention and deletion procedures;
+- restricting filesystem and backup access to the data directory; and
+- excluding secrets, credentials, and sensitive personal data before storage.
+
+Disabling collection prevents new examples from being queued; it does not
+delete records collected previously. Existing queue and quality-log files
+must be handled under the project's retention policy.
+
+## Provider rate-limit accounting
+
+Provider request windows count outbound attempts, including failed calls,
+rather than only successful responses. This avoids under-counting quota use
+when a provider returns errors or rate limits a request.
