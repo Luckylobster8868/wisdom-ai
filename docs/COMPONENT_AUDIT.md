@@ -127,6 +127,7 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 
 - Added `WISDOM_AGENT_SETUP_LINUX.sh` for a per-user installation from the repository checkout.
 - Creates an isolated `.venv`, installs the minimal device requirements, prompts for the shared backend/device secret without echoing it, and stores config under `~/.config/wisdom-agent/agent.env` with mode 0600.
+- The optional local voice stack is installed separately with `./.venv/bin/python -m pip install -r requirements-voice.txt`; then enroll the owner from the checkout with `./.venv/bin/python -c "import voice_biometrics as v; v.interactive_enroll('Owner', role='owner')"`. Voice commands remain locked until an owner profile is enrolled and verification is available.
 - Installs a user-level `systemd` service with restart-on-failure and journald logs; imports the active desktop environment variables for display access.
 - No root privileges are required. The installer checks for a running systemd user session and validates Linux/Python prerequisites.
 - CI runs `bash -n` and unit tests for the installer. This is not a substitute for testing on the user's actual Omarchy/Wayland session; GUI automation may need desktop-specific permissions and APIs.
