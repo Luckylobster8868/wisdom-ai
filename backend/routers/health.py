@@ -1,6 +1,8 @@
 """SENTIENT AI v2 — Health Router"""
+import hmac
+import os
 import time
-from fastapi import APIRouter, Request, HTTPException
+from fastapi import APIRouter, Header, Query, Request, HTTPException
 from backend.models.schemas import HealthResponse
 from backend.config import cfg
 from monitoring.logger import metrics
@@ -80,18 +82,32 @@ async def provider_status(request: Request) -> dict:
 async def get_metrics() -> dict:
     return {"metrics": metrics.get_all()}
 
+def _require_kill_secret(supplied: str) -> None:
+    expected = os.getenv("KILL_SECRET", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="Kill/restore control is disabled: KILL_SECRET is not configured.",
+        )
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=403, detail="Invalid secret")
+
+
 @router.post("/kill")
-async def kill(secret: str) -> dict:
-    import os
-    if secret != os.getenv("KILL_SECRET", "change_me"):
-        raise HTTPException(403, "Invalid secret")
+async def kill(
+    secret: str = Query(default=""),
+    x_kill_secret: str = Header(default="", alias="X-Kill-Secret"),
+) -> dict:
+    _require_kill_secret(x_kill_secret or secret)
     cfg.app.active = False
     return {"status": "offline"}
 
+
 @router.post("/restore")
-async def restore(secret: str) -> dict:
-    import os
-    if secret != os.getenv("KILL_SECRET", "change_me"):
-        raise HTTPException(403, "Invalid secret")
+async def restore(
+    secret: str = Query(default=""),
+    x_kill_secret: str = Header(default="", alias="X-Kill-Secret"),
+) -> dict:
+    _require_kill_secret(x_kill_secret or secret)
     cfg.app.active = True
     return {"status": "online"}
