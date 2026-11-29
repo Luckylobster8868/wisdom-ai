@@ -47,8 +47,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(CORSMiddleware, allow_origins=["*"],
-                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+# Wildcard origins must never be combined with credentialed CORS. Browser
+# clients should use explicit origins configured through CORS_ORIGINS.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cfg.app.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Admin-Secret"],
+)
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
@@ -61,9 +68,12 @@ async def log_requests(request: Request, call_next):
 
 @app.exception_handler(Exception)
 async def global_handler(request: Request, exc: Exception):
-    logger.error("Unhandled exception", extra={"error": str(exc)})
+    logger.exception("Unhandled request exception", extra={"path": request.url.path})
     metrics.increment("requests_failed")
-    return JSONResponse(status_code=500, content={"status": "error", "message": str(exc)})
+    return JSONResponse(
+        status_code=500,
+        content={"status": "error", "message": "Internal server error"},
+    )
 
 app.include_router(chat_router)
 app.include_router(stream_router)
