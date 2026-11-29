@@ -224,6 +224,12 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertIn("SUPPORTED_LAPTOP_ACTIONS", self.source)
         self.assertIn("SUPPORTED_PHONE_ACTIONS", self.source)
 
+    def test_gemini_planner_key_is_not_put_in_url(self):
+        node = self.orchestrator_functions["_execute_device_action"]
+        source = ast.get_source_segment(self.orchestrator_source, node)
+        self.assertIn('headers={"x-goog-api-key": gemini_key', source)
+        self.assertNotIn(":generateContent?key={gemini_key}", source)
+
     def test_device_planning_and_dispatch_use_async_http(self):
         node = self.orchestrator_functions["_execute_device_action"]
         source = ast.get_source_segment(self.orchestrator_source, node)
