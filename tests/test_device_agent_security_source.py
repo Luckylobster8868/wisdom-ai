@@ -142,6 +142,18 @@ class DeviceAgentSecuritySourceTests(unittest.TestCase):
         self.assertNotIn("popitem", calls)
         self.assertIn('_pkce_state.pop(state, "")', self.canva_source)
 
+    def test_device_registration_retries_after_backend_restart(self):
+        heartbeat = self.functions["_registration_heartbeat"]
+        source = ast.get_source_segment(self.source, heartbeat)
+        self.assertIn("/admin/agent-register", source)
+        self.assertIn("AGENT_HEARTBEAT_SECONDS", source)
+        self.assertIn("time.sleep", source)
+        register = ast.get_source_segment(
+            self.source, self.functions["auto_register_backend"]
+        )
+        self.assertIn("_registration_heartbeat", register)
+        self.assertIn("daemon=True", register)
+
     def test_public_health_endpoint_does_not_disclose_process_list(self):
         node = self.functions["health"]
         source = ast.get_source_segment(self.source, node)
