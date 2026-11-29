@@ -1,0 +1,4 @@
+# Optional camera and screen-capture support for the local agent.
+# Install only when these capabilities are needed: python -m pip install -r requirements-vision.txt
+opencv-python-headless>=4.9,<5
+mss>=9,<11
