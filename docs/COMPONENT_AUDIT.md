@@ -219,3 +219,8 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 
 - Protected quantum job submission, cancellation, status, results and job-history endpoints with the owner session. Static backend/task metadata remains public.
 - Runtime tests cover anonymous rejection and public metadata access.
+
+
+## Locked-command UX
+
+- If the owner cancels or fails device-control login, the frontend stops the command and explicitly tells the user that no computer action was sent. It does not silently downgrade the device command to ordinary chat.
