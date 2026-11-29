@@ -5588,11 +5588,12 @@ class VisionStartRequest(BaseModel):
     enable_screen: bool = True
 
 @app.post("/enroll_voice")
-async def enroll_voice_endpoint(req: EnrollRequest):
+async def enroll_voice_endpoint(req: EnrollRequest, x_secret: str = Header(None)):
     """
     Enroll a new voice profile interactively.
     Starts the mic recording flow in the terminal.
     """
+    verify_secret(x_secret)
     if not _voice_biometrics:
         raise HTTPException(503, "voice_biometrics module not loaded")
     threading.Thread(
@@ -5604,16 +5605,18 @@ async def enroll_voice_endpoint(req: EnrollRequest):
 
 
 @app.get("/voice_profiles")
-async def list_voice_profiles():
+async def list_voice_profiles(x_secret: str = Header(None)):
     """List all enrolled voice profiles."""
+    verify_secret(x_secret)
     if not _voice_biometrics:
         return {"profiles": [], "error": "biometrics not loaded"}
     return {"profiles": _voice_biometrics.list_profiles()}
 
 
 @app.delete("/voice_profiles/{name}")
-async def delete_voice_profile(name: str):
+async def delete_voice_profile(name: str, x_secret: str = Header(None)):
     """Remove a voice profile."""
+    verify_secret(x_secret)
     if not _voice_biometrics:
         raise HTTPException(503, "biometrics not loaded")
     ok = _voice_biometrics.delete_profile(name)
@@ -5646,11 +5649,11 @@ async def vision_stop(x_secret: str = Header(None)):
 
 @app.post("/vision/query")
 async def vision_query(req: VisionQueryRequest, x_secret: str = Header(None)):
-    verify_secret(x_secret)
     """
     Ask Wisdom what it sees (camera + screen combined).
     Question examples: 'what am I doing', 'what's on my desk', 'describe my screen'
     """
+    verify_secret(x_secret)
     if not _vision_module:
         raise HTTPException(503, "vision_module not loaded")
     if req.watch:
