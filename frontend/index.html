@@ -4980,7 +4980,8 @@ function settShowAgentGuide(){
         <b style="color:var(--text)">Step 1</b> — Install on your laptop:<br>
         <code style="background:var(--surface2);padding:2px 6px;border-radius:4px;font-size:11px">pip install fastapi uvicorn pyautogui pillow pyngrok psutil pyperclip</code><br><br>
         <b style="color:var(--text)">Step 2</b> — Create <code>.env</code> next to wisdom_agent.py:<br>
-        <code style="background:var(--surface2);padding:2px 6px;border-radius:4px;font-size:11px">WISDOM_AGENT_SECRET=mysecret123<br>NGROK_TOKEN=your_ngrok_token<br>RENDER_API_KEY=your_render_key<br>RENDER_SERVICE_ID=srv-xxxxxxx</code><br><br>
+        <code style="background:var(--surface2);padding:2px 6px;border-radius:4px;font-size:11px">WISDOM_AGENT_SECRET=replace_with_32+_random_char_secret<br>NGROK_TOKEN=your_ngrok_token<br>RENDER_API_KEY=optional_render_key<br>RENDER_SERVICE_ID=optional_render_service_id</code><br><br>
+        Keep WISDOM_AGENT_SECRET identical on the backend and this device. Set a separate DEVICE_CONTROL_KEY on the backend; the browser will prompt for it before device actions. Never paste either secret into frontend source.<br><br>
         <b style="color:var(--text)">Step 3</b> — Run:<br>
         <code style="background:var(--surface2);padding:2px 6px;border-radius:4px;font-size:11px">python wisdom_agent.py</code><br><br>
         It auto-updates Render — no manual URL copying needed.
