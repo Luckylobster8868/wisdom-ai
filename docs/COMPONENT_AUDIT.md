@@ -213,3 +213,9 @@ The listed HUD, memory, history, learning-stat and Canva management routes are p
 
 - Protected document ingestion and memory-count endpoints with the owner session. This prevents unauthenticated visitors from writing into the shared knowledge base or inspecting personal memory activity.
 - Runtime tests verify both routes reject anonymous requests.
+
+
+## Quantum job owner gate
+
+- Protected quantum job submission, cancellation, status, results and job-history endpoints with the owner session. Static backend/task metadata remains public.
+- Runtime tests cover anonymous rejection and public metadata access.
