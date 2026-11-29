@@ -128,6 +128,15 @@ class DeviceControlAuthTests(unittest.TestCase):
         )
         self.assertEqual(accepted.status_code, 200, accepted.text)
 
+    def test_agent_progress_fails_closed_when_device_secret_is_missing(self):
+        with patch.dict(os.environ, {"WISDOM_AGENT_SECRET": ""}):
+            response = self.client.post(
+                "/agent/progress",
+                headers={"X-Agent-Secret": "anything"},
+                json={"run_id": "missing-secret", "message": "should not be accepted"},
+            )
+        self.assertEqual(response.status_code, 503)
+
     def test_agent_progress_status_and_stream_require_owner_session(self):
         status = self.client.get("/agent/progress/status/ci-run")
         self.assertEqual(status.status_code, 403)
