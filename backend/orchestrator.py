@@ -1909,8 +1909,16 @@ class SentientPipelineV2:
     # ══════════════════════════════════════════════════════════════════════════
 
     async def process(self, request: ChatRequest) -> ChatResponse:
+        """Track every request, including early returns and raised exceptions."""
         from backend.utils.activity_lock import mark_request_start, mark_request_end
+
         mark_request_start()
+        try:
+            return await self._process_request(request)
+        finally:
+            mark_request_end()
+
+    async def _process_request(self, request: ChatRequest) -> ChatResponse:
         t_start  = time.time()
         # QRNG response ID — true quantum randomness (falls back to uuid4 if no qiskit)
         try:
@@ -2792,7 +2800,6 @@ class SentientPipelineV2:
         except Exception:
             pass
 
-        mark_request_end()
         return ChatResponse(
             status             = ResponseStatus.OK,
             response           = final_response,
