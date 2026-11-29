@@ -23,19 +23,21 @@ them separate.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 import time
 from collections import deque
 from typing import Deque, Dict
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
+from backend.routers.device_control import require_device_control
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/agent", tags=["agent-progress"])
 
 # Same secret wisdom_agent.py already uses for its own /action endpoint
-_AGENT_SECRET = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
+
 
 # ── In-memory state ──────────────────────────────────────────────────────
 _MAX_HISTORY = 500          # lines kept per run for late-joining clients
@@ -85,7 +87,12 @@ async def post_progress(msg: ProgressMessage, x_agent_secret: str | None = Heade
 
 
 @router.get("/progress/status/{run_id}")
-async def get_status(run_id: str):
+async def get_status(
+    run_id: str,
+    request: Request,
+    x_device_control_secret: str = Header(default="", alias="X-Device-Control-Secret"),
+):
+    require_device_control(request, x_device_control_secret)
     return {
         "run_id": run_id,
         "status": _RUN_STATUS.get(run_id, "unknown"),
@@ -94,7 +101,12 @@ async def get_status(run_id: str):
 
 
 @router.get("/progress/stream/{run_id}")
-async def stream_progress(run_id: str):
+async def stream_progress(
+    run_id: str,
+    request: Request,
+    x_device_control_secret: str = Header(default="", alias="X-Device-Control-Secret"),
+):
+    require_device_control(request, x_device_control_secret)
     """
     SSE stream of live progress for a run. Sends history first (so a
     late-connecting frontend catches up), then streams new lines as they
