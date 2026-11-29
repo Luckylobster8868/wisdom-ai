@@ -2397,8 +2397,8 @@ class SentientPipelineV2:
         )
         world_parts = [part for part in (world_ctx, reasoning_ctx) if part]
         if world_parts:
-            world_block = "\\n\\n".join(world_parts)
-            mem_ctx = f"{mem_ctx}\\n\\n{world_block}" if mem_ctx else world_block
+            world_block = "\n\n".join(world_parts)
+            mem_ctx = f"{mem_ctx}\n\n{world_block}" if mem_ctx else world_block
         timings["episodic"] = int((time.time() - t0) * 1000)
 
         self_ctx = self.self_model.get_identity_context(str(domain), self.kb)
