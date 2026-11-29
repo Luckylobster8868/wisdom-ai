@@ -2924,11 +2924,40 @@ class SentientPipelineV2:
                 "screenshot": None
             }
 
-        # Ask Groq to plan the full multi-step task
+        # Fetch the running device's actual action surface before planning. This
+        # prevents the LLM from guessing action names from a stale hard-coded list.
+        headers = {"x-secret": agent_secret, "Content-Type": "application/json"}
+        try:
+            capability_response = httpx.get(
+                f"{agent_url.rstrip('/')}/capabilities",
+                headers={"x-secret": agent_secret},
+                timeout=8,
+            )
+            if capability_response.status_code == 404:
+                return {
+                    "response": "Your local Wisdom Agent is an older build and does not expose its capability manifest. Update the device agent from the current Wisdom branch and restart it.",
+                    "screenshot": None,
+                }
+            capability_response.raise_for_status()
+            capability_manifest = capability_response.json()
+            laptop_actions = set(capability_manifest.get("laptop_actions", []))
+            phone_actions = set(capability_manifest.get("phone_actions", []))
+            if not laptop_actions:
+                raise ValueError("device returned an empty laptop action manifest")
+        except Exception as exc:
+            return {
+                "response": f"Could not read the connected device's capabilities: {str(exc)[:180]}. Check that the local agent is online and updated.",
+                "screenshot": None,
+            }
+
+        # Ask the model to plan only against the capabilities reported by this device.
         plan_prompt = (
             "You are a Jarvis-level computer automation assistant. Convert this request into precise executable steps.\n\n"
             "Request: \"" + message + "\"\n\n"
             "━━━ AVAILABLE ACTIONS ━━━\n"
+            "LIVE DEVICE MANIFEST — exact action names the connected device implements:\n"
+            + _j.dumps({"laptop": sorted(laptop_actions), "phone": sorted(phone_actions)})
+            + "\nUse only actions from this manifest. Do not invent action names.\n\n"
             "LAPTOP — APP & WINDOW:\n"
             "  open_app(app), close_app(app), focus_window(title)\n\n"
             "LAPTOP — SYSTEM CONTROL:\n"
@@ -3192,9 +3221,46 @@ class SentientPipelineV2:
                 "screenshot": None,
             }
 
-        steps       = intent.get("steps", [])
-        description = intent.get("description", "executing task")
-        headers     = {"x-secret": agent_secret, "Content-Type": "application/json"}
+        steps = intent.get("steps", [])
+        description = str(intent.get("description", "executing task"))[:240]
+        if not isinstance(steps, list) or not steps or len(steps) > 25:
+            return {
+                "response": "The device plan was malformed or exceeded the 25-step execution limit. Please split the task into smaller steps.",
+                "screenshot": None,
+            }
+
+        # Validate the entire plan before executing its first action. Preserve
+        # the full capability set; only reject malformed or nonexistent actions.
+        validated_steps = []
+        for index, step in enumerate(steps, start=1):
+            if not isinstance(step, dict):
+                return {"response": f"Step {index} in the device plan is not an object; nothing was executed.", "screenshot": None}
+            action = step.get("action")
+            params = step.get("params", {})
+            device = step.get("device", intent.get("device", "laptop"))
+            if device not in {"laptop", "phone"}:
+                return {"response": f"Step {index} targets an unsupported device. Nothing was executed.", "screenshot": None}
+            if device == "phone" and not _r.search(r"\\b(phone|mobile)\\b", message, _r.IGNORECASE):
+                return {"response": "The plan attempted to target a phone, but your request did not explicitly mention a phone or mobile device. Nothing was executed.", "screenshot": None}
+            allowed = phone_actions if device == "phone" else laptop_actions
+            if not isinstance(action, str) or action not in allowed:
+                return {"response": f"Step {index} contains an action this connected device does not implement: {str(action)[:80]}. Nothing was executed.", "screenshot": None}
+            if not isinstance(params, dict):
+                return {"response": f"Step {index} has invalid action parameters. Nothing was executed.", "screenshot": None}
+            try:
+                retries = max(1, min(3, int(step.get("retries", 1))))
+                delay = max(0.0, min(10.0, float(step.get("delay", 0.2))))
+            except (TypeError, ValueError):
+                return {"response": f"Step {index} has invalid retry or delay settings. Nothing was executed.", "screenshot": None}
+            validated_steps.append({
+                "action": action,
+                "params": params,
+                "device": device,
+                "retries": retries,
+                "delay": delay,
+            })
+
+        steps = validated_steps
         results     = []
         screenshot_b64 = None
         failed      = []
