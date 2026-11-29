@@ -5260,6 +5260,34 @@ def kill_process(name: str, x_secret: str = Header(None)):
 # STARTUP
 # ══════════════════════════════════════════════════════════════
 
+def _registration_heartbeat(backend_url: str, agent_url: str):
+    """Re-register periodically so backend restarts do not orphan a live device."""
+    import urllib.request
+    import json as _json
+
+    interval = max(30, int(os.getenv("AGENT_HEARTBEAT_SECONDS", "60")))
+    while True:
+        time.sleep(interval)
+        secret = os.getenv("WISDOM_AGENT_SECRET", "").strip()
+        if not secret:
+            continue
+        payload = _json.dumps({"url": agent_url, "secret": secret}).encode()
+        req = urllib.request.Request(
+            f"{backend_url.rstrip('/')}/admin/agent-register",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                result = _json.loads(response.read())
+            if result.get("status") != "ok":
+                print("  ⚠ Device registration heartbeat returned an unexpected response")
+        except Exception as exc:
+            # Retry on the next interval; do not terminate the local agent.
+            print(f"  ⚠ Device registration heartbeat failed: {exc}")
+
+
 def auto_register_backend(url: str):
     """
     Push this agent's ngrok URL directly to the live Render backend.
@@ -5308,6 +5336,12 @@ def auto_register_backend(url: str):
         if resp.get("status") == "ok":
             print(f"  ✓ Backend registered instantly — no redeploy needed!")
             print(f"    {backend_url}/admin/agent-register ← {url}")
+            threading.Thread(
+                target=_registration_heartbeat,
+                args=(backend_url, url),
+                name="wisdom-agent-registration-heartbeat",
+                daemon=True,
+            ).start()
         else:
             print(f"  ⚠  Backend register unexpected response: {resp}")
     except Exception as e:
