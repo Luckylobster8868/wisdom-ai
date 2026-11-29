@@ -23,6 +23,21 @@ class HippoRAGRegressionTests(unittest.TestCase):
         self.assertEqual(metadata, {"session_id": "session-1"})
         self.assertEqual(memory.count(), 1)
 
+    def test_user_scoped_memory_never_returns_another_users_interaction(self):
+        memory = self.make_dict_memory()
+        memory.store("project Wisdom architecture", "private user A notes", user_id="user-a")
+        memory.store("project Wisdom architecture", "private user B notes", user_id="user-b")
+
+        results_a = memory.retrieve("project Wisdom architecture", user_id="user-a")
+        results_b = memory.retrieve("project Wisdom architecture", user_id="user-b")
+
+        self.assertEqual([item["content"] for item in results_a], [
+            "Q: project Wisdom architecture\\nA: private user A notes"
+        ])
+        self.assertEqual([item["content"] for item in results_b], [
+            "Q: project Wisdom architecture\\nA: private user B notes"
+        ])
+
     def test_dict_fallback_ingests_documents_and_retrieves_relevant_text(self):
         memory = self.make_dict_memory()
         text = " ".join(["Python"] * 25 + ["supports"] * 5 + ["programming"] * 5)
