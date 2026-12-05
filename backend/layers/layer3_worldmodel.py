@@ -24,8 +24,8 @@ DOMAIN_CONSTRAINTS = {
 
 class WorldModelPlanner:
     def __init__(self, groq_client=None):
-        from backend.groq_client import GroqClient
-        self.groq = groq_client or GroqClient()
+        from backend.providers.router import get_router
+        self.groq = groq_client or get_router()
 
     # Word counts below this threshold skip the planner API call entirely
     _SIMPLE_THRESHOLD = 12

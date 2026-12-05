@@ -975,11 +975,144 @@ html.widget-mode .jp-msgs{
 <div class="toast" id="toast"></div>
 
 <script>
-const API = window.location.hostname==="localhost" ? "http://localhost:8000" : (window.location.origin.includes("onrender.com") ? window.location.origin : "https://wisdom-ai-99q1.onrender.com");
+const API = (window.location.hostname==="localhost" || window.location.hostname==="127.0.0.1" || window.location.hostname==="0.0.0.0") ? window.location.origin : (window.location.protocol==="file:" ? "http://localhost:8000" : (window.location.origin.includes("onrender.com") || window.location.port ? window.location.origin : "https://wisdom-ai-99q1.onrender.com"));
 let domain="general", loading=false, agentMode=false, imgB64=null;
 let sessionId = localStorage.getItem("w_sid") || "s-"+Math.random().toString(36).slice(2,10);
 localStorage.setItem("w_sid", sessionId);
 let history = [];
+const WISDOM_API_KEY_STORAGE = "wisdom_api_key";
+// Security: never store long-lived WISDOM API keys in persistent localStorage (XSS exposure).
+// Purge any legacy key from localStorage on load, exchange via POST /auth/session for an
+// HttpOnly cookie on same-origin deployments, and keep only an ephemeral tab-memory key if
+// an explicit cross-origin deployment cannot rely on same-origin cookies.
+try{ localStorage.removeItem(WISDOM_API_KEY_STORAGE); }catch{}
+let _ephemeralApiKey = "";
+let _sessionAuthenticated = false;
+function _isSameOriginApi(){
+  try{
+    return new URL(API, window.location.href).origin === window.location.origin;
+  }catch{
+    return false;
+  }
+}
+function getWisdomApiKey(){
+  return (_ephemeralApiKey || "").trim();
+}
+function setWisdomApiKey(k){
+  try{ localStorage.removeItem(WISDOM_API_KEY_STORAGE); }catch{}
+  _ephemeralApiKey = (k || "").trim();
+}
+async function _establishWisdomSession(key){
+  const clean = (key || "").trim();
+  if(!clean) return false;
+  try{
+    const res = await fetch(`${API}/auth/session`, {
+      method: "POST",
+      credentials: _isSameOriginApi() ? "same-origin" : "include",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${clean}`,
+        "X-API-Key": clean,
+      },
+      body: JSON.stringify({ api_key: clean }),
+    });
+    if(res.ok){
+      const data = await res.json().catch(() => ({}));
+      _sessionAuthenticated = !!data.authenticated;
+      if(_isSameOriginApi() && data.cookie_mode){
+        // Drop plaintext key from JS memory once the HttpOnly cookie is set.
+        _ephemeralApiKey = "";
+      } else {
+        _ephemeralApiKey = clean;
+      }
+      return true;
+    }
+    return false;
+  }catch{
+    // Fall back to ephemeral in-memory header if offline/network error occurs during check
+    _ephemeralApiKey = clean;
+    return false;
+  }
+}
+async function _clearWisdomSession(){
+  _ephemeralApiKey = "";
+  _sessionAuthenticated = false;
+  try{ localStorage.removeItem(WISDOM_API_KEY_STORAGE); }catch{}
+  try{
+    await fetch(`${API}/auth/logout`, {
+      method: "POST",
+      credentials: _isSameOriginApi() ? "same-origin" : "include",
+    });
+  }catch{}
+  const inp = document.getElementById("wisdomApiKeyInput");
+  if(inp){
+    inp.value = "";
+    inp.placeholder = "Enter API key...";
+  }
+  showToast("WISDOM session cleared");
+}
+async function _saveWisdomApiKey(){
+  const inp = document.getElementById("wisdomApiKeyInput");
+  if(!inp) return;
+  const key = inp.value.trim();
+  if(!key){
+    await _clearWisdomSession();
+    return;
+  }
+  const ok = await _establishWisdomSession(key);
+  if(ok){
+    inp.value = "";
+    inp.placeholder = _isSameOriginApi() ? "Session active (HttpOnly cookie)" : "Key active in tab memory";
+    showToast(_isSameOriginApi() ? "Signed in via HttpOnly session ✓" : "API key active in tab memory ✓");
+  } else {
+    showToast("Invalid API key or server unreachable");
+  }
+}
+function _authHeaders(extra = {}){
+  const hdrs = Object.assign({}, extra);
+  try{ if(localStorage.getItem("wisdom_cloud_consent")==="allow") hdrs["X-Wisdom-Cloud-Consent"]="allow"; }catch(e){} /* WISDOM_PRIVACY_PATCH */
+  const k = getWisdomApiKey();
+  if(k){
+    hdrs["Authorization"] = `Bearer ${k}`;
+    hdrs["X-API-Key"] = k;
+  }
+  return hdrs;
+}
+async function _apiFetch(url, options = {}){
+  const opts = Object.assign({}, options);
+  opts.credentials = _isSameOriginApi() ? "same-origin" : "include";
+  opts.headers = _authHeaders(options.headers || {});
+  let res = await fetch(url, opts);
+  if(res.status === 401){
+    _sessionAuthenticated = false;
+    const entered = window.prompt("WISDOM API key required (exchanged for HttpOnly browser session):");
+    if(entered && entered.trim()){
+      const trimmed = entered.trim();
+      await _establishWisdomSession(trimmed);
+      const inp = document.getElementById("wisdomApiKeyInput");
+      if(inp){
+        inp.value = "";
+        inp.placeholder = _isSameOriginApi() ? "Session active (HttpOnly cookie)" : "Key active in tab memory";
+      }
+      const retryOpts = Object.assign({}, options);
+      retryOpts.credentials = _isSameOriginApi() ? "same-origin" : "include";
+      retryOpts.headers = _authHeaders(options.headers || {});
+      res = await fetch(url, retryOpts);
+    } else {
+      showToast("API key required — sign in via Settings");
+      if(typeof settOpen === "function") settOpen();
+    }
+  } else if(res.status === 503){
+    try{
+      const clone = res.clone();
+      const body = await clone.json();
+      if(body && typeof body.detail === "string" && body.detail.includes("API_KEYS")){
+        showToast("Server API_KEYS not configured (503)");
+      }
+    }catch{}
+  }
+  return res;
+}
 
 // ── HEALTH ────────────────────────────────────────────────
 async function checkHealth(){
@@ -1053,14 +1186,14 @@ function _renderFileTreeNode(node, depth){
   dirNames.forEach(dn=>{
     const uid="ft"+Math.random().toString(36).slice(2,8);
     html+=`<div class="ftree-row ftree-dir" style="padding-left:${depth*16}px" onclick="toggleFtreeDir(this)">
-      <span class="ftree-caret">▸</span><span class="ftree-icon">📁</span><span class="ftree-name">${dn}</span>
+      <span class="ftree-caret">▸</span><span class="ftree-icon">📁</span><span class="ftree-name">${esc(dn)}</span>
     </div>`;
     html+=`<div class="ftree-children" id="${uid}">${_renderFileTreeNode(node.__dirs[dn], depth+1)}</div>`;
   });
   node.__files.sort((a,b)=>a.name.localeCompare(b.name)).forEach(f=>{
     const icon=_fileIcon(f.name);
-    html+=`<div class="ftree-row ftree-file" style="padding-left:${depth*16+16}px" onclick="_jumpToFcard('${f.full.replace(/'/g,"\\'")}')">
-      <span class="ftree-icon">${icon}</span><span class="ftree-name">${f.name}</span>
+    html+=`<div class="ftree-row ftree-file" style="padding-left:${depth*16+16}px" data-full="${esc(f.full)}" onclick="_jumpToFcard(this.dataset.full)">
+      <span class="ftree-icon">${esc(icon)}</span><span class="ftree-name">${esc(f.name)}</span>
     </div>`;
   });
   return html;
@@ -1104,7 +1237,7 @@ function _ext(lang){return _EXT[lang?.toLowerCase()]||"txt";}
 // esc() is used both inside md()'s parsing pipeline and by streaming code
 // (_streamChat's think-summary/file-tree builders) which runs in a totally
 // different closure — it must be global, not local to md().
-function esc(t){return String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
+function esc(t){return String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");}
 
 // ── MARKDOWN ──────────────────────────────────────────────
 function md(text){
@@ -1134,7 +1267,7 @@ function md(text){
     const ext=_ext(lbl), icon=_fileIcon(fname), lc=_langClass(lbl);
     window._cb[id.replace(/__/g,"")]={code:code.trim(),lang:lbl,ext,name:fname};
     const cbid=id.replace(/__/g,"");
-    codeMap[id]=`<div class="fcard"><div class="fcard-hdr" onclick="toggleFcard(this)"><div class="fcard-title"><span class="fcard-chevron">›</span><span>${icon}</span><span>${fname}</span><span class="clang-badge ${lc}">${lbl}</span></div><div class="fcard-acts"><button class="cbtn" onclick="event.stopPropagation();cc('${cbid}')">copy</button><button class="cbtn" onclick="event.stopPropagation();dc('${cbid}')">↓</button></div></div><div class="fcard-body"><pre><code>${esc(code.trim())}</code></pre></div></div>`;
+    codeMap[id]=`<div class="fcard"><div class="fcard-hdr" onclick="toggleFcard(this)"><div class="fcard-title"><span class="fcard-chevron">›</span><span>${esc(icon)}</span><span>${esc(fname)}</span><span class="clang-badge ${esc(lc)}">${esc(lbl)}</span></div><div class="fcard-acts"><button class="cbtn" onclick="event.stopPropagation();cc('${cbid}')">copy</button><button class="cbtn" onclick="event.stopPropagation();dc('${cbid}')">↓</button></div></div><div class="fcard-body"><pre><code>${esc(code.trim())}</code></pre></div></div>`;
     return id;
   };
   text=text.replace(FCARD_RE, (_,fname,lang,code)=>_makeFcard(fname,lang,code));
@@ -1147,12 +1280,21 @@ function md(text){
     const ext=_ext(lbl), lc=_langClass(lbl);
     const cbid=id.replace(/__/g,"");
     window._cb[cbid]={code:code.trim(),lang:lbl,ext};
-    codeMap[id]=`<div class="cblock"><div class="chdr"><div class="cfile"><span class="clang-badge ${lc}">${lbl}</span></div><div class="cacts"><button class="cbtn" onclick="cc('${cbid}')">copy</button><button class="cbtn" onclick="dc('${cbid}')">↓</button></div></div><pre><code>${esc(code.trim())}</code></pre></div>`;
+    codeMap[id]=`<div class="cblock"><div class="chdr"><div class="cfile"><span class="clang-badge ${esc(lc)}">${esc(lbl)}</span></div><div class="cacts"><button class="cbtn" onclick="cc('${cbid}')">copy</button><button class="cbtn" onclick="dc('${cbid}')">↓</button></div></div><pre><code>${esc(code.trim())}</code></pre></div>`;
     return id;
   });
 
+  // Protect inline code spans before HTML-escaping prose
+  text=text.replace(/`([^`\n]+)`/g,(_,c)=>{
+    const id="__IC"+uid()+"__";
+    codeMap[id]=`<code>${esc(c)}</code>`;
+    return id;
+  });
+
+  // Escape all raw HTML outside code placeholders to neutralize XSS payloads
+  text=esc(text);
+
   // ── STEP 2: Now safe to do inline formatting ──
-  text=text.replace(/`([^`\n]+)`/g,(_,c)=>`<code>${esc(c)}</code>`);
   text=text.replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>");
   text=text.replace(/\*(.+?)\*/g,"<em>$1</em>");
   text=text.replace(/^#### (.+)$/gm,"<h4>$1</h4>");
@@ -1418,9 +1560,9 @@ function addAI(data){
   }
 
   if(data.blocked){
-    bub.innerHTML=`<span style="color:var(--text3)">${data.response||"Blocked."}</span>`;
+    bub.innerHTML=`<span style="color:var(--text3)">${esc(data.response||"Blocked.")}</span>`;
     const meta=document.createElement("div");meta.className="mmeta";
-    meta.innerHTML=`<span class="mbadge err">blocked · ${data.block_reason||""}</span>`;
+    meta.innerHTML=`<span class="mbadge err">blocked · ${esc(data.block_reason||"")}</span>`;
     cont.appendChild(bub);cont.appendChild(meta);wrap.appendChild(av);wrap.appendChild(cont);row.appendChild(wrap);msgs.appendChild(row);scrollBot();return;
   }
 
@@ -1441,11 +1583,14 @@ function addAI(data){
     const chips=document.createElement("div");chips.className="src-chips";
     data.sources.forEach((s)=>{
       const chip=document.createElement("a");chip.className="src-chip";
-      chip.href=s.url||"#";chip.target="_blank";chip.rel="noopener";
-      const domain=s.url?new URL(s.url).hostname.replace("www.",""):"";
-      const favicon=s.url?`https://www.google.com/s2/favicons?sz=16&domain=${domain}`:"";
+      let safeHref="#", domain="";
+      try{
+        if(s.url){const u=new URL(s.url);if(u.protocol==="http:"||u.protocol==="https:"){safeHref=u.href;domain=u.hostname.replace("www.","");}}
+      }catch{}
+      chip.href=safeHref;chip.target="_blank";chip.rel="noopener";
+      const favicon=domain?`https://www.google.com/s2/favicons?sz=16&domain=${encodeURIComponent(domain)}`:"";
       chip.innerHTML=`${favicon?`<img class="src-chip-favicon" src="${favicon}" onerror="this.style.display='none'">`:""}
-        <span class="src-chip-title" title="${s.title||''}">${s.title||domain||"Source"}</span>`;
+        <span class="src-chip-title" title="${esc(s.title||'')}">${esc(s.title||domain||"Source")}</span>`;
       chips.appendChild(chip);
     });
     p.appendChild(chips);
@@ -1487,8 +1632,8 @@ function addAI(data){
         const el = document.createElement("div");
         el.style.cssText = "display:flex;align-items:center;gap:6px;padding:2px 0;color:var(--green);opacity:0;transition:opacity 0.2s";
         const isDone = s.status === "done";
-        const cmdHtml = s.cmd ? `<span style="color:var(--text3);margin-left:4px">[${s.cmd}]</span>` : "";
-        el.innerHTML = `<span style="color:var(--green);font-size:10px">✓</span><span style="color:var(--text2)">${s.step}</span>${cmdHtml}`;
+        const cmdHtml = s.cmd ? `<span style="color:var(--text3);margin-left:4px">[${esc(s.cmd)}]</span>` : "";
+        el.innerHTML = `<span style="color:var(--green);font-size:10px">✓</span><span style="color:var(--text2)">${esc(s.step||"")}</span>${cmdHtml}`;
         stepsWrap.appendChild(el);
         scrollBot();
         requestAnimationFrame(() => { el.style.opacity = "1"; });
@@ -1527,13 +1672,14 @@ function addAI(data){
       sumBar.style.cssText = "margin-bottom:8px;padding:6px 10px;background:rgba(255,255,255,0.04);border-radius:6px;border:1px solid rgba(255,255,255,0.08);display:flex;align-items:center;gap:12px;font-size:11px;font-family:var(--mono)";
       let totalLines = 0;
       bub.querySelectorAll(".fcard pre code").forEach(c => { totalLines += (c.textContent.match(/\n/g)||[]).length + 1; });
+      bub.dataset.usermsg = data._userMsg || "";
       sumBar.innerHTML = `
         <span style="color:var(--green)">⬡</span>
         <span style="color:var(--text2)">${fileCards.length} files</span>
         <span style="color:var(--text3)">·</span>
         <span style="color:var(--text2)">${totalLines.toLocaleString()} lines</span>
         <span style="color:var(--text3)">·</span>
-        <button onclick="genZip('${(data._userMsg||'').replace(/'/g,"\'")}', this.closest('.aibub'));" style="background:none;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--text2);padding:2px 8px;cursor:pointer;font-size:10px;font-family:var(--mono)">↓ Download ZIP</button>
+        <button onclick="genZip(this.closest('.aibub').dataset.usermsg||'', this.closest('.aibub'));" style="background:none;border:1px solid rgba(255,255,255,0.15);border-radius:4px;color:var(--text2);padding:2px 8px;cursor:pointer;font-size:10px;font-family:var(--mono)">↓ Download ZIP</button>
       `;
       bub.insertBefore(sumBar, bub.firstChild);
     }
@@ -1556,9 +1702,9 @@ function addAI(data){
   const meta=document.createElement("div");meta.className="mmeta";
   const sc=data.verification_score||0;
   const vc=data.verified?"ok":"warn", vt=data.verified?`✓ ${sc}/10`:`◇ ${sc}/10`;
-  let mh = sc > 0 ? `<span class="mbadge ${vc}">${vt}</span>` : "";
-  if(data.provider_used)mh+=`<span class="mbadge">${data.provider_used}</span>`;
-  if(data.latency_ms && data.latency_ms > 0)mh+=`<span class="mbadge">${data.latency_ms}ms</span>`;
+  let mh = sc > 0 ? `<span class="mbadge ${esc(vc)}">${esc(vt)}</span>` : "";
+  if(data.provider_used)mh+=`<span class="mbadge">${esc(data.provider_used)}</span>`;
+  if(data.latency_ms && data.latency_ms > 0)mh+=`<span class="mbadge">${Number(data.latency_ms)}ms</span>`;
   meta.innerHTML=mh;
   const fr=document.createElement("div");fr.style.cssText="display:flex;gap:3px;margin-left:2px";
   const rid=data.response_id||"";
@@ -1660,7 +1806,7 @@ function renderAIImages(container, imageResults, meta){
       canvaBtn.disabled    = true;
       try {
         const designType = meta?.design_type || _guessDesignType(style);
-        const r    = await fetch(`${API}/images/send_to_canva`, {
+        const r    = await _apiFetch(`${API}/images/send_to_canva`, {
           method:  "POST",
           headers: {"Content-Type":"application/json"},
           body:    JSON.stringify({
@@ -1701,7 +1847,7 @@ function renderAIImages(container, imageResults, meta){
       editBtn.textContent = "Upscaling...";
       editBtn.disabled    = true;
       try {
-        const r = await fetch(`${API}/images/upscale`, {
+        const r = await _apiFetch(`${API}/images/upscale`, {
           method:"POST", headers:{"Content-Type":"application/json"},
           body: JSON.stringify({image_b64: b64, scale: 4})
         });
@@ -1867,9 +2013,8 @@ function _streamRenderText(el, text, onDone){
 
   function tick(){
     if(idx >= tokens.length){
-      // Final render via markdown parser for proper formatting
-      if(typeof marked !== "undefined") el.innerHTML = marked.parse(text);
-      else el.textContent = text;
+      // Final render via XSS-safe markdown parser
+      el.innerHTML = md(text);
       if(onDone) onDone();
       return;
     }
@@ -1931,7 +2076,7 @@ async function genZip(description, bubEl){
   try{
     const name=(description||"project").replace(/[^a-z0-9\s]/gi,"").trim().split(" ").slice(0,4).join("_").toLowerCase()||"project";
     const lang=(description||"").toLowerCase().includes("react")||(description||"").toLowerCase().includes("javascript")?"javascript":"python";
-    const res=await fetch(`${API}/generate/project`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({description,project_name:name,language:lang})});
+    const res=await _apiFetch(`${API}/generate/project`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({description,project_name:name,language:lang})});
     if(!res.ok)throw new Error(res.status);
     const blob=await res.blob();
     const pn=res.headers.get("X-Project-Name")||name, fc=res.headers.get("X-Project-Files")||"?";
@@ -1956,7 +2101,7 @@ document.getElementById("fileInput").addEventListener("change",async e=>{
       afiles.push({name:f.name,content,type:f.type,size:f.size});
       const p=document.getElementById("aprev");
       const chip=document.createElement("div");chip.className="achip";chip.id=`ac-${idx}`;
-      chip.innerHTML=`<span>${fi(f.name)}</span><span title="${f.name}">${f.name.length>22?f.name.slice(0,20)+"…":f.name}</span><span style="color:var(--text3);font-size:9px">${fs(f.size)}</span><button onclick="rmAttach(${idx})">×</button>`;
+      chip.innerHTML=`<span>${esc(fi(f.name))}</span><span title="${esc(f.name)}">${esc(f.name.length>22?f.name.slice(0,20)+"…":f.name)}</span><span style="color:var(--text3);font-size:9px">${esc(fs(f.size))}</span><button onclick="rmAttach(${idx})">×</button>`;
       p.appendChild(chip);
     }catch{showToast("Could not read "+f.name);}
   }
@@ -2130,7 +2275,7 @@ async function sendMessage(){
         };
       }
 
-      const res    = await fetch(endpoint, {method:"POST",
+      const res    = await _apiFetch(endpoint, {method:"POST",
         headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload),
         signal:AbortSignal.timeout(180000)});
       rmTyping();
@@ -2252,9 +2397,9 @@ function _finishStreamedBubble(cont, bub, raw, data){
   const meta=document.createElement("div");meta.className="mmeta";
   const sc=data.verification_score||0;
   const vc=data.verified?"ok":"warn", vt=data.verified?`✓ ${sc}/10`:`◇ ${sc}/10`;
-  let mh = sc > 0 ? `<span class="mbadge ${vc}">${vt}</span>` : "";
-  if(data.provider_used)mh+=`<span class="mbadge">${data.provider_used}</span>`;
-  if(data.latency_ms && data.latency_ms > 0)mh+=`<span class="mbadge">${data.latency_ms}ms</span>`;
+  let mh = sc > 0 ? `<span class="mbadge ${esc(vc)}">${esc(vt)}</span>` : "";
+  if(data.provider_used)mh+=`<span class="mbadge">${esc(data.provider_used)}</span>`;
+  if(data.latency_ms && data.latency_ms > 0)mh+=`<span class="mbadge">${Number(data.latency_ms)}ms</span>`;
   meta.innerHTML=mh;
   const fr=document.createElement("div");fr.style.cssText="display:flex;gap:3px;margin-left:2px";
   const rid=data.response_id||"";
@@ -2310,7 +2455,7 @@ async function _streamChat(body, userMsg){
   let gotAnyEvent = false;
   let stepsData = []; // {type:'status'|'thinking', text}
 
-  const res = await fetch(`${API}/chat/stream`, {
+  const res = await _apiFetch(`${API}/chat/stream`, {
     method:"POST", headers:{"Content-Type":"application/json"},
     body:JSON.stringify(body), signal:AbortSignal.timeout(600000),
   });
@@ -2457,7 +2602,7 @@ async function _streamChat(body, userMsg){
 async function sendFeedback(rid,rating,up,dn){
   up.style.color=rating>=4?"var(--green)":"";dn.style.color=rating<4?"var(--red)":"";
   up.disabled=dn.disabled=true;
-  try{await fetch(`${API}/feedback`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({response_id:rid,rating,user_id:"web-user"})});showToast(rating>=4?"Thanks ↑":"Noted ↓");}
+  try{await _apiFetch(`${API}/feedback`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({response_id:rid,rating,user_id:"web-user"})});showToast(rating>=4?"Thanks ↑":"Noted ↓");}
   catch{showToast("Feedback not saved");}
 }
 
@@ -2491,7 +2636,8 @@ let _ttsQueue    = [];
 let _ttsVoice    = null;
 let _ttsRate     = 1.0;
 let _ttsPitch    = 1.0;
-let _ttsElevenKey = localStorage.getItem('wisdom_eleven_key') || '';
+try{ localStorage.removeItem('wisdom_eleven_key'); }catch{}
+let _ttsElevenKey = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('wisdom_eleven_key') : '') || '';
 let _ttsElevenVoice = localStorage.getItem('wisdom_eleven_voice') || 'Rachel'; // natural female
 
 // ── Voice init — pick best available browser voice ────────────────
@@ -2599,8 +2745,8 @@ function _detectTone(text){
 
 // ── ElevenLabs neural TTS (Tier 1) ───────────────────────────────
 async function _ttsElevenSpeak(text){
-  // Always read fresh from localStorage so key added in settings works immediately
-  _ttsElevenKey = localStorage.getItem('wisdom_eleven_key') || '';
+  // Read from session-scoped storage so ElevenLabs credentials never persist across browser restarts
+  _ttsElevenKey = (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('wisdom_eleven_key') : '') || _ttsElevenKey || '';
   if(!_ttsElevenKey) return false;
   try{
     const voiceMap = {
@@ -2793,7 +2939,7 @@ function toggleTTS(){
 }
 
 // ElevenLabs key setup (called from settings)
-function setElevenLabsKey(key){ _ttsElevenKey=key; localStorage.setItem('wisdom_eleven_key',key); showToast('ElevenLabs key saved ✓'); }
+function setElevenLabsKey(key){ _ttsElevenKey=key; try{ localStorage.removeItem('wisdom_eleven_key'); if(key) sessionStorage.setItem('wisdom_eleven_key',key); else sessionStorage.removeItem('wisdom_eleven_key'); }catch{} showToast('ElevenLabs key set for this session ✓'); }
 function setElevenLabsVoice(v){ _ttsElevenVoice=v; localStorage.setItem('wisdom_eleven_voice',v); }
 // _saveElevenKey — called by the Save button in the settings panel
 function _saveElevenKey(){
@@ -3073,7 +3219,7 @@ async function _tapToTalk(opts){
     try{
       const fd = new FormData();
       fd.append("audio", blob, "recording.webm");
-      const res  = await fetch(`${API}/transcribe`, { method:"POST", body:fd });
+      const res  = await _apiFetch(`${API}/transcribe`, { method:"POST", body:fd });
       const data = await res.json();
       let text = (data.transcript||"").trim();
       // Strip wake word variants Whisper often mishears at the start
@@ -3252,7 +3398,7 @@ async function _agentVoiceExecute(text){
 
 async function _callAgentAction(action, params){
   try{
-    const r=await fetch(`${API}/agent/action`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,params})});
+    const r=await _apiFetch(`${API}/agent/action`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,params})});
     return await r.json();
   }catch(e){ console.error("Agent action failed:",e); }
 }
@@ -3519,11 +3665,11 @@ function _jSyncHistory(){
       const d = document.createElement("div");
       d.className = "jp-msg-a";
       d.style.opacity = "0.7";
-      const clean = (msg.content || "")
+      const clean = esc((msg.content || "")
         .replace(/```[\s\S]*?```/g, "[code]")
+        .slice(0, 300))
         .replace(/\*\*(.+?)\*\*/g, "$1")
-        .replace(/\n/g, "<br>")
-        .slice(0, 300);
+        .replace(/\n/g, "<br>");
       d.innerHTML = clean + (msg.content.length > 300 ? "..." : "");
       msgs.appendChild(d);
     }
@@ -3542,7 +3688,7 @@ function jAddAI(text){
   if(rmTyping) rmTyping.remove();
   const d = document.createElement("div"); d.className = "jp-msg-a";
   // Simple inline rendering — strip heavy markdown for compact view
-  const clean = text
+  const clean = esc(text)
     .replace(/```[\s\S]*?```/g, "[code — open full app to view]")
     .replace(/^#{1,4} (.+)$/gm, "<strong>$1</strong>")
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
@@ -3919,7 +4065,7 @@ async function jSend(){
     if(fastAction.action === "set_brightness") _lastCmd = { type:"brightness", value: fastAction.params.delta||0, time: Date.now() };
     try{
       // Route through /chat with agent_mode — backend forwards to local agent via ngrok
-      const res = await fetch(`${API}/chat`, {
+      const res = await _apiFetch(`${API}/chat`, {
         method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({
           message:    txt,
@@ -3968,7 +4114,7 @@ jSend._full = async function(txt){
   };
 
   try{
-    const res = await fetch(`${API}/chat`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body), signal:AbortSignal.timeout(120000)});
+    const res = await _apiFetch(`${API}/chat`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body), signal:AbortSignal.timeout(120000)});
     const data = await res.json();
     const resp = data.response || "No response";
     jAddAI(resp);
@@ -4186,9 +4332,11 @@ function sbRenderList(){
     const icon = chat.title.toLowerCase().includes("code")||chat.title.toLowerCase().includes("build")?"💻":
                  chat.title.toLowerCase().includes("explain")||chat.title.toLowerCase().includes("what")?"📖":"💬";
     item.innerHTML = `
-      <span class="sb-chat-icon">${icon}</span>
-      <span class="sb-chat-title" title="${chat.title}">${chat.title||"New chat"}</span>
-      <button class="sb-chat-del" onclick="event.stopPropagation();sbDelChat('${chat.id}')" title="Delete">✕</button>`;
+      <span class="sb-chat-icon">${esc(icon)}</span>
+      <span class="sb-chat-title" title="${esc(chat.title||"")}">${esc(chat.title||"New chat")}</span>
+      <button class="sb-chat-del" title="Delete">✕</button>`;
+    const delBtn = item.querySelector(".sb-chat-del");
+    if(delBtn) delBtn.onclick = (e)=>{e.stopPropagation();sbDelChat(chat.id);};
     item.onclick = ()=>loadChat(chat.id);
     list.appendChild(item);
   });
@@ -4532,7 +4680,7 @@ function activityStream(runId, title){
   document.getElementById('activityToggle').classList.add('show');
   activityPanelOpen();
 
-  const es = new EventSource(`${API}/agent/progress/stream/${runId}`);
+  const es = new EventSource(`${API}/agent/progress/stream/${runId}`, { withCredentials: true });
   _activityEventSource = es;
 
   es.onmessage = (ev) => {
@@ -4701,7 +4849,7 @@ function connClose(){
 async function connLoadStatus(){
   const list = document.getElementById("connList");
   try{
-    const r = await fetch(`${API}/connectors/status`);
+    const r = await _apiFetch(`${API}/connectors/status`);
     const d = await r.json();
     list.innerHTML = "";
 
@@ -4832,6 +4980,19 @@ function settClose(){
 function settRefresh(){
   const inp=document.getElementById('elevenKeyInput');
   if(inp && _ttsElevenKey) inp.value=_ttsElevenKey;
+  const apiInp=document.getElementById('wisdomApiKeyInput');
+  if(apiInp){
+    apiInp.value="";
+    apiInp.placeholder=_sessionAuthenticated ? "Session active (HttpOnly cookie)" : (getWisdomApiKey() ? "Key active in tab memory" : "Enter API key...");
+    fetch(`${API}/auth/session`, { credentials: _isSameOriginApi() ? "same-origin" : "include" })
+      .then(r => r.ok ? r.json() : null)
+      .then(d => {
+        if(d && d.authenticated){
+          _sessionAuthenticated = true;
+          apiInp.placeholder = d.cookie_active ? "Session active (HttpOnly cookie)" : "Authenticated";
+        }
+      }).catch(()=>{});
+  }
   const vs=document.getElementById('elevenVoiceSelect');
   if(vs && _ttsElevenVoice) vs.value=_ttsElevenVoice;
   const tb=document.getElementById('ttsToggleBtn');
@@ -4962,8 +5123,10 @@ function pwaInstallFromSettings(){
   }
 }
 
-function settClearAllData(){
+async function settClearAllData(){
   if(!confirm("This will delete all chats, settings, and history. Are you sure?")) return;
+  await _clearWisdomSession();
+  try{ sessionStorage.clear(); }catch{}
   localStorage.clear();
   location.reload();
 }
@@ -5416,6 +5579,21 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
       <div class="sett-row-left"><div class="sett-row-name">Connectors</div></div>
       <a class="sett-link" href="javascript:void(0)" onclick="settClose();connOpen()">Manage →</a>
     </div>
+    <div class="sett-row" style="margin-top:8px;flex-direction:column;align-items:flex-start;gap:6px">
+      <div>
+        <div class="sett-row-name">API Access Key</div>
+        <div class="sett-row-desc">Exchanged for an HttpOnly session cookie (never saved in localStorage)</div>
+      </div>
+      <div style="display:flex;gap:6px;width:100%">
+        <input id="wisdomApiKeyInput" type="password" placeholder="Enter API key..."
+          style="flex:1;background:var(--surface2);border:1px solid var(--border2);border-radius:6px;padding:7px 10px;color:var(--text);font-size:12px;outline:none"
+          oninput="this.style.borderColor=this.value?'var(--green)':'var(--border2)'"/>
+        <button onclick="_saveWisdomApiKey()"
+          style="background:var(--green);border:none;color:#000;font-weight:700;font-size:12px;padding:7px 14px;border-radius:6px;cursor:pointer">Sign In</button>
+        <button onclick="_clearWisdomSession()"
+          style="background:var(--surface2);border:1px solid var(--border2);color:var(--text2);font-size:12px;padding:7px 10px;border-radius:6px;cursor:pointer">Sign Out</button>
+      </div>
+    </div>
   </div>
 
   <!-- DANGER ZONE -->
@@ -5516,5 +5694,17 @@ function closePlus(){ const m=document.getElementById("plusMenu"); if(m)m.style.
 
 
 
+<script>/* WISDOM_PRIVACY_PATCH: visible cloud-consent switch (default OFF, stored in this browser only) */
+(function(){
+  function on(){ try{ return localStorage.getItem("wisdom_cloud_consent")==="allow"; }catch(e){ return false; } }
+  var b=document.createElement("button");
+  b.id="wisdomCloudPill"; b.type="button";
+  b.style.cssText="position:fixed;left:10px;bottom:10px;z-index:99999;padding:4px 10px;border-radius:999px;border:1px solid #888;background:rgba(20,20,30,.85);color:#ddd;font:12px system-ui;cursor:pointer;opacity:.85";
+  function paint(){ b.textContent = on() ? "\u2601 Cloud models: ON" : "\ud83d\udd12 Local only"; b.title="Click to allow/deny sending this chat to cloud AI providers (private memory is never sent)"; }
+  b.onclick=function(){ try{ if(on()) localStorage.removeItem("wisdom_cloud_consent"); else localStorage.setItem("wisdom_cloud_consent","allow"); }catch(e){} paint(); };
+  paint(); document.addEventListener("DOMContentLoaded",function(){ document.body.appendChild(b); });
+  if(document.body) document.body.appendChild(b);
+})();
+</script>
 </body>
 </html>

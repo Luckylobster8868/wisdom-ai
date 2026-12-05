@@ -3,6 +3,9 @@
 __pycache__/
 *.py[cod]
 *.pyo
+.pytest_cache/
+.coverage
+htmlcov/
 venv/
 env/
 .venv/
@@ -20,3 +23,6 @@ outputs/
 *.safetensors
 *.gguf
 kaggle_upload/
+
+offline_knowledge.db
+data/sdft/all_feedback.jsonl

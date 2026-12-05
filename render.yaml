@@ -2,22 +2,60 @@ services:
   - type: web
     name: wisdom-ai
     runtime: docker
+    plan: free
     dockerfilePath: ./Dockerfile
-    # buildCommand/startCommand removed — under Docker runtime the
-    # Dockerfile's RUN/CMD define both. Kept PYTHON_VERSION out too since
-    # the Dockerfile's base image (python:3.12-slim) controls that now.
+    healthCheckPath: /health
+    # Defaulted to plan: free (no credit card required). Persistent disk mounts
+    # are commented out below because Render restricts disks to paid plans;
+    # configure SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY for durable compute_nodes
+    # state across deploys, and uncomment `disk:` if upgrading to a paid plan.
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.12.13
-    disk:
-      # WITHOUT THIS: ./data (KnowledgeBase's JSONL store, and anything
-      # else the app writes locally) lives on the container's ephemeral
-      # filesystem — wiped on every single deploy. The KB code itself is
-      # a real, working indexed fact store (see backend/knowledge/
-      # knowledge_base.py), but it never got the chance to accumulate
-      # anything across restarts in production because there was nowhere
-      # persistent to write to. Mounted at /app/data since the
-      # Dockerfile's WORKDIR is /app, so ./data resolves there at runtime.
-      name: wisdom-data
-      mountPath: /app/data
-      sizeGB: 1
+      - key: ENVIRONMENT
+        value: production
+      - key: REQUIRE_API_KEY
+        value: "true"
+      - key: OPENAI_COMPAT_REQUIRE_AUTH
+        value: "true"
+      - key: CORS_ORIGINS
+        sync: false
+      - key: API_KEYS
+        sync: false
+      - key: ADMIN_SECRET
+        generateValue: true
+      - key: KILL_SECRET
+        generateValue: true
+      - key: NODE_REGISTRATION_SECRET
+        generateValue: true
+      - key: WISDOM_AGENT_SECRET
+        generateValue: true
+      - key: WISDOM_SESSION_SECRET
+        generateValue: true
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      # WISDOM_PRIVACY_PATCH — Render has no local model. Cloud consent is ON here ONLY so the hosted
+      # demo can answer; prompts are still stripped of private memory and redacted. Set to "false"
+      # once SELF_HOSTED_LLM_URLS points at a model you run (e.g. over Tailscale).
+      - key: CLOUD_INFERENCE_POLICY
+        value: consent
+      - key: CLOUD_CONSENT_DEFAULT
+        value: "true"
+      - key: SELF_HOSTED_LLM_URLS
+        sync: false
+      - key: SELF_HOSTED_LLM_FAST
+        sync: false
+      - key: SELF_HOSTED_LLM_SMART
+        sync: false
+      - key: SELF_HOSTED_LLM_KEY
+        sync: false
+    # disk:
+    #   name: wisdom-data
+    #   mountPath: /app/data
+    #   sizeGB: 1

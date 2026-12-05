@@ -228,7 +228,7 @@ def _generate_qa(content: str, topic: str, n_pairs: int = 5) -> list[dict]:
     Given raw scraped text, use Groq to generate n Q&A training pairs.
     Returns list of {prompt, completion, quality}.
     """
-    if not GROQ_KEY or len(content.strip()) < 100:
+    if len(content.strip()) < 100:
         return []
 
     system = f"""You are a training data generator for an AI assistant.
@@ -245,29 +245,30 @@ Respond ONLY in JSON array:
 [{{"question": "...", "answer": "...", "quality": 0.0-1.0}}, ...]"""
 
     try:
-        if HTTPX_OK:
-            r = httpx.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"},
-                json={
-                    "model": "llama-3.1-8b-instant",
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": f"TEXT:\n{content[:3000]}"},
-                    ],
-                    "max_tokens": 1500,
-                    "temperature": 0.3,
-                },
-                timeout=20,
-            )
-            if r.status_code == 200:
-                raw = r.json()["choices"][0]["message"]["content"].strip()
-                raw = re.sub(r"^```[^\n]*\n?", "", raw)
-                raw = re.sub(r"\n?```$", "", raw).strip()
-                pairs = json.loads(raw)
-                return [p for p in pairs if isinstance(p, dict)
-                        and "question" in p and "answer" in p
-                        and len(p["answer"]) > 50]
+        from backend.providers.router import get_router
+        router = get_router()
+        raw = router.generate(
+            prompt=f"TEXT:\n{content[:3000]}",
+            task_type="fast",
+            temperature=0.3,
+            max_tokens=1500,
+            system=system,
+            domain=topic,
+            no_cache=True,
+        )
+        if raw and not raw.startswith("All configured providers") and not raw.startswith("⚠️"):
+            raw = re.sub(r"^```[^\n]*\n?", "", raw.strip())
+            raw = re.sub(r"\n?```$", "", raw).strip()
+            m = re.search(r"\[[\s\S]*\]", raw)
+            if m:
+                raw = m.group(0)
+            pairs = json.loads(raw)
+            return [
+                p for p in pairs
+                if isinstance(p, dict)
+                and "question" in p and "answer" in p
+                and len(p["answer"]) > 50
+            ]
     except Exception as e:
         logger.debug(f"Q&A generation failed: {e}")
     return []
@@ -751,6 +752,15 @@ def run_scraping_cycle() -> dict:
 
     # Export to file
     _export_training_data_to_file()
+
+    # Consolidate teacher-student + refinement + SDFT + auto-learner queues for Kaggle
+    try:
+        from training.sync_dataset import sync_local_datasets, upload_synced_datasets
+        sync_local_datasets()
+        if HF_TOKEN and HF_DATA_REPO:
+            upload_synced_datasets(hf_token=HF_TOKEN, hf_data_repo=HF_DATA_REPO)
+    except Exception as e:
+        logger.debug(f"Dataset consolidation skipped: {e}")
 
     # Upload to HuggingFace
     if HF_TOKEN and HF_DATA_REPO:

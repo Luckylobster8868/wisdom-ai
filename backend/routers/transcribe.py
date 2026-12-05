@@ -11,12 +11,14 @@ POST /transcribe
 import os
 import io
 import httpx
-from fastapi import APIRouter, File, UploadFile, HTTPException
+from fastapi import APIRouter, Depends, File, UploadFile, HTTPException
 from fastapi.responses import JSONResponse
+from backend.dependencies import require_api_auth
 from monitoring.logger import get_logger
+from backend.privacy import gateway as _privacy  # WISDOM_PRIVACY_PATCH
 
 logger   = get_logger("sentient.transcribe")
-router   = APIRouter()
+router   = APIRouter(dependencies=[Depends(require_api_auth)])
 
 GROQ_STT_URL   = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_STT_MODEL = "whisper-large-v3-turbo"   # fast + accurate, free on Groq
@@ -28,6 +30,9 @@ async def transcribe_audio(audio: UploadFile = File(...)):
     Receive a raw audio blob from the browser MediaRecorder and return the transcript.
     Supports webm, mp4, ogg, wav — whatever MediaRecorder produces on the user's browser.
     """
+    if not _privacy.external_allowed():
+        raise HTTPException(status_code=403, detail="Voice audio is sent to a cloud speech service; "
+                            "cloud inference is not allowed for this request (privacy policy).")
     groq_key = os.getenv("GROQ_API_KEY", "")
     if not groq_key:
         raise HTTPException(status_code=503, detail="GROQ_API_KEY not set — transcription unavailable")

@@ -49,21 +49,22 @@ PROVIDER STREAMING:
 """
 from __future__ import annotations
 
-import os
+import inspect
 import json
 import time
 import asyncio
-import httpx
 from typing import AsyncGenerator
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
+from backend.dependencies import require_api_auth
 from backend.models.schemas import ChatRequest
+from backend.providers.router import get_router
 from monitoring.logger import get_logger
 
 logger = get_logger("wisdom.stream")
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 
 # ── SSE helper ────────────────────────────────────────────────────────────────
@@ -93,98 +94,6 @@ async def _with_heartbeat(agen, timeout: float = 5.0):
             yield ("heartbeat", None)
         except StopAsyncIteration:
             return
-
-
-# ── Groq streaming ────────────────────────────────────────────────────────────
-
-async def _stream_groq(prompt: str, system: str, max_tokens: int) -> AsyncGenerator[str, None]:
-    """Stream from Groq using OpenAI-compatible SSE."""
-    api_key = os.getenv("GROQ_API_KEY", "")
-    if not api_key:
-        return
-
-    payload = {
-        "model":       "llama-3.3-70b-versatile",
-        "messages":    [
-            {"role": "system",  "content": system},
-            {"role": "user",    "content": prompt},
-        ],
-        "max_tokens":  max_tokens,
-        "temperature": 0.65,
-        "stream":      True,
-    }
-
-    async with httpx.AsyncClient(timeout=60) as client:
-        async with client.stream(
-            "POST",
-            "https://api.groq.com/openai/v1/chat/completions",
-            json=payload,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type":  "application/json",
-            },
-        ) as resp:
-            if resp.status_code != 200:
-                return
-            async for line in resp.aiter_lines():
-                if line.startswith("data: "):
-                    chunk = line[6:]
-                    if chunk.strip() == "[DONE]":
-                        return
-                    try:
-                        data   = json.loads(chunk)
-                        delta  = data["choices"][0].get("delta", {})
-                        token  = delta.get("content", "")
-                        if token:
-                            yield token
-                    except Exception:
-                        continue
-
-
-# ── OpenRouter streaming ──────────────────────────────────────────────────────
-
-async def _stream_openrouter(prompt: str, system: str, max_tokens: int) -> AsyncGenerator[str, None]:
-    """Stream from OpenRouter (fallback if Groq unavailable)."""
-    api_key = os.getenv("OPENROUTER_API_KEY", "")
-    if not api_key:
-        return
-
-    payload = {
-        "model":      "meta-llama/llama-3.3-70b-instruct",
-        "messages":   [
-            {"role": "system", "content": system},
-            {"role": "user",   "content": prompt},
-        ],
-        "max_tokens":  max_tokens,
-        "temperature": 0.65,
-        "stream":      True,
-    }
-
-    async with httpx.AsyncClient(timeout=60) as client:
-        async with client.stream(
-            "POST",
-            "https://openrouter.ai/api/v1/chat/completions",
-            json=payload,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type":  "application/json",
-                "HTTP-Referer":  "https://wisdom-ai.app",
-            },
-        ) as resp:
-            if resp.status_code != 200:
-                return
-            async for line in resp.aiter_lines():
-                if line.startswith("data: "):
-                    chunk = line[6:]
-                    if chunk.strip() == "[DONE]":
-                        return
-                    try:
-                        data  = json.loads(chunk)
-                        token = data["choices"][0].get("delta", {}).get("content", "")
-                        if token:
-                            yield token
-                    except Exception:
-                        continue
 
 
 # ── Sentence chunker (for non-streaming providers) ────────────────────────────
@@ -446,25 +355,26 @@ async def stream_chat(body: ChatRequest, request: Request):
             except Exception:
                 pass
 
-            # Try Groq streaming first, fall back to OpenRouter, then simulate
+            # Stream through central AIRouter (distributed nodes + all external providers)
             streamed   = False
             full_text  = []
             hb_count   = 0
+            router_inst = getattr(pipeline, "router", None) or get_router()
+            stream_iter = None
+            if hasattr(router_inst, "agenerate_stream"):
+                cand = router_inst.agenerate_stream(
+                    prompt=enriched,
+                    task_type=str(body.domain or "default"),
+                    temperature=0.65,
+                    max_tokens=2048,
+                    system=system,
+                    domain=str(body.domain or "general"),
+                )
+                if inspect.isasyncgen(cand):
+                    stream_iter = cand
 
-            async for kind, token in _with_heartbeat(_stream_groq(enriched, system, max_tokens=2048), timeout=5.0):
-                if kind == "heartbeat":
-                    hb_count += 1
-                    yield _sse({"type": "status", "text":
-                        "Still thinking..." if hb_count == 1 else
-                        "Taking longer than usual — provider is slow right now..."})
-                    continue
-                yield _sse({"type": "token", "text": token})
-                full_text.append(token)
-                streamed = True
-
-            if not streamed:
-                hb_count = 0
-                async for kind, token in _with_heartbeat(_stream_openrouter(enriched, system, max_tokens=2048), timeout=5.0):
+            if stream_iter is not None:
+                async for kind, token in _with_heartbeat(stream_iter, timeout=5.0):
                     if kind == "heartbeat":
                         hb_count += 1
                         yield _sse({"type": "status", "text":
@@ -476,11 +386,14 @@ async def stream_chat(body: ChatRequest, request: Request):
                     streamed = True
 
             if not streamed:
-                # Neither provider available — run normal pipeline and simulate stream
+                # Fallback through full pipeline and simulate stream
                 result = await asyncio.get_event_loop().run_in_executor(
                     None, lambda: asyncio.run(pipeline.process(body))
                 )
-                async for chunk in _simulate_stream(result.response, chunk_size=8):
+                resp_text = getattr(result, "response", None)
+                if resp_text is None and isinstance(result, dict):
+                    resp_text = result.get("response", "")
+                async for chunk in _simulate_stream(resp_text or "", chunk_size=8):
                     yield _sse({"type": "token", "text": chunk})
                     full_text.append(chunk)
 
@@ -505,7 +418,9 @@ async def stream_chat(body: ChatRequest, request: Request):
 
         except Exception as e:
             logger.error(f"Stream error: {e}")
-            yield _sse({"type": "error", "message": str(e)})
+            from backend.config import cfg
+            err_msg = str(e) if (cfg.app.debug or cfg.app.environment != "production") else "Stream generation failed"
+            yield _sse({"type": "error", "message": err_msg})
 
     return StreamingResponse(
         event_stream(),
@@ -514,7 +429,6 @@ async def stream_chat(body: ChatRequest, request: Request):
             "Cache-Control":    "no-cache",
             "X-Accel-Buffering":"no",
             "Connection":       "keep-alive",
-            "Access-Control-Allow-Origin": "*",
         },
     )
 

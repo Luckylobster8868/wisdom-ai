@@ -18,6 +18,7 @@ class UserBucket:
 
 class RateLimiter:
     BURST_WINDOW = 5
+    MAX_BUCKETS = 4096
 
     def __init__(self):
         self.max_per_min = cfg.security.rpm
@@ -29,6 +30,16 @@ class RateLimiter:
     def allow(self, user_id: str) -> bool:
         with self._lock:
             now    = time.time()
+            if user_id not in self._buckets and len(self._buckets) >= self.MAX_BUCKETS:
+                # Evict stale/oldest entries to bound memory under IP/caller churn
+                cutoff = now - max(self.window, 300)
+                stale = [k for k, v in self._buckets.items() if v.last_seen < cutoff]
+                for k in stale[:512]:
+                    del self._buckets[k]
+                if len(self._buckets) >= self.MAX_BUCKETS:
+                    oldest = sorted(self._buckets.items(), key=lambda kv: kv[1].last_seen)[:256]
+                    for k, _ in oldest:
+                        del self._buckets[k]
             b      = self._buckets[user_id]
             b.last_seen = now
             cutoff_m = now - self.window

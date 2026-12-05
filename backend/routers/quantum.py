@@ -34,12 +34,13 @@ CHAT INTEGRATION:
 """
 
 import os
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional
+from backend.dependencies import require_api_auth
 from backend.cognition.quantum_tasks import QuantumTaskEngine, QuantumJob
 
-router = APIRouter(prefix="/quantum", tags=["quantum"])
+router = APIRouter(prefix="/quantum", tags=["quantum"], dependencies=[Depends(require_api_auth)])
 
 # Singleton engine (initialised once, shared across requests)
 _engine: Optional[QuantumTaskEngine] = None

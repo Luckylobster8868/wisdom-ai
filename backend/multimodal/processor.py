@@ -192,7 +192,8 @@ class MultimodalProcessor:
                 "User-Agent": "Mozilla/5.0 (compatible; SENTIENT-AI/2.0)",
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             }
-            r = requests.get(url, headers=headers, timeout=15, allow_redirects=True)
+            from backend.agent_client import safe_public_get
+            r = safe_public_get(url, headers=headers, timeout_sec=15)
             r.raise_for_status()
 
             # Extract text from HTML

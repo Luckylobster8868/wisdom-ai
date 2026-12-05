@@ -221,47 +221,30 @@ def enhance_prompt(user_prompt: str, style: str, extra_ctx: str = "") -> dict:
         themes_found = []
         color_hint   = ""
 
-    if not GROQ_KEY:
-        return {
-            "positive":     f"{base_prompt}, {profile['suffix']}",
-            "negative":     profile["neg"],
-            "title":        user_prompt[:60],
-            "themes_found": themes_found,
-        }
-
-    system = (
-        "You are an expert AI image prompt engineer.\n"
-        f"Style: {style}\n"
-        + (f"Detected themes: {', '.join(themes_found)}\n" if themes_found else "")
-        + (f"Suggested color palette: {color_hint}\n" if color_hint else "")
-        + "\nRules:\n"
-        "- Preserve the core subject exactly\n"
-        "- Integrate the theme elements naturally -- do not list them mechanically\n"
-        "- Add lighting, composition, texture, atmosphere specific to this style and theme\n"
-        "- Do NOT add subjects the user did not request\n"
-        "- Keep under 130 words\n\n"
-        "Respond ONLY in JSON:\n"
-        '{"positive": "enhanced prompt", "negative": "exclusions", "title": "short title"}'
-    )
-
     try:
-        r = httpx.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"},
-            json={
-                "model": "llama-3.3-70b-versatile",
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user",   "content": f"User request: {base_prompt}\n{extra_ctx}"},
-                ],
-                "max_tokens": 350,
-                "temperature": 0.4,
-                "response_format": {"type": "json_object"},
-            },
-            timeout=12,
+        from backend.providers.router import get_router
+        system = (
+            "You are an expert AI image prompt engineer.\n"
+            f"Style: {style}\n"
+            + (f"Detected themes: {', '.join(themes_found)}\n" if themes_found else "")
+            + (f"Suggested color palette: {color_hint}\n" if color_hint else "")
+            + "\nRules:\n"
+            "- Preserve the core subject exactly\n"
+            "- Integrate the theme elements naturally -- do not list them mechanically\n"
+            "- Add lighting, composition, texture, atmosphere specific to this style and theme\n"
+            "- Do NOT add subjects the user did not request\n"
+            "- Keep under 130 words\n\n"
+            "Respond ONLY in JSON:\n"
+            '{"positive": "enhanced prompt", "negative": "exclusions", "title": "short title"}'
         )
-        if r.status_code == 200:
-            data = json.loads(r.json()["choices"][0]["message"]["content"])
+        data = get_router().generate_json(
+            f"{system}\n\nUser request: {base_prompt}\n{extra_ctx}",
+            task_type="fast",
+            temperature=0.4,
+            domain="writing",
+            max_tokens=400,
+        )
+        if data and data.get("positive"):
             data["positive"]     = data.get("positive", base_prompt) + ", " + profile["suffix"]
             data["negative"]     = data.get("negative", "") + ", " + profile["neg"]
             data["themes_found"] = themes_found
@@ -497,50 +480,45 @@ def _stability_generate(prompt, negative, width=1024, height=1024):
 # -- Mask generation for inpainting ------------------------------------------
 
 def generate_edit_mask(image_b64: str, instruction: str) -> Optional[str]:
-    if not GROQ_KEY:
-        return None
     try:
-        r = httpx.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"},
-            json={
-                "model": "meta-llama/llama-4-scout-17b-16e-instruct",
-                "messages": [{"role": "user", "content": [
-                    {"type": "image_url",
-                     "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
-                    {"type": "text", "text": (
-                        f"I want to: {instruction}\n"
-                        "Find the bounding box of the area to change.\n"
-                        "Respond ONLY in JSON with percentage values:\n"
-                        '{"x_pct":10,"y_pct":20,"w_pct":30,"h_pct":40}'
-                    )},
-                ]}],
-                "max_tokens": 80, "temperature": 0.1,
-            },
-            timeout=15,
+        from backend.providers.router import get_router
+
+        raw_b64 = image_b64.split("base64,", 1)[1] if "base64," in image_b64 else image_b64
+        img_bytes = base64.b64decode(raw_b64.strip())
+        prompt = (
+            f"I want to: {instruction}\n"
+            "Find the bounding box of the area to change.\n"
+            "Respond ONLY in JSON with percentage values:\n"
+            '{"x_pct":10,"y_pct":20,"w_pct":30,"h_pct":40}'
         )
-        if r.status_code == 200:
-            raw = r.json()["choices"][0]["message"]["content"]
-            m = re.search(r"\{.*\}", raw, re.DOTALL)
-            if m:
-                data = json.loads(m.group(0))
-                try:
-                    from PIL import Image as _Img, ImageDraw as _Draw
-                    img = _Img.open(io.BytesIO(base64.b64decode(image_b64)))
-                    w, h = img.size
-                    mask = _Img.new("L", (w, h), 0)
-                    draw = _Draw.Draw(mask)
-                    pad  = 24
-                    x1 = max(0, int(w * data["x_pct"] / 100) - pad)
-                    y1 = max(0, int(h * data["y_pct"] / 100) - pad)
-                    x2 = min(w, int(w * (data["x_pct"] + data["w_pct"]) / 100) + pad)
-                    y2 = min(h, int(h * (data["y_pct"] + data["h_pct"]) / 100) + pad)
-                    draw.rectangle([x1, y1, x2, y2], fill=255)
-                    buf = io.BytesIO()
-                    mask.save(buf, format="PNG")
-                    return base64.b64encode(buf.getvalue()).decode()
-                except ImportError:
-                    logger.warning("pip install Pillow for precise inpainting")
+        raw = get_router().generate_with_image(
+            prompt=prompt,
+            image_bytes=img_bytes,
+            mime_type="image/jpeg",
+            task_type="vision",
+            temperature=0.1,
+            max_tokens=120,
+        )
+        m = re.search(r"\{.*\}", raw or "", re.DOTALL)
+        if m:
+            data = json.loads(m.group(0))
+            try:
+                from PIL import Image as _Img, ImageDraw as _Draw
+                img = _Img.open(io.BytesIO(img_bytes))
+                w, h = img.size
+                mask = _Img.new("L", (w, h), 0)
+                draw = _Draw.Draw(mask)
+                pad  = 24
+                x1 = max(0, int(w * data["x_pct"] / 100) - pad)
+                y1 = max(0, int(h * data["y_pct"] / 100) - pad)
+                x2 = min(w, int(w * (data["x_pct"] + data["w_pct"]) / 100) + pad)
+                y2 = min(h, int(h * (data["y_pct"] + data["h_pct"]) / 100) + pad)
+                draw.rectangle([x1, y1, x2, y2], fill=255)
+                buf = io.BytesIO()
+                mask.save(buf, format="PNG")
+                return base64.b64encode(buf.getvalue()).decode()
+            except ImportError:
+                logger.warning("pip install Pillow for precise inpainting")
     except Exception as e:
         logger.debug(f"Mask gen: {e}")
     return None

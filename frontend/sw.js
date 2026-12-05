@@ -10,7 +10,7 @@
 // the server first so new deploys show up immediately, only falling back
 // to the cached copy if the network request genuinely fails (offline).
 
-const CACHE_NAME = "wisdom-v2";
+const CACHE_NAME = "wisdom-v3";
 const STATIC_ASSETS = [
   "/static/index.html",
   "/static/manifest.json",
@@ -40,11 +40,8 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
 
-  // Never cache API calls
-  if (url.pathname.startsWith("/chat") || url.pathname.startsWith("/health") || url.pathname.startsWith("/generate")) {
-    return;
-  }
-
+  // Only cache explicit static UI assets and top-level document navigations;
+  // never cache authenticated API endpoints, auth routes, or SSE streams.
   if (e.request.method !== "GET") return;
 
   const isAppShell = url.pathname === "/static/index.html" || url.pathname === "/" || e.request.mode === "navigate";
@@ -66,8 +63,11 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-  // Cache-first for everything else (JS/CSS/images) — fine for performance,
-  // since these are versioned/immutable-ish compared to the app shell.
+  if (!url.pathname.startsWith("/static/") && url.pathname !== "/favicon.ico") {
+    return;
+  }
+
+  // Cache-first only for static frontend assets under /static/
   e.respondWith(
     caches.match(e.request).then((cached) => {
       if (cached) return cached;

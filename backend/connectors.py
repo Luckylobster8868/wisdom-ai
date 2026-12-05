@@ -24,10 +24,11 @@ Set env vars for each connector you want to use.
 import os, json
 from typing import Optional
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
+from backend.dependencies import require_api_auth
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 
 # ══════════════════════════════════════════════════════════════

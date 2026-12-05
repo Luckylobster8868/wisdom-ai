@@ -17,13 +17,14 @@ import json
 import base64
 from typing import Optional, List
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from backend.dependencies import require_api_auth
 from monitoring.logger import get_logger
 
 logger = get_logger("sentient.images_router")
-router = APIRouter(prefix="/images", tags=["images"])
+router = APIRouter(prefix="/images", tags=["images"], dependencies=[Depends(require_api_auth)])
 
 
 # -- Request/Response models --------------------------------------------------
@@ -149,53 +150,43 @@ def _build_design_prompt(req: DesignRequest) -> dict:
     color_note   = f"Color scheme: {req.colors}." if req.colors else ""
     details_note = f"Include these details: {req.details}." if req.details else ""
 
-    # If GROQ available, use LLM to build the perfect design prompt
-    if GROQ_KEY:
-        try:
-            import httpx
-            system = (
-                "You are a professional graphic designer and art director.\n"
-                "Build a precise image generation prompt for a design asset.\n"
-                "The prompt must result in professional, print-quality design.\n"
-                "Include: composition, typography style, color palette, visual elements, mood.\n"
-                "CRITICAL: Write exact text that should appear in the design in QUOTES.\n"
-                "Respond ONLY in JSON:\n"
-                '{"prompt": "detailed design prompt with quoted text", "negative": "exclusions"}'
-            )
-            user_msg = (
-                f"Design type: {req.design_type}\n"
-                f"Title (must appear in design): {req.title}\n"
-                f"Subtitle: {req.subtitle or 'none'}\n"
-                f"Theme: {req.theme or 'none'}\n"
-                f"Colors: {req.colors or 'choose appropriate'}\n"
-                f"Style: {req.style}\n"
-                f"Details: {req.details or 'none'}\n"
-                f"Description: {req.description or 'none'}\n\n"
-                f"Base guidance: {base_type}, {base_style}"
-            )
-            r = httpx.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"},
-                json={
-                    "model": "llama-3.3-70b-versatile",
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user",   "content": user_msg},
-                    ],
-                    "max_tokens": 400,
-                    "temperature": 0.3,
-                    "response_format": {"type": "json_object"},
-                },
-                timeout=12,
-            )
-            if r.status_code == 200:
-                data = json.loads(r.json()["choices"][0]["message"]["content"])
-                return {
-                    "positive": data.get("prompt", ""),
-                    "negative": data.get("negative", "low quality, blurry, text errors, watermark"),
-                }
-        except Exception as e:
-            logger.debug(f"Design prompt build: {e}")
+    # Build design prompt via central AIRouter (gracefully falls back below)
+    try:
+        from backend.providers.router import get_router
+        system = (
+            "You are a professional graphic designer and art director.\n"
+            "Build a precise image generation prompt for a design asset.\n"
+            "The prompt must result in professional, print-quality design.\n"
+            "Include: composition, typography style, color palette, visual elements, mood.\n"
+            "CRITICAL: Write exact text that should appear in the design in QUOTES.\n"
+            "Respond ONLY in JSON:\n"
+            '{"prompt": "detailed design prompt with quoted text", "negative": "exclusions"}'
+        )
+        user_msg = (
+            f"Design type: {req.design_type}\n"
+            f"Title (must appear in design): {req.title}\n"
+            f"Subtitle: {req.subtitle or 'none'}\n"
+            f"Theme: {req.theme or 'none'}\n"
+            f"Colors: {req.colors or 'choose appropriate'}\n"
+            f"Style: {req.style}\n"
+            f"Details: {req.details or 'none'}\n"
+            f"Description: {req.description or 'none'}\n\n"
+            f"Base guidance: {base_type}, {base_style}"
+        )
+        data = get_router().generate_json(
+            f"{system}\n\n{user_msg}",
+            task_type="writing",
+            temperature=0.3,
+            domain="writing",
+            max_tokens=400,
+        )
+        if data and data.get("prompt"):
+            return {
+                "positive": data.get("prompt", ""),
+                "negative": data.get("negative", "low quality, blurry, text errors, watermark"),
+            }
+    except Exception as e:
+        logger.debug(f"Design prompt build: {e}")
 
     # Fallback: manual prompt construction
     positive = (
@@ -613,57 +604,47 @@ async def edit_background(req: BackgroundEditRequest):
     try:
         from backend.image_generator import (
             generate_edit_mask, _fal_inpaint, _fal_style_transfer,
-            _FAL_KEYS, enhance_prompt, detect_style, GROQ_KEY
+            _FAL_KEYS, enhance_prompt, detect_style
         )
-        import httpx as _hx, json as _json
+        from backend.providers.router import get_router
 
         if not req.image_b64:
             raise HTTPException(400, "image_b64 is required")
 
-        # Step 1: Use vision to create a mask of the BACKGROUND (inverse of subject)
+        # Step 1: Use vision via AIRouter to detect background vs foreground
         mask_b64 = None
-        if GROQ_KEY:
-            try:
-                r = _hx.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {GROQ_KEY}",
-                             "Content-Type": "application/json"},
-                    json={
-                        "model": "meta-llama/llama-4-scout-17b-16e-instruct",
-                        "messages": [{"role": "user", "content": [
-                            {"type": "image_url",
-                             "image_url": {"url": f"data:image/jpeg;base64,{req.image_b64}"}},
-                            {"type": "text", "text": (
-                                "Find the BACKGROUND area of this image (everything except the main subject/person/object in front).\n"
-                                "Respond ONLY in JSON:\n"
-                                '{"bg_x_pct":0,"bg_y_pct":0,"bg_w_pct":100,"bg_h_pct":100,"subject_desc":"what the foreground is"}\n'
-                                "bg values should cover only the background, not the main subject."
-                            )},
-                        ]}],
-                        "max_tokens": 120, "temperature": 0.1,
-                    },
-                    timeout=15,
-                )
-                if r.status_code == 200:
-                    import re as _re, io as _io, base64 as _b64
-                    raw = r.json()["choices"][0]["message"]["content"]
-                    m   = _re.search(r"\{.*\}", raw, _re.DOTALL)
-                    if m:
-                        data = _json.loads(m.group(0))
-                        try:
-                            from PIL import Image as _Img, ImageDraw as _Draw
-                            img = _Img.open(_io.BytesIO(_b64.b64decode(req.image_b64)))
-                            w, h = img.size
-                            # Full image mask, then carve out the subject
-                            mask = _Img.new("L", (w, h), 255)  # all white = edit everything
-                            # We'll refine this with subject bounding box later
-                            buf = _io.BytesIO()
-                            mask.save(buf, format="PNG")
-                            mask_b64 = _b64.b64encode(buf.getvalue()).decode()
-                        except ImportError:
-                            pass
-            except Exception as e:
-                logger.debug(f"Background mask: {e}")
+        try:
+            raw_b64 = req.image_b64.split("base64,", 1)[1] if "base64," in req.image_b64 else req.image_b64
+            img_bytes = base64.b64decode(raw_b64.strip())
+            raw = get_router().generate_with_image(
+                prompt=(
+                    "Find the BACKGROUND area of this image (everything except the main subject/person/object in front).\n"
+                    "Respond ONLY in JSON:\n"
+                    '{"bg_x_pct":0,"bg_y_pct":0,"bg_w_pct":100,"bg_h_pct":100,"subject_desc":"what the foreground is"}\n'
+                    "bg values should cover only the background, not the main subject."
+                ),
+                image_bytes=img_bytes,
+                mime_type="image/jpeg",
+                task_type="vision",
+                temperature=0.1,
+                max_tokens=120,
+            )
+            m = re.search(r"\{.*\}", raw or "", re.DOTALL)
+            if m:
+                _ = json.loads(m.group(0))
+                try:
+                    import io as _io
+                    from PIL import Image as _Img
+                    img = _Img.open(_io.BytesIO(img_bytes))
+                    w, h = img.size
+                    mask = _Img.new("L", (w, h), 255)
+                    buf = _io.BytesIO()
+                    mask.save(buf, format="PNG")
+                    mask_b64 = base64.b64encode(buf.getvalue()).decode()
+                except ImportError:
+                    pass
+        except Exception as e:
+            logger.debug(f"Background mask: {e}")
 
         # Step 2: Build the background replacement prompt
         style    = req.style or detect_style(req.instruction)

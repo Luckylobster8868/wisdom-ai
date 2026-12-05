@@ -1,0 +1,1 @@
+"""Kaggle ephemeral GPU worker."""

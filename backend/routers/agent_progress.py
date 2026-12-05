@@ -23,19 +23,22 @@ them separate.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import time
 from collections import deque
-from typing import Deque, Dict
+from typing import Any, Deque, Dict
 
-from fastapi import APIRouter, Header, HTTPException
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from backend.agent_client import AgentConfigError, AgentSecurityError, post_to_device_agent
+from backend.dependencies import require_api_auth
+from backend.routers.admin import clear_agent_url, get_registered_agent_url
+from security.auth import verify_shared_secret
 
 router = APIRouter(prefix="/agent", tags=["agent-progress"])
-
-# Same secret wisdom_agent.py already uses for its own /action endpoint
-_AGENT_SECRET = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
 
 # ── In-memory state ──────────────────────────────────────────────────────
 _MAX_HISTORY = 500          # lines kept per run for late-joining clients
@@ -51,10 +54,62 @@ class ProgressMessage(BaseModel):
     status: str | None = None     # "running" | "done" | "error" — updates run status
 
 
+class AgentActionRequest(BaseModel):
+    action: str = Field(..., min_length=1, max_length=128)
+    params: dict[str, Any] = Field(default_factory=dict)
+    device: str = Field(default="laptop", max_length=32)
+
+
+@router.post("/action")
+async def proxy_agent_action(
+    req: AgentActionRequest,
+    _caller: str = Depends(require_api_auth),
+) -> dict:
+    """
+    Proxy direct UI device actions to the registered wisdom_agent.py /action endpoint.
+    Requires API key auth on the caller side and validates WISDOM_AGENT_SECRET +
+    SSRF/DNS pinning on the outbound agent connection.
+    """
+    agent_url = get_registered_agent_url()
+    loop = asyncio.get_running_loop()
+    try:
+        resp = await loop.run_in_executor(
+            None,
+            functools.partial(
+                post_to_device_agent,
+                agent_url,
+                "/action",
+                {"action": req.action, "params": req.params, "device": req.device},
+                timeout_sec=45.0,
+            ),
+        )
+    except AgentConfigError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except AgentSecurityError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="Device agent timed out")
+    except Exception:
+        raise HTTPException(status_code=502, detail="Device agent unavailable or returned an error")
+
+    if resp.status_code == 404:
+        clear_agent_url()
+        raise HTTPException(status_code=502, detail="Device agent endpoint not found (404)")
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=502, detail=f"Device agent returned HTTP {resp.status_code}")
+
+    try:
+        return resp.json()
+    except Exception:
+        raise HTTPException(status_code=502, detail="Invalid JSON response from device agent")
+
+
 def _verify_agent_secret(x_agent_secret: str | None):
-    """Reuse the same shared secret the laptop agent already authenticates with."""
-    if x_agent_secret != _AGENT_SECRET:
-        raise HTTPException(status_code=401, detail="Invalid agent secret")
+    """Reuse the same shared secret the laptop agent authenticates with (constant-time, fail-closed)."""
+    ok, err = verify_shared_secret(x_agent_secret, "WISDOM_AGENT_SECRET", min_length=8)
+    if not ok:
+        status = 503 if "not configured" in err or "placeholder" in err else 401
+        raise HTTPException(status_code=status, detail=err)
 
 
 @router.post("/progress")
@@ -85,7 +140,7 @@ async def post_progress(msg: ProgressMessage, x_agent_secret: str | None = Heade
 
 
 @router.get("/progress/status/{run_id}")
-async def get_status(run_id: str):
+async def get_status(run_id: str, _caller: str = Depends(require_api_auth)):
     return {
         "run_id": run_id,
         "status": _RUN_STATUS.get(run_id, "unknown"),
@@ -94,7 +149,7 @@ async def get_status(run_id: str):
 
 
 @router.get("/progress/stream/{run_id}")
-async def stream_progress(run_id: str):
+async def stream_progress(run_id: str, _caller: str = Depends(require_api_auth)):
     """
     SSE stream of live progress for a run. Sends history first (so a
     late-connecting frontend catches up), then streams new lines as they

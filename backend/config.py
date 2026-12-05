@@ -27,9 +27,11 @@ import os
 from dataclasses import dataclass, field
 from typing import List
 
-from dotenv import load_dotenv
-
-load_dotenv()
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
 
 
 def _bool(key: str, default: str = "false") -> bool:
@@ -162,6 +164,7 @@ class ProvidersConfig:
       - Free APIs die → YOUR model already trained → zero disruption
     """
     # Provider API keys
+    cerebras_api_key:   str   = os.getenv("CEREBRAS_API_KEY", "")
     groq_api_key:       str   = os.getenv("GROQ_API_KEY", "")
     gemini_api_key:     str   = os.getenv("GEMINI_API_KEY", "")
     openrouter_api_key: str   = os.getenv("OPENROUTER_API_KEY", "")
@@ -171,11 +174,12 @@ class ProvidersConfig:
     groq_default_model: str = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
     groq_fast_model:      str = os.getenv("GROQ_FAST_MODEL", "llama-3.1-8b-instant")
     gemini_default_model: str = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
-    gemini_pro_model:     str = os.getenv("GEMINI_PRO_MODEL", "gemini-1.5-pro")
+    gemini_pro_model:     str = os.getenv("GEMINI_PRO_MODEL", "gemini-2.5-flash")
 
-    # Your trained model (HuggingFace repo)
+    # Your trained model (HuggingFace repo + Space)
     own_model_repo:     str   = os.getenv("HF_MODEL_REPO", "")
     own_model_token:    str   = os.getenv("HF_TOKEN", "")
+    own_model_space_url: str  = os.getenv("HF_SPACE_URL", "")
 
     # Teacher-student pipeline settings
     # Save every API response as potential training data
@@ -262,12 +266,34 @@ class SecurityConfig:
     anomaly_thresh: float = _float("ANOMALY_THRESH",  Limits.ANOMALY_THRESHOLD)
     auto_kill:      bool  = _bool("AUTO_KILL")
     # Access control
-    require_api_key: bool = _bool("REQUIRE_API_KEY")
+    require_api_key: bool = _bool("REQUIRE_API_KEY", "true")
+    openai_compat_require_auth: bool = _bool("OPENAI_COMPAT_REQUIRE_AUTH", "true")
+    openai_compat_rpm: int = _int("OPENAI_COMPAT_RPM", Limits.RATE_LIMIT_RPM)
     api_keys:        List[str] = field(default_factory=lambda: _list("API_KEYS"))
     banned_users:    List[str] = field(default_factory=lambda: _list("BANNED_USERS"))
     # Secrets for protected endpoints
     kill_secret:    str = os.getenv("KILL_SECRET", "")
     admin_secret:   str = os.getenv("ADMIN_SECRET", "")
+    agent_secret:   str = os.getenv("WISDOM_AGENT_SECRET", "")
+    node_registration_secret: str = os.getenv("NODE_REGISTRATION_SECRET", "")
+
+
+@dataclass
+class ComputeNodesConfig:
+    """Distributed ephemeral compute nodes (Kaggle, Lightning, optional Termux)."""
+    enabled:              bool = _bool("COMPUTE_NODES_ENABLED", "true")
+    prefer_nodes:         bool = _bool("PREFER_COMPUTE_NODES", "true")
+    supabase_url:         str  = os.getenv("SUPABASE_URL", "").strip().strip('"').strip("'")
+    # Backend-only privileged key; NEVER expose to compute nodes
+    supabase_service_key: str  = (
+        os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip().strip('"').strip("'")
+        or os.getenv("SUPABASE_KEY", "").strip().strip('"').strip("'")
+    )
+    table_name:           str  = os.getenv("COMPUTE_NODES_TABLE", "compute_nodes")
+    heartbeat_ttl_sec:    int  = _int("NODE_HEARTBEAT_TTL_SEC", 90)
+    cache_ttl_sec:        int  = _int("NODE_REGISTRY_CACHE_TTL_SEC", 10)
+    request_timeout_sec:  int  = _int("NODE_REQUEST_TIMEOUT_SEC", 60)
+    allow_insecure_http:  bool = _bool("ALLOW_INSECURE_NODE_HTTP", "false")
 
 
 @dataclass
@@ -335,6 +361,25 @@ class MonitoringConfig:
     log_blocked:      bool = _bool("LOG_BLOCKED",     "true")
 
 
+@dataclass
+class NRAConfig:
+    """Isolated opt-in NRA-X adaptive telemetry intelligence configuration (default disabled)."""
+    enabled:                    bool  = _bool("NRA_ENABLED", "false")
+    shadow_enabled:             bool  = _bool("NRA_SHADOW_ENABLED", "false")
+    sample_interval_sec:        float = _float("NRA_SAMPLE_INTERVAL_SEC", 5.0)
+    step_budget_ms:             float = _float("NRA_STEP_BUDGET_MS", 5.0)
+    max_history:                int   = _int("NRA_MAX_HISTORY", 256)
+    max_streams:                int   = _int("NRA_MAX_STREAMS", 16)
+    window_size:                int   = _int("NRA_WINDOW_SIZE", 16)
+    block_len:                  int   = _int("NRA_ADAPTIVE_BLOCK_LEN", 16)
+    audit_len:                  int   = _int("NRA_ADAPTIVE_AUDIT_LEN", 8)
+    min_samples_for_confidence: int   = _int("NRA_MIN_SAMPLES_FOR_CONFIDENCE", 8)
+    norm_mode:                  str   = os.getenv("NRA_NORM_MODE", "none").strip().lower() or "none"
+    norm_window:                int   = _int("NRA_NORM_WINDOW", 32)
+    norm_min_scale:             float = _float("NRA_NORM_MIN_SCALE", 1e-4)
+    norm_clip_sigma:            float = _float("NRA_NORM_CLIP_SIGMA", 8.0)
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # MASTER CONFIG OBJECT
 # ══════════════════════════════════════════════════════════════════════════════
@@ -358,6 +403,8 @@ class Config:
     pipeline:   PipelineConfig  = PipelineConfig()
     training:   TrainingConfig  = TrainingConfig()
     monitoring: MonitoringConfig = MonitoringConfig()
+    nodes:      ComputeNodesConfig = ComputeNodesConfig()
+    nra:        NRAConfig       = NRAConfig()
     limits:     Limits          = Limits()
 
     # Keep groq as alias for backward compat with planner
@@ -367,6 +414,33 @@ class Config:
 
 
 cfg = Config()
+
+
+def is_nra_enabled() -> bool:
+    """Master NRA opt-in check (defaults to false; env overrides startup default)."""
+    raw = os.getenv("NRA_ENABLED")
+    if raw is not None:
+        return raw.strip().lower() in ("true", "1", "yes")
+    return bool(cfg.nra.enabled)
+
+
+def is_nra_shadow_enabled() -> bool:
+    """True only when both NRA_ENABLED and NRA_SHADOW_ENABLED resolve true."""
+    if not is_nra_enabled():
+        return False
+    raw = os.getenv("NRA_SHADOW_ENABLED")
+    if raw is not None:
+        return raw.strip().lower() in ("true", "1", "yes")
+    return bool(cfg.nra.shadow_enabled)
+
+
+def get_nra_norm_mode() -> str:
+    """Return configured causal normalization mode ('none', 'zscore', or 'robust')."""
+    raw = os.getenv("NRA_NORM_MODE")
+    mode = (raw if raw is not None else cfg.nra.norm_mode).strip().lower()
+    if mode in ("none", "zscore", "robust"):
+        return mode
+    return "none"
 
 
 def validate_config() -> List[str]:
@@ -396,13 +470,96 @@ def validate_config() -> List[str]:
             "Supabase not configured — using local ChromaDB. "
             "Memory will not persist across server restarts on Railway.")
 
-    if not cfg.security.kill_secret:
-        warnings.append("KILL_SECRET not set — /kill endpoint is unprotected!")
+    from security.auth import is_weak_secret
 
-    if not cfg.security.admin_secret:
-        warnings.append("ADMIN_SECRET not set — /admin endpoints are unprotected!")
+    if is_weak_secret(cfg.security.kill_secret, min_length=8):
+        warnings.append("KILL_SECRET not set or weak — /kill and /restore endpoints fail closed!")
 
-    if cfg.app.environment == "production" and cfg.app.debug:
-        warnings.append("DEBUG=true in production — disable this!")
+    if is_weak_secret(cfg.security.admin_secret, min_length=8):
+        warnings.append("ADMIN_SECRET not set or weak — /admin endpoints fail closed!")
+
+    if is_weak_secret(cfg.security.agent_secret, min_length=8):
+        warnings.append("WISDOM_AGENT_SECRET not set or weak — device agent registration fails closed!")
+
+    if cfg.nodes.enabled and is_weak_secret(cfg.security.node_registration_secret, min_length=12):
+        warnings.append("NODE_REGISTRATION_SECRET not set or weak — distributed compute node registration disabled!")
+
+    if (cfg.security.require_api_key or cfg.security.openai_compat_require_auth) and not cfg.security.api_keys:
+        warnings.append("API authentication is enabled but API_KEYS is empty — protected API routes will reject requests (503)!")
+
+    if cfg.app.environment == "production" and (not cfg.security.require_api_key or not cfg.security.openai_compat_require_auth):
+        warnings.append("API key authentication disabled in production — set REQUIRE_API_KEY=true and OPENAI_COMPAT_REQUIRE_AUTH=true!")
+
+    raw_shadow = os.getenv("NRA_SHADOW_ENABLED")
+    shadow_flag = (
+        raw_shadow.strip().lower() in ("true", "1", "yes")
+        if raw_shadow is not None
+        else bool(cfg.nra.shadow_enabled)
+    )
+    if shadow_flag and not is_nra_enabled():
+        warnings.append("NRA_SHADOW_ENABLED=true has no effect while NRA_ENABLED=false.")
+
+    if cfg.app.environment == "production" and "*" in cfg.app.cors_origins:
+        warnings.append("CORS_ORIGINS='*' in production — restrict to your frontend origin(s)!")
+
+    # WISDOM_PRIVACY_PATCH
+    _pol = os.getenv("CLOUD_INFERENCE_POLICY", "consent").strip().lower()
+    if _pol == "open":
+        warnings.append("CLOUD_INFERENCE_POLICY=open — cloud providers allowed without consent (private context is still withheld).")
+    if _pol == "consent" and _bool("CLOUD_CONSENT_DEFAULT"):
+        warnings.append("CLOUD_CONSENT_DEFAULT=true — cloud inference is on for every request (sanitized prompts only).")
+    if not os.getenv("SELF_HOSTED_LLM_URLS") and _pol != "open" and not _bool("CLOUD_CONSENT_DEFAULT"):
+        warnings.append("No SELF_HOSTED_LLM_URLS and cloud consent is off — chat will have no model until one is configured.")
 
     return warnings
+
+
+def validate_production_security() -> None:
+    """
+    Fail-closed production startup gate.
+    Refuses startup when ENVIRONMENT=production and auth or CORS are insecure.
+    """
+    from security.auth import is_production, is_weak_secret
+
+    if not is_production():
+        return
+
+    errors: List[str] = []
+
+    req_api = os.getenv(
+        "REQUIRE_API_KEY",
+        "true" if cfg.security.require_api_key else "false",
+    ).strip().lower() in ("true", "1", "yes")
+    oai_api = os.getenv(
+        "OPENAI_COMPAT_REQUIRE_AUTH",
+        "true" if cfg.security.openai_compat_require_auth else "false",
+    ).strip().lower() in ("true", "1", "yes")
+
+    if not req_api:
+        errors.append("REQUIRE_API_KEY must be enabled in production")
+    if not oai_api:
+        errors.append("OPENAI_COMPAT_REQUIRE_AUTH must be enabled in production")
+
+    raw_keys = os.getenv("API_KEYS", "")
+    api_keys = [k.strip() for k in raw_keys.split(",") if k.strip()] if raw_keys.strip() else list(cfg.security.api_keys)
+    if not api_keys:
+        errors.append("API_KEYS must not be empty in production")
+    else:
+        for k in api_keys:
+            if is_weak_secret(k, min_length=12):
+                errors.append("API_KEYS contains a weak, short (<12 chars), or placeholder key")
+                break
+
+    raw_cors = os.getenv("CORS_ORIGINS")
+    cors_origins = _list("CORS_ORIGINS", "*") if raw_cors is not None else list(cfg.app.cors_origins)
+    if not cors_origins or "*" in cors_origins:
+        errors.append("CORS_ORIGINS must explicitly list allowed origins (wildcard '*' is forbidden in production)")
+
+    if os.getenv("NODE_SKIP_RUNTIME_DNS_CHECK", "false").strip().lower() in ("true", "1", "yes"):
+        errors.append("NODE_SKIP_RUNTIME_DNS_CHECK cannot be enabled in production")
+
+    if os.getenv("ALLOW_INSECURE_NODE_HTTP", "false").strip().lower() in ("true", "1", "yes"):
+        errors.append("ALLOW_INSECURE_NODE_HTTP cannot be enabled in production")
+
+    if errors:
+        raise RuntimeError("Production startup refused: " + "; ".join(errors))

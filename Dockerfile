@@ -58,10 +58,14 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
+# Pre-bake ChromaDB's default ONNX embedding model (~79MB) into the image so cold
+# container requests (/ingest, /chat) never hang downloading it at runtime.
+RUN python -c "from chromadb.utils.embedding_functions import DefaultEmbeddingFunction; DefaultEmbeddingFunction()(['warmup'])"
+
 # ── Application code ─────────────────────────────────────────────────────────
 COPY . .
 
 EXPOSE 8000
 
 # Matches your existing render.yaml startCommand exactly
-CMD uvicorn backend.main:app --host 0.0.0.0 --port $PORT --timeout-keep-alive 75 --timeout-graceful-shutdown 30 --workers 1
+CMD ["sh", "-c", "exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000} --timeout-keep-alive 75 --timeout-graceful-shutdown 30 --workers 1"]

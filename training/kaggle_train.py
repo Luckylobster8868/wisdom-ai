@@ -55,6 +55,7 @@ import re
 import time
 from collections import defaultdict
 from pathlib import Path
+from typing import Optional
 
 import torch
 from datasets import Dataset
@@ -74,14 +75,19 @@ print(f"{'='*60}\n")
 try:
     from kaggle_secrets import UserSecretsClient
     _secrets = UserSecretsClient()
-    HF_TOKEN  = _secrets.get_secret("HF_TOKEN")
-    HF_REPO   = _secrets.get_secret("HF_REPO")
-    GROQ_KEY  = _secrets.get_secret("GROQ_API_KEY")
+    HF_TOKEN     = _secrets.get_secret("HF_TOKEN")
+    HF_REPO      = _secrets.get_secret("HF_REPO")
+    GROQ_KEY     = _secrets.get_secret("GROQ_API_KEY")
+    try:
+        HF_DATA_REPO = _secrets.get_secret("HF_DATA_REPO")
+    except Exception:
+        HF_DATA_REPO = os.getenv("HF_DATA_REPO", "")
     print("✓ Secrets loaded from Kaggle")
 except Exception:
-    HF_TOKEN  = os.getenv("HF_TOKEN", "")
-    HF_REPO   = os.getenv("HF_REPO",  "")
-    GROQ_KEY  = os.getenv("GROQ_API_KEY", "")
+    HF_TOKEN     = os.getenv("HF_TOKEN", "")
+    HF_REPO      = os.getenv("HF_REPO",  "")
+    GROQ_KEY     = os.getenv("GROQ_API_KEY", "")
+    HF_DATA_REPO = os.getenv("HF_DATA_REPO", "")
     print("✓ Secrets loaded from environment")
 
 # ── Config ─────────────────────────────────────────────────────────────────────
@@ -115,6 +121,18 @@ DOMAIN_MODULES = {
 # DATA LOADING
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _normalize_item(item: dict) -> dict:
+    """Support both Alpaca ({instruction, output}) and OpenAI chat ({messages}) rows."""
+    if "instruction" in item and "output" in item:
+        return item
+    if isinstance(item.get("messages"), list):
+        msgs = item["messages"]
+        u = "\n".join(m.get("content", "") for m in msgs if isinstance(m, dict) and m.get("role") == "user").strip()
+        a = "\n".join(m.get("content", "") for m in msgs if isinstance(m, dict) and m.get("role") == "assistant").strip()
+        return {**item, "instruction": u, "input": "", "output": a}
+    return item
+
+
 def load_jsonl(path: str | Path) -> list[dict]:
     """Load JSONL file safely. Returns empty list if file missing."""
     path = Path(path)
@@ -128,10 +146,27 @@ def load_jsonl(path: str | Path) -> list[dict]:
             if not line:
                 continue
             try:
-                items.append(json.loads(line))
+                items.append(_normalize_item(json.loads(line)))
             except json.JSONDecodeError:
                 pass   # Skip malformed lines
     return items
+
+
+def _download_from_hf_dataset(filename: str) -> Optional[Path]:
+    """Download consolidated training JSONL from HF_DATA_REPO when configured."""
+    if not HF_DATA_REPO:
+        return None
+    try:
+        from huggingface_hub import hf_hub_download
+        local_path = hf_hub_download(
+            repo_id=HF_DATA_REPO,
+            filename=f"data/{filename}",
+            repo_type="dataset",
+            token=HF_TOKEN or None,
+        )
+        return Path(local_path)
+    except Exception:
+        return None
 
 
 def load_all_training_data() -> list[dict]:
@@ -143,15 +178,20 @@ def load_all_training_data() -> list[dict]:
       4. User feedback (SDFT positive queue)
       5. Replay buffer (old data to prevent forgetting)
     """
-    sources = {
-        "teacher_student": DATA_DIR / "teacher_queue.jsonl",
-        "agent_learning":  DATA_DIR / "agent_training.jsonl",
-        "pipeline_data":   DATA_DIR / "training_batch.jsonl",
-        "user_feedback":   DATA_DIR / "positive_queue.jsonl",
-        "replay_buffer":   DATA_DIR / "replay_buffer.jsonl",
+    filenames = {
+        "teacher_student": "teacher_queue.jsonl",
+        "agent_learning":  "agent_training.jsonl",
+        "pipeline_data":   "training_batch.jsonl",
+        "user_feedback":   "positive_queue.jsonl",
+        "replay_buffer":   "replay_buffer.jsonl",
     }
     all_data: dict[str, list] = {}
-    for source_name, path in sources.items():
+    for source_name, fname in filenames.items():
+        path = DATA_DIR / fname
+        if not path.exists():
+            hf_path = _download_from_hf_dataset(fname)
+            if hf_path is not None:
+                path = hf_path
         items = load_jsonl(path)
         all_data[source_name] = items
         if items:

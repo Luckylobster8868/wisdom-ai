@@ -2,7 +2,8 @@ fastapi==0.111.0
 uvicorn[standard]==0.30.0
 python-dotenv==1.0.0
 pydantic==2.10.6
-groq==0.9.0
+python-multipart==0.0.34
+groq==1.7.0
 # NOTE: numpy<2.0 pin removed — it can never actually hold. A separate
 # `pip install qiskit qiskit-aer qiskit-ibm-runtime` runs after this file
 # (confirmed in the Render build log — not part of this requirements.txt,
@@ -12,18 +13,13 @@ groq==0.9.0
 # install finishes, every single deploy — so pinning numpy<2.0 here was
 # fighting a battle this file can't win. Fixed at the actual source
 # instead: upgraded chromadb to a version with real numpy 2.x support.
-chromadb>=0.5.20
-supabase==2.4.0
-# Pin gotrue explicitly — supabase==2.4.0's dependency range lets pip
-# resolve to gotrue 2.9.1, which has a confirmed bug (supabase-py GitHub
-# issue #949): "TypeError: Client.__init__() got an unexpected keyword
-# argument 'proxy'" on every client creation, unrelated to whether the
-# API key/URL are correct. 2.8.1 is the last version before this broke.
-gotrue==2.8.1
+chromadb==1.5.9
+supabase==2.16.0
+gotrue==2.12.4
 requests==2.31.0
-httpx==0.25.2
-httpcore==1.*
-duckduckgo-search==6.2.6
+httpx==0.28.1
+httpcore==1.0.9
+duckduckgo-search==8.1.1
 Pillow==10.4.0
 
 # Multi-language code-gen syntax validation (see backend/orchestrator.py _check_syntax)
@@ -32,4 +28,4 @@ pyjsparser==2.7.1
 
 # Client for calling the WISDOM own-model HF Space (ZeroGPU-hosted
 # Luckylobster/wisdom_ai) — see backend/providers/router.py OwnModelProvider
-gradio_client>=1.4.0
+gradio_client==2.7.2

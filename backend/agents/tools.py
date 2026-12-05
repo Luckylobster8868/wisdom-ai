@@ -328,9 +328,12 @@ class ToolExecutor:
                 int((time.time()-t0)*1000))
 
         try:
-            r = requests.get(url,
+            from backend.agent_client import safe_public_get
+            r = safe_public_get(
+                url,
                 headers={"User-Agent": "SENTIENT-AI/2.0"},
-                timeout=Limits.AGENT_URL_TIMEOUT, allow_redirects=True)
+                timeout_sec=Limits.AGENT_URL_TIMEOUT,
+            )
             r.raise_for_status()
             html  = r.text
             title = (re.search(r'<title[^>]*>([^<]+)</title>', html, re.I) or re.Match)
@@ -350,6 +353,8 @@ class ToolExecutor:
         except requests.HTTPError as e:
             return ToolResult("fetch_url", False, "", f"HTTP {e.response.status_code}",
                 int((time.time()-t0)*1000))
+        except Exception as e:
+            return ToolResult("fetch_url", False, "", str(e), int((time.time()-t0)*1000))
 
     # ── READ FILE ──────────────────────────────────────────────────────────────
     def read_file(self, filepath: str) -> ToolResult:

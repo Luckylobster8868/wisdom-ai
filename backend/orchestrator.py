@@ -19,6 +19,7 @@ import httpx
 from typing import Optional
 
 from backend.config import cfg, Limits
+from backend.privacy.gateway import private_block as _private_block  # WISDOM_PRIVACY_PATCH
 from backend.groq_client import GroqClient
 from backend.providers.router import get_router
 from backend.multimodal.processor import MultimodalProcessor
@@ -79,14 +80,13 @@ def _keywords(text: str, max_kw: int = 5) -> list[str]:
 
 # ── Direct Gemini vision ──────────────────────────────────────────────────────
 def _vision_analyze(image_b64: str, question: str) -> str:
-    groq_key = os.getenv("GROQ_API_KEY", "")
-    if not groq_key:
-        return ""
     try:
-        import base64, io
+        import base64
+        import io
         from PIL import Image
+        from backend.providers.router import get_router
 
-        # Decode and resize image to max 512px
+        # Decode and resize image to max 512px before routing
         img_data = image_b64
         if "base64," in img_data:
             img_data = img_data.split("base64,", 1)[1]
@@ -96,49 +96,30 @@ def _vision_analyze(image_b64: str, question: str) -> str:
         img_bytes = base64.b64decode(img_data.strip())
         img = Image.open(io.BytesIO(img_bytes))
 
-        # Resize to max 512px on longest side
         max_size = 512
         ratio = min(max_size / img.width, max_size / img.height)
         if ratio < 1:
             new_size = (int(img.width * ratio), int(img.height * ratio))
             img = img.resize(new_size, Image.LANCZOS)
 
-        # Convert back to base64
         buffer = io.BytesIO()
         img.save(buffer, format="JPEG", quality=85)
-        img_data = base64.b64encode(buffer.getvalue()).decode()
+        resized_bytes = buffer.getvalue()
 
-        payload = {
-            # meta-llama/llama-4-scout-17b-16e-instruct was deprecated by
-            # Groq on 2026-06-17 (see console.groq.com/docs/deprecations) —
-            # every call using it 400'd/404'd silently, which is why image
-            # analysis fell through to the canned "unavailable" message on
-            # every single request. qwen/qwen3.6-27b is Groq's current
-            # documented vision-capable model (console.groq.com/docs/vision)
-            # as of this fix — note Groq lists it as a preview model, so
-            # verify against that page again if this breaks in the future.
-            "model": "qwen/qwen3.6-27b",
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_data}"}},
-                    {"type": "text", "text": question or "Explain this image in detail."}
-                ]
-            }],
-            "max_tokens": 1024,
-            "temperature": 0.4,
-        }
-        resp = httpx.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            json=payload,
-            headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-            timeout=30,
+        router = get_router()
+        text = router.generate_with_image(
+            prompt=question or "Explain this image in detail.",
+            image_bytes=resized_bytes,
+            mime_type="image/jpeg",
+            task_type="vision",
+            temperature=0.4,
+            max_tokens=1024,
         )
-        resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"].strip()
+        if text and not text.startswith("I'm unable to process images"):
+            return text.strip()
     except Exception as e:
-        logger.warning(f"Vision analyze (Groq) failed: {e} — trying free local fallback")
-        return _vision_analyze_free_fallback(image_b64, question)
+        logger.warning(f"Vision analyze (AIRouter) failed: {e} — trying free local fallback")
+    return _vision_analyze_free_fallback(image_b64, question)
 
 
 def _vision_analyze_free_fallback(image_b64: str, question: str) -> str:
@@ -1213,16 +1194,29 @@ def _verify_scraper_selectors(file_info: dict) -> dict:
     }
 
 
+def _router_coding_json(prompt: str, temperature: float = 0.1, max_tokens: int = 8192) -> dict:
+    """Execute a structured JSON coding pass through the central AIRouter."""
+    try:
+        from backend.providers.router import get_router
+        return get_router().generate_json(
+            prompt,
+            task_type="coding",
+            temperature=temperature,
+            domain="coding",
+            max_tokens=max_tokens,
+            no_cache=True,
+        )
+    except Exception as e:
+        logger.debug(f"AIRouter coding JSON pass failed: {e}")
+        return {}
+
+
 def _fix_scraper_with_live_html(groq_key: str, file_info: dict, verify_result: dict) -> dict:
     """
     Follow-up correction pass: only called when _verify_scraper_selectors
     found broken selectors. Feeds the model the REAL live HTML instead of
     asking it to guess again from stale training data.
     """
-    if not groq_key:
-        return {"has_bugs": False}
-    import json as _j, re as _r
-
     prompt = (
         "This web scraper's CSS selector(s) do not match anything on the live page — "
         f"the site's HTML has changed since this code's assumptions were formed.\n\n"
@@ -1234,45 +1228,21 @@ def _fix_scraper_with_live_html(groq_key: str, file_info: dict, verify_result: d
         "Keep everything else about the code unchanged.\n"
         'Respond ONLY in JSON: {"fixed_content":"complete corrected file"}'
     )
-    try:
-        resp = httpx.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            json={"model": "llama-3.3-70b-versatile", "messages": [{"role": "user", "content": prompt}],
-                  "max_tokens": 8192, "temperature": 0.1},
-            headers={"Authorization": "Bearer " + groq_key, "Content-Type": "application/json"}, timeout=30,
-        )
-        resp.raise_for_status()
-        raw = resp.json()["choices"][0]["message"]["content"].strip()
-        m = _r.search(r"\{.*\}", raw, _r.DOTALL)
-        if m:
-            result = _j.loads(m.group(0))
-            if result.get("fixed_content"):
-                return {"has_bugs": True, "fixed_content": result["fixed_content"],
-                         "issues": [f"Selector(s) {verify_result['broken_selectors']} don't match the live page — corrected using real HTML"]}
-    except Exception as e:
-        logger.warning(f"Scraper live-fix pass failed: {e}")
+    result = _router_coding_json(prompt, temperature=0.1, max_tokens=8192)
+    if result.get("fixed_content"):
+        return {
+            "has_bugs": True,
+            "fixed_content": result["fixed_content"],
+            "issues": [f"Selector(s) {verify_result['broken_selectors']} don't match the live page — corrected using real HTML"],
+        }
     return {"has_bugs": False}
 
 
 def _review_code_file_bugs(groq_key: str, file_info: dict) -> dict:
     """
-    Fast first-pass bug review, run on every generated file before the
-    deeper Phase 4 refinement passes.
-
-    FIXED: this used to send only the first 3000 chars of the file for
-    review, cap the response at 2048 tokens, and then directly overwrite
-    the ENTIRE original file with whatever partial fragment came back —
-    silently truncating any file longer than a couple hundred lines the
-    moment a bug was flagged. Now matches the safe pattern used in
-    _refine_file_pass: preview what doesn't fit in the token budget, but
-    reattach the untouched tail of the file so nothing gets destroyed.
-    Also upgraded from the weak 8B model to the same 70B model the later
-    refinement passes use — the 8B model was prone to false-positive bug
-    reports on code it only partially understood.
+    Fast first-pass bug review routed through AIRouter.
+    Keeps the original file tail intact when files exceed the 6000-char preview.
     """
-    if not groq_key: return {"has_bugs": False}
-    import json as _j, re as _r
-
     PREVIEW_CHARS = 6000
     content = file_info["content"]
     content_preview = content[:PREVIEW_CHARS]
@@ -1284,20 +1254,11 @@ def _review_code_file_bugs(groq_key: str, file_info: dict) -> dict:
         + "```" + file_info["language"] + "\n" + content_preview + "\n```\n"
         + 'Respond ONLY in JSON: {"has_bugs":true/false,"issues":["issue"],"fixed_content":"complete corrected code for the shown portion"}'
     )
-    try:
-        resp = httpx.post("https://api.groq.com/openai/v1/chat/completions",
-            json={"model":"llama-3.3-70b-versatile","messages":[{"role":"user","content":prompt}],"max_tokens":8192,"temperature":0.1},
-            headers={"Authorization":"Bearer "+groq_key,"Content-Type":"application/json"}, timeout=30)
-        resp.raise_for_status()
-        raw = resp.json()["choices"][0]["message"]["content"].strip()
-        m = _r.search(r"\{.*\}", raw, _r.DOTALL)
-        if m:
-            result = _j.loads(m.group(0))
-            if truncated and result.get("fixed_content"):
-                original_tail = content[PREVIEW_CHARS:]
-                result["fixed_content"] = result["fixed_content"] + "\n" + original_tail
-            return result
-    except Exception: pass
+    result = _router_coding_json(prompt, temperature=0.1, max_tokens=8192)
+    if result:
+        if truncated and result.get("fixed_content"):
+            result["fixed_content"] = result["fixed_content"] + "\n" + content[PREVIEW_CHARS:]
+        return result
     return {"has_bugs": False}
 
 
@@ -1309,11 +1270,6 @@ def _refine_file_pass(groq_key: str, file_info: dict, pass_num: int, project_con
     Pass 3 — humanisation: strip AI patterns, natural naming, real developer feel.
     Returns {"changed": bool, "content": str, "issues": list[str]}
     """
-    if not groq_key:
-        return {"changed": False, "content": file_info["content"], "issues": []}
-
-    import json as _j, re as _r
-
     pass_instructions = {
         1: """You are a senior engineer doing a DEEP BUG REVIEW.
 Find and fix ALL of:
@@ -1352,8 +1308,6 @@ The goal: a strict code reviewer should not be able to tell this was AI-generate
     }
 
     instruction = pass_instructions.get(pass_num, pass_instructions[1])
-
-    # Only send the first 6000 chars to avoid token limits, but return full file
     content_preview = file_info["content"][:6000]
     truncated = len(file_info["content"]) > 6000
 
@@ -1374,35 +1328,11 @@ Respond ONLY in JSON (no markdown fences):
 
 If no issues found: {{"changed": false, "issues": [], "fixed_content": ""}}"""
 
-    try:
-        resp = httpx.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            json={
-                "model": "llama-3.3-70b-versatile",
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 8192,
-                "temperature": 0.05,
-            },
-            headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-            timeout=45,
-        )
-        resp.raise_for_status()
-        raw = resp.json()["choices"][0]["message"]["content"].strip()
-        # Strip any accidental fences
-        if raw.startswith("```"):
-            raw = _r.sub(r"^```[^\n]*\n?", "", raw)
-            raw = _r.sub(r"\n?```\s*$", "", raw).strip()
-        m = _r.search(r"\{.*\}", raw, _r.DOTALL)
-        if m:
-            result = _j.loads(m.group(0))
-            # If truncated, merge: replace the visible section with fixed content, keep rest
-            if truncated and result.get("fixed_content"):
-                original_tail = file_info["content"][6000:]
-                result["fixed_content"] = result["fixed_content"] + "\n" + original_tail
-            return result
-    except Exception as e:
-        logger.debug(f"Refinement pass {pass_num} failed for {file_info['name']}: {e}")
-
+    result = _router_coding_json(prompt, temperature=0.05, max_tokens=8192)
+    if result:
+        if truncated and result.get("fixed_content"):
+            result["fixed_content"] = result["fixed_content"] + "\n" + file_info["content"][6000:]
+        return result
     return {"changed": False, "content": file_info["content"], "issues": []}
 
 
@@ -1876,8 +1806,8 @@ class SentientPipelineV2:
         self.smart_cache     = SmartSemanticCache()
         self.session_store   = SessionMemoryStore()
         self.parallel        = RefinementPipeline(self.router)
-        self.groq            = GroqClient()
-        self.planner         = WorldModelPlanner(self.groq)
+        self.groq            = GroqClient(self.router)
+        self.planner         = WorldModelPlanner(self.router)
         self.verifier        = SymbolicVerifier()
         self.gate            = ContextGate()
         self.memory          = HippoRAG()
@@ -2161,7 +2091,7 @@ class SentientPipelineV2:
             _user_mem  = self.session_store.load(request.user_id)
             _mem_block = self.session_store.build_prompt_block(_user_mem)
             if _mem_block:
-                enriched = f"{_mem_block}\n\n{enriched}"
+                enriched = f"{_private_block(_mem_block)}\n\n{enriched}"
         except Exception as e:
             logger.debug(f"Session memory skipped: {e}")
         timings["session_memory"] = int((time.time() - t0) * 1000)
@@ -2821,8 +2751,7 @@ class SentientPipelineV2:
         import json as _j, re as _r
         from backend.routers.admin import get_registered_agent_url, clear_agent_url
         agent_url    = get_registered_agent_url()
-        agent_secret = os.getenv("WISDOM_AGENT_SECRET", "wisdom-secret-change-me")
-        groq_key     = os.getenv("GROQ_API_KEY", "")
+        agent_secret = os.getenv("WISDOM_AGENT_SECRET", "").strip()
 
         if not agent_url:
             return {
@@ -2835,6 +2764,16 @@ class SentientPipelineV2:
                     "Or run `wisdom_agent.py` manually — it will register itself instantly."
                 ),
                 "screenshot": None
+            }
+
+        from security.auth import is_weak_secret
+        if is_weak_secret(agent_secret, min_length=8):
+            return {
+                "response": (
+                    "⚠️ **WISDOM_AGENT_SECRET is missing or insecure.** "
+                    "Configure a strong secret on both the backend and wisdom_agent.py."
+                ),
+                "screenshot": None,
             }
 
         # Ask Groq to plan the full multi-step task
@@ -2999,98 +2938,27 @@ class SentientPipelineV2:
         )
 
         intent = {}
-        # Try Groq with 2 retries, then fall back to Gemini if rate-limited
         _intent_parsed = False
-        for _attempt in range(3):
-            try:
-                _wait = [0, 3, 7][_attempt]
-                if _wait: await asyncio.sleep(_wait)
-                r = httpx.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    json={"model": "llama-3.3-70b-versatile", "messages": [{"role": "user", "content": plan_prompt}],
-                          "max_tokens": 2000, "temperature": 0.1},
-                    headers={"Authorization": "Bearer " + groq_key, "Content-Type": "application/json"},
-                    timeout=20,
-                )
-                if r.status_code == 429:
-                    logger.warning(f"Device intent: Groq 429 on attempt {_attempt+1}, retrying...")
-                    continue
-                r.raise_for_status()
-                raw = r.json()["choices"][0]["message"]["content"].strip()
-                m = _r.search(r"\{.*\}", raw, _r.DOTALL)
-                if m:
-                    intent = _j.loads(m.group(0))
+        try:
+            loop = asyncio.get_running_loop()
+            raw = await loop.run_in_executor(
+                None,
+                lambda: self.router.generate(
+                    plan_prompt,
+                    task_type="agent",
+                    temperature=0.1,
+                    max_tokens=2000,
+                    no_cache=True,
+                ),
+            )
+            m = _r.search(r"\{.*\}", raw or "", _r.DOTALL)
+            if m:
+                parsed = _j.loads(m.group(0))
+                if isinstance(parsed, dict) and parsed.get("steps"):
+                    intent = parsed
                     _intent_parsed = True
-                break
-            except Exception as ex:
-                logger.warning(f"Device intent Groq attempt {_attempt+1} failed: {ex}")
-
-        # Fallback: Gemini if Groq exhausted
-        if not _intent_parsed:
-            gemini_key = os.getenv("GEMINI_API_KEY", "")
-            if gemini_key:
-                try:
-                    _gmodel = cfg.providers.gemini_default_model
-                    _gurl   = f"https://generativelanguage.googleapis.com/v1beta/models/{_gmodel}:generateContent?key={gemini_key}"
-                    rg = httpx.post(_gurl,
-                        json={"contents": [{"parts": [{"text": plan_prompt}]}],
-                              "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2000}},
-                        timeout=20)
-                    rg.raise_for_status()
-                    raw_g = rg.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                    mg = _r.search(r"\{.*\}", raw_g, _r.DOTALL)
-                    if mg:
-                        intent = _j.loads(mg.group(0))
-                        logger.info("Device intent: parsed via Gemini fallback")
-                except Exception as eg:
-                    logger.warning(f"Device intent Gemini fallback failed: {eg}")
-
-        # Fallback: Cerebras if Groq + Gemini both exhausted
-        if not _intent_parsed:
-            cerebras_key = os.getenv("CEREBRAS_API_KEY", "")
-            if cerebras_key:
-                try:
-                    rc = httpx.post(
-                        "https://api.cerebras.ai/v1/chat/completions",
-                        json={"model": "llama-3.3-70b", "messages": [{"role": "user", "content": plan_prompt}],
-                              "max_tokens": 2000, "temperature": 0.1},
-                        headers={"Authorization": "Bearer " + cerebras_key, "Content-Type": "application/json"},
-                        timeout=20,
-                    )
-                    rc.raise_for_status()
-                    raw_c = rc.json()["choices"][0]["message"]["content"].strip()
-                    mc = _r.search(r"\{.*\}", raw_c, _r.DOTALL)
-                    if mc:
-                        intent = _j.loads(mc.group(0))
-                        logger.info("Device intent: parsed via Cerebras fallback")
-                except Exception as ec:
-                    logger.warning(f"Device intent Cerebras fallback failed: {ec}")
-
-        # Fallback: OpenRouter (free tier) if all above exhausted
-        if not _intent_parsed:
-            openrouter_key = os.getenv("OPENROUTER_API_KEY", "")
-            if openrouter_key:
-                try:
-                    ro = httpx.post(
-                        "https://openrouter.ai/api/v1/chat/completions",
-                        json={"model": "openrouter/free",
-                              "messages": [{"role": "user", "content": plan_prompt}],
-                              "max_tokens": 2000, "temperature": 0.1},
-                        headers={"Authorization": "Bearer " + openrouter_key,
-                                 "Content-Type": "application/json",
-                                 "HTTP-Referer": "https://wisdom-ai.onrender.com",
-                                 "X-Title": "WISDOM AI"},
-                        timeout=25,
-                    )
-                    ro.raise_for_status()
-                    raw_o = ro.json()["choices"][0]["message"]["content"].strip()
-                    mo = _r.search(r"\{.*\}", raw_o, _r.DOTALL)
-                    if mo:
-                        intent = _j.loads(mo.group(0))
-                        _intent_parsed = True
-                        logger.info("Device intent: parsed via OpenRouter fallback")
-                except Exception as eo:
-                    logger.warning(f"Device intent OpenRouter fallback failed: {eo}")
+        except Exception as ex:
+            logger.warning(f"Device intent planning via AIRouter failed: {ex}")
 
         # Last-resort: rule-based parser for common patterns so simple commands never fail
         if not _intent_parsed:
@@ -3105,12 +2973,14 @@ class SentientPipelineV2:
                 "screenshot": None,
             }
 
+        from backend.agent_client import AgentConfigError, AgentSecurityError, post_to_device_agent
+
         steps       = intent.get("steps", [])
         description = intent.get("description", "executing task")
-        headers     = {"x-secret": agent_secret, "Content-Type": "application/json"}
         results     = []
         screenshot_b64 = None
         failed      = []
+        loop        = asyncio.get_running_loop()
 
         for i, step in enumerate(steps):
             action  = step.get("action", "")
@@ -3120,11 +2990,14 @@ class SentientPipelineV2:
 
             for attempt in range(retries):
                 try:
-                    resp = httpx.post(
-                        f"{agent_url}/action",
-                        json={"action": action, "params": params, "device": device},
-                        headers=headers,
-                        timeout=45,
+                    resp = await loop.run_in_executor(
+                        None,
+                        lambda a=action, p=params, d=device: post_to_device_agent(
+                            agent_url,
+                            "/action",
+                            {"action": a, "params": p, "device": d},
+                            timeout_sec=45.0,
+                        ),
                     )
                     try:
                         result = resp.json()
@@ -3145,6 +3018,10 @@ class SentientPipelineV2:
                         else:
                             results.append(f"✗ **{action}** — {err}")
                             failed.append(action)
+                except (AgentConfigError, AgentSecurityError) as ex:
+                    results.append(f"✗ **{action}** — {ex}")
+                    failed.append(action)
+                    break
                 except httpx.TimeoutException:
                     if attempt < retries - 1:
                         await asyncio.sleep(0.5)
@@ -3220,7 +3097,9 @@ Output ONLY the reasoning text. No headers, no markdown, no preamble like "Here'
 
         def _worker():
             try:
-                for chunk in self.groq.generate_stream(prompt, temperature=0.4, max_tokens=220):
+                for chunk in self.router.generate_stream(
+                    prompt, task_type="reasoning", temperature=0.4, max_tokens=220
+                ):
                     chunk_q.put(chunk)
                 chunk_q.put(_SENTINEL_DONE)
             except Exception as e:
@@ -5302,6 +5181,11 @@ are built from the model's own knowledge, not live search results.
                     )
         except Exception:
             pass
+
+        # Mark user-private context so the privacy gateway can withhold it from non-private models
+        context_block = _private_block(context_block)
+        history_block = _private_block(history_block)
+        fewshot_block = _private_block(fewshot_block)
 
         return f"""You are WISDOM — a brilliant thinking partner. Like Jarvis: precise, warm, never robotic. Never like a generic chatbot.
 

@@ -58,13 +58,17 @@ import time
 import base64
 import hashlib
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Any, AsyncGenerator, Dict, Iterator, Optional
 
+import httpx
 import requests
 
 from backend.config import cfg, Limits
+from backend.privacy import gateway as _privacy  # WISDOM_PRIVACY_PATCH
+from backend.providers import local_llm as _local_llm
 from monitoring.logger import get_logger, metrics
 
 # Quantum optimizer — lazy import (works without qiskit installed)
@@ -124,7 +128,7 @@ class OwnModelProvider:
         self._quota_window_start    = 0.0
 
     def _check(self) -> bool:
-        """Verify the Space URL is configured."""
+        """Verify the Space URL is configured and recover after transient failures."""
         import time as _time
         # Reset failure counter if it's been >10 minutes since last failure
         # This lets the model recover after transient blips
@@ -135,26 +139,29 @@ class OwnModelProvider:
                 self._failed = False
                 self._load_attempted = False
 
-        if self._load_attempted:
-            return self._ready
+        if self._load_attempted and self._ready:
+            return True
 
-        self._load_attempted = True
-        space_url = os.environ.get("HF_SPACE_URL", "")
-
+        space_url = os.environ.get("HF_SPACE_URL", "").strip()
         if not space_url:
-            logger.info("Own model: HF_SPACE_URL not set — skipping (see backend/providers/README for setup)")
-            self._failed = True
+            if not self._load_attempted:
+                logger.info("Own model: HF_SPACE_URL not set — skipping (see backend/providers/README for setup)")
+                self._load_attempted = True
             return False
 
+        self._load_attempted = True
         try:
             from gradio_client import Client
             self._client = Client(space_url, hf_token=cfg.providers.own_model_token or None)
         except Exception as e:
             logger.warning(f"Own model: failed to connect to Space {space_url}: {e}")
-            self._failed = True
+            self._consecutive_failures += 1
+            self._last_failure_time = _time.time()
+            self._load_attempted = False
             return False
 
         self._ready = True
+        self._failed = False
         logger.info("Own model (HF Space / ZeroGPU) ready", extra={"space_url": space_url})
         return True
 
@@ -180,6 +187,7 @@ class OwnModelProvider:
         Returns None on failure (or quota exhaustion) so the caller falls
         back to other providers — same contract as before.
         """
+        prompt, system = _privacy.outbound(prompt, system, "own_model", "own_model")
         import time as _time
         if self._failed:
             return None
@@ -267,14 +275,20 @@ _MODEL_SCORES  = _TEACHER_DIR / "model_scores.json"
 @dataclass
 class ModelCandidate:
     """
-    Represents a specific model on a specific provider.
-    Used for task-type routing.
+    Represents a specific model on a specific provider or compute node.
+    Used for task-type routing across external APIs and distributed nodes.
     """
-    provider_name: str
-    model_id:      str
-    task_types:    list[str]    # Which tasks this model is best for
+    provider_name:   str
+    model_id:        str
+    task_types:      list[str]    # Which tasks this model is best for
     supports_vision: bool = False
     context_length:  int  = 8_192
+    source_tier:     str  = "external"  # "own_model" | "compute_node" | "external"
+    node_id:         Optional[str] = None
+    endpoint_url:    Optional[str] = None
+    auth_token:      Optional[str] = None
+    health_key:      Optional[str] = None
+    timeout_sec:     Optional[int] = None
 
 
 @dataclass
@@ -563,6 +577,8 @@ class TeacherStudentPipeline:
         Returns:
             Quality score (0.0-10.0). Useful for logging.
         """
+        prompt   = _privacy.sanitize_for_training(prompt)
+        response = _privacy.sanitize_for_training(response)
         if not cfg.providers.teacher_pipeline_enabled:
             return 0.0
 
@@ -772,7 +788,8 @@ _PROVIDER_MODELS: list[ModelCandidate] = [
     # Groq — 30 RPM free — secondary
     ModelCandidate("groq", "llama-3.3-70b-versatile",  ["default","reasoning","agent","coding"],            False, 32_768),
     ModelCandidate("groq", "llama-3.1-8b-instant",     ["fast","planning"],                                 False, 8_192),
-    ModelCandidate("groq", "gemma2-9b-it",              ["fast","planning","default"],                       False, 8_192),
+    ModelCandidate("groq", "meta-llama/llama-4-scout-17b-16e-instruct", ["fast","planning","default","vision"], True, 32_768),
+    ModelCandidate("groq", "qwen/qwen3.6-27b",          ["vision","multimodal"],                             True,  32_768),
     # Together — Qwen2.5-Coder-32B is a CODE-SPECIALIZED model, promoted here
     # for coding tasks specifically (only tagged "coding", so this has zero
     # effect on chat/reasoning/planning ordering or cost). It used to sit
@@ -842,7 +859,7 @@ class AIRouter:
         "together":   "TOGETHER_API_KEY",
     }
 
-    def __init__(self) -> None:
+    def __init__(self, node_registry: Any = None) -> None:
         # Health trackers — Cerebras gets a very high RPM limit (it's 30k TPM not RPM)
         self._health: dict[str, ProviderHealth] = {
             "cerebras":   ProviderHealth("cerebras",   9999),  # 30k TPM free — effectively never RPM-limited; use a high number
@@ -851,6 +868,7 @@ class AIRouter:
             "openrouter": ProviderHealth("openrouter", cfg.providers.openrouter_rpm),
             "together":   ProviderHealth("together",   cfg.providers.together_rpm),
         }
+        self._node_registry = node_registry
         self.teacher   = TeacherStudentPipeline()
         self.own_model = OwnModelTracker()
         self._scorer   = ResponseQualityScorer()
@@ -875,59 +893,44 @@ class AIRouter:
 
     def generate(
         self,
-        prompt:      str,
-        task_type:   str   = "default",
-        temperature: float = 0.7,
-        max_tokens:  int   = 0,
-        system:      str   = "",
-        domain:      str   = "general",
-        no_cache:    bool  = False,
+        prompt:          str,
+        task_type:       str   = "default",
+        temperature:     float = 0.7,
+        max_tokens:      int   = 0,
+        system:          str   = "",
+        domain:          str   = "general",
+        no_cache:        bool  = False,
+        preferred_model: Optional[str] = None,
     ) -> str:
         """
-        Generate text using best available provider.
+        Generate text using best available resource across:
+          1. WISDOM's own trained model (HF Space ZeroGPU, daily budgeted)
+          2. Ephemeral distributed compute nodes (Kaggle / Lightning / optional Termux)
+          3. External cloud providers (Cerebras -> Groq -> Together -> Gemini -> OpenRouter)
         Falls back through chain automatically.
         Saves high-quality responses as training data.
         Never raises — always returns a string.
-
-        Args:
-            prompt:      User prompt / full generation prompt
-            task_type:   One of: fast, default, reasoning, coding, vision,
-                         long_context, agent, planning
-            temperature: Sampling temperature (0=deterministic, 1=creative)
-            max_tokens:  Override max tokens (0 = use config default)
-            system:      Optional system message
-            domain:      Task domain for training data categorization
-            no_cache:    Bypass the semantic cache entirely (get AND set).
-                         MUST be True for any caller generating multiple
-                         distinct outputs from prompts that share a large
-                         common prefix — e.g. per-file code generation
-                         within one project, where every file's prompt
-                         shares the same project_context block. The cache's
-                         TF-IDF similarity check has no way to know two
-                         such prompts are asking for *different files*; it
-                         only sees ~90% token overlap and returns file A's
-                         cached content for file B's request. Confirmed in
-                         production logs: 18 consecutive "Cache hit" events
-                         during a single multi-file generation run.
-
-        Returns:
-            Generated text string
         """
         max_tok = max_tokens or cfg.providers.max_tokens
         t_start = time.time()
+        bypass_cache = no_cache or bool(preferred_model)
 
         # ── Cache check — skip API entirely for repeated questions ───────────
-        cached = None if no_cache else self._cache.get(prompt, task_type)
+        cached = None if bypass_cache else self._cache.get(prompt, task_type)
         if cached:
             logger.info("Cache hit — skipping API call", extra={"task_type": task_type})
             return cached
 
-        # ── Priority 0: WISDOM's own trained model (HF Inference API) ───────────
-        # Always try own model first — no quality gate needed since it runs on
-        # HF's servers, not locally. Falls back to APIs if HF is unavailable.
+        # ── Priority 0: WISDOM's own trained model (HF Space / ZeroGPU) ───────
         own_response_cache: str | None = None
+        want_own = preferred_model == "wisdom-own"
+        try_own = want_own or (
+            preferred_model is None
+            and cfg.providers.own_model_repo
+            and cfg.providers.own_model_token
+        )
 
-        if cfg.providers.own_model_repo and cfg.providers.own_model_token:
+        if try_own:
             try:
                 own_response_cache = self._own_provider.generate(
                     prompt      = prompt,
@@ -939,38 +942,36 @@ class AIRouter:
                     elapsed = int((time.time() - t_start) * 1000)
                     quality = self._scorer.score(prompt, own_response_cache)
                     self.own_model.record_own_response(quality)
-                    logger.info("Own model (HF API) responded", extra={
+                    logger.info("Own model (HF Space) responded", extra={
                         "quality": quality, "latency_ms": elapsed, "domain": domain})
                     metrics.increment("own_model_responses")
-                    return own_response_cache   # Always use it — no quality gate
+                    return own_response_cache
             except Exception as e:
                 logger.warning(f"Own model attempt failed: {e}")
 
-        # ── Priority 1+: API providers (Groq → Gemini → OpenRouter → Together) ─
-        for candidate in self._select_candidates(task_type, vision=False):
-            # Re-check cooldown state on every iteration, not just once when
-            # the list was built. A provider can have MANY model candidates
-            # (OpenRouter alone has ~15) — if an earlier candidate from the
-            # SAME provider just got a 429 a few lines up in this very loop,
-            # the remaining same-provider candidates already in this
-            # pre-built list would otherwise still get tried one by one,
-            # each a guaranteed-wasted round trip to confirm what's already
-            # known. Confirmed in production logs: 6 different OpenRouter
-            # models 429ing back-to-back within a single call.
-            h = self._health.get(candidate.provider_name)
+        # ── Priority 1+: Distributed compute nodes & external API providers ────
+        candidates = self._select_candidates(
+            task_type, vision=False, preferred_model=preferred_model
+        )
+        for candidate in candidates:
+            h_key = candidate.health_key or candidate.provider_name
+            h = self._health.get(h_key)
             if h and h.is_in_cooldown:
                 continue
             try:
                 result = self._call(candidate, prompt, temperature, max_tok, system)
                 if not result.success or not result.text:
+                    if h_key in self._health:
+                        self._health[h_key].record_error()
                     continue
 
-                self._health[candidate.provider_name].record_success()
+                if h_key in self._health:
+                    self._health[h_key].record_success()
                 result.latency_ms = int((time.time() - t_start) * 1000)
                 metrics.increment("total_latency_ms", result.latency_ms)
 
                 # Teacher-student: score and potentially save as training data
-                quality = self.teacher.process(
+                quality = 7.0 if _skip_training(candidate) else self.teacher.process(
                     prompt   = prompt,
                     response = result.text,
                     provider = candidate.provider_name,
@@ -980,7 +981,7 @@ class AIRouter:
                 metrics.increment("teacher_quality_total", quality)
 
                 # Cache successful response to avoid burning quota on repeats
-                if not no_cache:
+                if not bypass_cache:
                     self._cache.set(prompt, task_type, result.text, quality)
 
                 logger.info(
@@ -988,6 +989,7 @@ class AIRouter:
                     extra={
                         "provider":    candidate.provider_name,
                         "model":       candidate.model_id,
+                        "source_tier": candidate.source_tier,
                         "task_type":   task_type,
                         "quality":     quality,
                         "latency_ms":  result.latency_ms,
@@ -998,24 +1000,26 @@ class AIRouter:
 
             except requests.Timeout:
                 logger.warning(f"Timeout: {candidate.provider_name}/{candidate.model_id}")
-                self._health[candidate.provider_name].record_error()
+                if h_key in self._health:
+                    self._health[h_key].record_error()
             except requests.HTTPError as e:
                 status_code = e.response.status_code if hasattr(e, 'response') and e.response is not None else 0
                 logger.warning(f"HTTP {status_code}: {candidate.provider_name}/{candidate.model_id}")
-                if status_code == 429:
-                    # Real rate limit — block this provider for 90s (full window reset)
-                    self._health[candidate.provider_name].record_rate_limit()
-                    logger.info(f"Provider {candidate.provider_name} rate-limited — blocked for 90s")
-                else:
-                    self._health[candidate.provider_name].record_error()
+                if h_key in self._health:
+                    if status_code == 429:
+                        self._health[h_key].record_rate_limit()
+                        logger.info(f"Provider {h_key} rate-limited — blocked for 45s")
+                    else:
+                        self._health[h_key].record_error()
             except Exception as e:
-                logger.warning(f"Provider {candidate.provider_name} error: {e}")
-                self._health[candidate.provider_name].record_error()
+                logger.warning(f"Provider {h_key} error: {e}")
+                if h_key in self._health:
+                    self._health[h_key].record_error()
 
         # ── All API providers failed — try own model regardless of quality threshold ──
         # Better to give an imperfect response than an error message.
         if cfg.providers.own_model_repo:
-            logger.info("All APIs exhausted — attempting own model as fallback")
+            logger.info("All providers exhausted — attempting own model as fallback")
             try:
                 fallback = own_response_cache or self._own_provider.generate(
                     prompt      = prompt,
@@ -1031,12 +1035,25 @@ class AIRouter:
                 logger.warning(f"Own model fallback failed: {e}")
 
         available_keys = [p for p, k in self._PROVIDER_KEYS.items() if os.getenv(k)]
-        logger.error("ALL providers exhausted", extra={"task_type": task_type, "configured": available_keys})
+        active_nodes = self._get_node_candidates(task_type)
+        _route_msg = self._no_route_message(available_keys, active_nodes)
+        if _route_msg:
+            return _route_msg
+        logger.error("ALL providers exhausted", extra={
+            "task_type": task_type,
+            "configured": available_keys,
+            "active_nodes": len(active_nodes),
+        })
         metrics.increment("provider_exhaustion_count")
-        if not available_keys:
+        if not available_keys and not active_nodes:
+            if self._is_local_mock_enabled():
+                logger.info("Using explicit dev local mock fallback (no external providers configured)")
+                return self._generate_local_mock_response(
+                    prompt=prompt, task_type=task_type, domain=domain
+                )
             return (
-                "⚠️ No AI provider API keys are configured. "
-                "Please set `GROQ_API_KEY` in your Render environment variables and redeploy."
+                "⚠️ No AI provider API keys or active compute nodes are configured. "
+                "Please set `GROQ_API_KEY` (or register a compute node) and retry."
             )
 
         # ── Auto-recovery: wait for the soonest provider to unblock, then retry ──
@@ -1044,7 +1061,7 @@ class AIRouter:
         now = time.time()
         soonest_unblock = None
         for pname, h in self._health.items():
-            if pname not in available_keys:
+            if pname not in available_keys and not pname.startswith("node:"):
                 continue
             unblock_at = h._hard_blocked_until
             if unblock_at > now:
@@ -1057,20 +1074,22 @@ class AIRouter:
                 logger.info(f"Auto-recovery: waiting {wait_sec:.1f}s for providers to unblock")
                 time.sleep(wait_sec)
                 # Retry once after wait
-                for candidate in self._select_candidates(task_type, vision=False):
-                    h = self._health.get(candidate.provider_name)
+                for candidate in self._select_candidates(task_type, vision=False, preferred_model=preferred_model):
+                    h_key = candidate.health_key or candidate.provider_name
+                    h = self._health.get(h_key)
                     if h and h.is_in_cooldown:
                         continue
                     try:
                         result = self._call(candidate, prompt, temperature, max_tok, system)
                         if result.success and result.text:
-                            self._health[candidate.provider_name].record_success()
+                            if h_key in self._health:
+                                self._health[h_key].record_success()
                             logger.info(f"Auto-recovery succeeded via {candidate.provider_name}")
                             return result.text
                     except requests.HTTPError as e:
                         status_code = e.response.status_code if hasattr(e, 'response') and e.response is not None else 0
-                        if status_code == 429:
-                            self._health[candidate.provider_name].record_rate_limit()
+                        if status_code == 429 and h_key in self._health:
+                            self._health[h_key].record_rate_limit()
                         continue
                     except Exception:
                         continue
@@ -1082,10 +1101,13 @@ class AIRouter:
 
     def generate_json(
         self,
-        prompt:      str,
-        task_type:   str   = "planning",
-        temperature: float = 0.2,
-        domain:      str   = "general",
+        prompt:          str,
+        task_type:       str   = "planning",
+        temperature:     float = 0.2,
+        domain:          str   = "general",
+        max_tokens:      int   = 800,
+        no_cache:        bool  = False,
+        preferred_model: Optional[str] = None,
     ) -> dict:
         """
         Generate structured JSON output.
@@ -1098,8 +1120,15 @@ class AIRouter:
             + "\n\nRespond ONLY with valid JSON. "
             "No markdown code fences, no explanation before or after the JSON."
         )
-        raw = self.generate(full_prompt, task_type=task_type,
-                            temperature=temperature, max_tokens=800, domain=domain)
+        raw = self.generate(
+            full_prompt,
+            task_type=task_type,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            domain=domain,
+            no_cache=no_cache,
+            preferred_model=preferred_model,
+        )
 
         # Strip common formatting artifacts
         clean = re.sub(r'^```(?:json)?\s*', '', raw.strip())
@@ -1114,6 +1143,247 @@ class AIRouter:
         except json.JSONDecodeError:
             logger.debug(f"JSON parse failed. Raw: {raw[:200]}")
             return {}
+
+    def _prepare_openai_request(
+        self,
+        candidate:   ModelCandidate,
+        prompt:      str,
+        temperature: float,
+        max_tokens:  int,
+        system:      str,
+        *,
+        stream: bool = False,
+    ) -> tuple[str, dict[str, str], dict[str, Any], float, bool, Optional[list[tuple[int, str]]]]:
+        """Build URL, headers, JSON payload, timeout, redirect policy, and DNS pins."""
+        prompt, system = _privacy.outbound(prompt, system, candidate.source_tier, candidate.provider_name)
+        if candidate.source_tier == "self_hosted":
+            # Operator-configured private endpoint (localhost / LAN / Tailscale): SSRF guard
+            # intentionally not applied; URL comes from env, never from user input.
+            target_url      = candidate.endpoint_url
+            api_key         = candidate.auth_token or "local"
+            timeout_s       = candidate.timeout_sec or cfg.nodes.request_timeout_sec
+            allow_redirects = False
+            pinned_records  = None
+        elif candidate.endpoint_url and candidate.auth_token:
+            from security.auth import resolve_and_validate_remote_url
+            allow_http = os.getenv(
+                "ALLOW_INSECURE_NODE_HTTP",
+                "true" if cfg.nodes.allow_insecure_http else "false",
+            ).strip().lower() in ("true", "1", "yes")
+            url_ok, url_err, resolved_records = resolve_and_validate_remote_url(
+                candidate.endpoint_url,
+                allow_insecure_http=allow_http,
+                resolve_dns=True,
+            )
+            if not url_ok:
+                raise ValueError(f"Blocked compute node request (SSRF guard): {url_err}")
+            target_url      = candidate.endpoint_url
+            api_key         = candidate.auth_token
+            timeout_s       = candidate.timeout_sec or cfg.nodes.request_timeout_sec
+            allow_redirects = False
+            pinned_records  = resolved_records
+        else:
+            target_url      = self._PROVIDER_URLS[candidate.provider_name]
+            api_key         = os.getenv(self._PROVIDER_KEYS[candidate.provider_name], "")
+            timeout_s       = cfg.providers.timeout
+            allow_redirects = True
+            pinned_records  = None
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type":  "application/json",
+        }
+        if candidate.provider_name == "openrouter":
+            headers["HTTP-Referer"] = "https://sentient-ai.app"
+            headers["X-Title"]      = "SENTIENT AI v2"
+
+        messages = []
+        if "\nUSER MESSAGE:\n" in prompt and not system:
+            parts = prompt.split("\nUSER MESSAGE:\n", 1)
+            messages.append({"role": "system", "content": parts[0].strip()})
+            messages.append({"role": "user",   "content": parts[1].replace("\nRESPONSE:", "").strip()})
+        else:
+            if system:
+                messages.append({"role": "system", "content": system})
+            messages.append({"role": "user", "content": prompt})
+
+        if (candidate.source_tier in ("self_hosted", "self_hosted_public")  # WISDOM_NO_THINK
+                and "qwen3" in candidate.model_id.lower()
+                and os.getenv("SELF_HOSTED_LLM_NO_THINK", "true").strip().lower() in ("true", "1", "yes")
+                and messages and messages[-1]["role"] == "user"):
+            messages[-1] = {**messages[-1], "content": messages[-1]["content"] + " /no_think"}
+
+        payload: dict[str, Any] = {
+            "model":       candidate.model_id,
+            "messages":    messages,
+            "max_tokens":  max_tokens,
+            "temperature": temperature,
+        }
+        if stream:
+            payload["stream"] = True
+        return target_url, headers, payload, timeout_s, allow_redirects, pinned_records
+
+    def generate_stream(
+        self,
+        prompt:          str,
+        task_type:       str   = "default",
+        temperature:     float = 0.7,
+        max_tokens:      int   = 0,
+        system:          str   = "",
+        domain:          str   = "general",
+        preferred_model: Optional[str] = None,
+    ) -> Iterator[str]:
+        """
+        Stream text tokens sequentially through AIRouter candidate cascade
+        (distributed nodes -> OpenAI-compat providers -> non-streaming fallback).
+        """
+        max_tok = max_tokens or cfg.providers.max_tokens
+        candidates = self._select_candidates(task_type, vision=False, preferred_model=preferred_model)
+        from security.auth import pinned_dns_context
+
+        for candidate in candidates:
+            if candidate.provider_name == "gemini":
+                continue
+            h_key = candidate.health_key or candidate.provider_name
+            h = self._health.get(h_key)
+            if h and h.is_in_cooldown:
+                continue
+            emitted = False
+            try:
+                target_url, headers, payload, timeout_s, allow_redirects, pinned_records = (
+                    self._prepare_openai_request(candidate, prompt, temperature, max_tok, system, stream=True)
+                )
+                dns_ctx = pinned_dns_context(target_url, pinned_records) if pinned_records else nullcontext()
+                with dns_ctx:
+                    with httpx.Client(timeout=timeout_s, follow_redirects=allow_redirects) as client:
+                        with client.stream("POST", target_url, headers=headers, json=payload) as resp:
+                            if not allow_redirects and 300 <= resp.status_code < 400:
+                                raise ValueError(f"Compute node attempted HTTP redirect ({resp.status_code}), blocked")
+                            if resp.status_code != 200:
+                                if h:
+                                    if resp.status_code == 429:
+                                        h.record_rate_limit()
+                                    else:
+                                        h.record_error()
+                                continue
+                            for line in resp.iter_lines():
+                                if not line or not line.startswith("data: "):
+                                    continue
+                                chunk = line[6:].strip()
+                                if chunk == "[DONE]":
+                                    break
+                                try:
+                                    delta = json.loads(chunk)["choices"][0].get("delta", {})
+                                    tok = delta.get("content", "")
+                                except Exception:
+                                    continue
+                                if tok:
+                                    emitted = True
+                                    yield tok
+                if emitted:
+                    if h:
+                        h.record_success()
+                    return
+            except Exception as e:
+                if h:
+                    h.record_error()
+                logger.debug(f"Stream candidate {candidate.provider_name}/{candidate.model_id} failed: {e}")
+                if emitted:
+                    return
+
+        fallback = self.generate(
+            prompt,
+            task_type=task_type,
+            temperature=temperature,
+            max_tokens=max_tok,
+            system=system,
+            domain=domain,
+            preferred_model=preferred_model,
+        )
+        if fallback:
+            yield fallback
+
+    async def agenerate_stream(
+        self,
+        prompt:          str,
+        task_type:       str   = "default",
+        temperature:     float = 0.7,
+        max_tokens:      int   = 0,
+        system:          str   = "",
+        domain:          str   = "general",
+        preferred_model: Optional[str] = None,
+    ) -> AsyncGenerator[str, None]:
+        """
+        Async SSE token streaming through AIRouter candidate cascade.
+        Falls back to synchronous/non-SSE providers only when no streaming provider yields.
+        """
+        max_tok = max_tokens or cfg.providers.max_tokens
+        candidates = self._select_candidates(task_type, vision=False, preferred_model=preferred_model)
+        from security.auth import pinned_dns_context
+
+        for candidate in candidates:
+            if candidate.provider_name == "gemini":
+                continue
+            h_key = candidate.health_key or candidate.provider_name
+            h = self._health.get(h_key)
+            if h and h.is_in_cooldown:
+                continue
+            emitted = False
+            try:
+                target_url, headers, payload, timeout_s, allow_redirects, pinned_records = (
+                    self._prepare_openai_request(candidate, prompt, temperature, max_tok, system, stream=True)
+                )
+                dns_ctx = pinned_dns_context(target_url, pinned_records) if pinned_records else nullcontext()
+                with dns_ctx:
+                    async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=allow_redirects) as client:
+                        async with client.stream("POST", target_url, headers=headers, json=payload) as resp:
+                            if not allow_redirects and 300 <= resp.status_code < 400:
+                                raise ValueError(f"Compute node attempted HTTP redirect ({resp.status_code}), blocked")
+                            if resp.status_code != 200:
+                                if h:
+                                    if resp.status_code == 429:
+                                        h.record_rate_limit()
+                                    else:
+                                        h.record_error()
+                                continue
+                            async for line in resp.aiter_lines():
+                                if not line or not line.startswith("data: "):
+                                    continue
+                                chunk = line[6:].strip()
+                                if chunk == "[DONE]":
+                                    break
+                                try:
+                                    delta = json.loads(chunk)["choices"][0].get("delta", {})
+                                    tok = delta.get("content", "")
+                                except Exception:
+                                    continue
+                                if tok:
+                                    emitted = True
+                                    yield tok
+                if emitted:
+                    if h:
+                        h.record_success()
+                    return
+            except Exception as e:
+                if h:
+                    h.record_error()
+                logger.debug(f"Async stream candidate {candidate.provider_name}/{candidate.model_id} failed: {e}")
+                if emitted:
+                    return
+
+        import asyncio
+        fallback = await asyncio.to_thread(
+            self.generate,
+            prompt,
+            task_type=task_type,
+            temperature=temperature,
+            max_tokens=max_tok,
+            system=system,
+            domain=domain,
+            preferred_model=preferred_model,
+        )
+        if fallback:
+            yield fallback
 
     def generate_with_image(
         self,
@@ -1133,13 +1403,20 @@ class AIRouter:
         max_tok = max_tokens or cfg.providers.max_tokens
 
         for candidate in self._select_candidates(task_type, vision=True):
+            h_key = candidate.health_key or candidate.provider_name
+            h = self._health.get(h_key)
+            if h and h.is_in_cooldown:
+                continue
             try:
                 result = self._call_vision(
                     candidate, prompt, image_bytes, mime_type, temperature, max_tok)
                 if not result.success or not result.text:
+                    if h:
+                        h.record_error()
                     continue
 
-                self._health[candidate.provider_name].record_success()
+                if h:
+                    h.record_success()
                 # Vision responses are high-quality training data for multimodal learning
                 self.teacher.process(
                     prompt   = f"[IMAGE ANALYSIS] {prompt}",
@@ -1153,7 +1430,8 @@ class AIRouter:
 
             except Exception as e:
                 logger.warning(f"Vision provider {candidate.provider_name}: {e}")
-                self._health[candidate.provider_name].record_error()
+                if h:
+                    h.record_error()
 
         return (
             "I'm unable to process images at the moment. "
@@ -1172,9 +1450,10 @@ class AIRouter:
                 "requests_remaining": h.requests_remaining,
                 "is_rate_limited":    h.is_rate_limited,
                 "is_in_cooldown":     h.is_in_cooldown,
-                "supports_vision":    pname in ("gemini", "openrouter"),
+                "supports_vision":    pname in ("groq", "gemini", "openrouter"),
             }
             for pname, h in self._health.items()
+            if not pname.startswith("node:")
         }
         status["own_model"] = {
             "available":      self._own_provider.is_available,
@@ -1183,7 +1462,67 @@ class AIRouter:
             "quality_ratio":  round(self.own_model.average_ratio, 3),
             "tracker_ready":  self.own_model.is_ready,
         }
+        try:
+            reg = self._get_registry()
+            node_summaries = reg.public_summary() if reg else []
+            for ns in node_summaries:
+                nh = self._health.get(f"node:{ns['node_id']}")
+                ns["is_in_cooldown"] = nh.is_in_cooldown if nh else False
+            status["compute_nodes"] = {
+                "active_count": len(node_summaries),
+                "nodes": node_summaries,
+            }
+        except Exception:
+            status["compute_nodes"] = {"active_count": 0, "nodes": []}
+        status["privacy"] = _privacy.status()
+        status["self_hosted"] = {"configured": _local_llm.configured(),
+                                "endpoints": _local_llm.endpoint_status()}
+        status["local_mock"] = {
+            "enabled": self._is_local_mock_enabled(),
+            "mode": "dev_fallback_only",
+        }
         return status
+
+    @staticmethod
+    def _is_local_mock_enabled() -> bool:
+        from security.auth import is_production
+
+        if is_production():
+            return False
+        return os.getenv("WISDOM_LOCAL_MOCK_LLM", "false").strip().lower() in ("true", "1", "yes")
+
+    @staticmethod
+    def _generate_local_mock_response(prompt: str, task_type: str, domain: str) -> str:
+        """Explicit non-production deterministic fallback when no real LLM key or node exists."""
+        if "Respond ONLY with valid JSON" in prompt or "JSON only" in prompt:
+            return json.dumps({
+                "steps": ["Inspect query", "Check local memory and knowledge base", "Synthesize verified answer"],
+                "complexity": "low",
+                "domain": domain or "general",
+            })
+
+        user_q = prompt.strip()
+        for marker in ("\nUSER MESSAGE:\n", "\nUser:", "\nUSER QUESTION:", "\nQuestion:"):
+            if marker in user_q:
+                user_q = user_q.split(marker, 1)[1].split("\n", 1)[0].strip()
+                break
+        if user_q.startswith("You are WISDOM"):
+            non_empty = [ln.strip() for ln in prompt.splitlines() if ln.strip()]
+            user_q = non_empty[-1] if non_empty else user_q
+        user_q_short = " ".join(user_q.replace("RESPONSE:", "").split())[:220]
+
+        context_lines = [
+            ln.strip() for ln in prompt.splitlines()
+            if any(tag in ln for tag in ("[MEMORY", "[KNOWLEDGE", "Fact:", "fact:", "Context:"))
+            and len(ln.strip()) > 10
+        ][:3]
+        ctx_block = ("\nLocal context referenced: " + " | ".join(context_lines)) if context_lines else ""
+
+        return (
+            "[MOCK LOCAL FALLBACK — `WISDOM_LOCAL_MOCK_LLM=true`; no external LLM API key configured]\n\n"
+            f"WISDOM processed your `{domain}` request through its local cognitive, memory, and verification pipeline.\n"
+            f"Query summary: {user_q_short}{ctx_block}"
+        )
 
     def get_teacher_stats(self) -> dict[str, Any]:
         """Teacher-student pipeline statistics."""
@@ -1204,19 +1543,81 @@ class AIRouter:
 
     # ── Provider selection ─────────────────────────────────────────────────────
 
+    def _get_registry(self):
+        if self._node_registry is not None:
+            return self._node_registry
+        try:
+            from backend.providers.node_registry import get_node_registry
+            self._node_registry = get_node_registry()
+            return self._node_registry
+        except Exception:
+            return None
+
+    def _get_self_hosted_candidates(self, task_type: str) -> list[ModelCandidate]:
+        cands = _local_llm.get_self_hosted_candidates(task_type, ModelCandidate, logger)
+        for c in cands:
+            if c.health_key not in self._health:
+                self._health[c.health_key] = ProviderHealth(c.health_key, rpm_limit=600)
+        return cands
+
+    def _no_route_message(self, available_keys: list, active_nodes: list) -> Optional[str]:
+        if active_nodes:
+            return None
+        if available_keys and not _privacy.external_allowed():
+            return ("\U0001F512 Privacy policy (" + _privacy.policy() + ") blocked cloud models for this request, "
+                    "and no self-hosted model is reachable. Start your local model (SELF_HOSTED_LLM_URLS) "
+                    "or allow cloud inference for this request (X-Wisdom-Cloud-Consent: allow).")
+        if not available_keys and _local_llm.configured() and not self._is_local_mock_enabled():
+            return ("\U0001F50C Self-hosted model is configured but unreachable. "
+                    "Check that Ollama/llama.cpp is running and SELF_HOSTED_LLM_URLS is correct.")
+        return None
+
+    def _get_node_candidates(self, task_type: str) -> list[ModelCandidate]:
+        nodes_enabled = os.getenv(
+            "COMPUTE_NODES_ENABLED",
+            "true" if cfg.nodes.enabled else "false",
+        ).strip().lower() in ("true", "1", "yes")
+        if not nodes_enabled:
+            return []
+        reg = self._get_registry()
+        if reg is None:
+            return []
+
+        candidates: list[ModelCandidate] = []
+        for node in reg.list_active_nodes(task_type=task_type):
+            h_key = f"node:{node.node_id}"
+            if h_key not in self._health:
+                self._health[h_key] = ProviderHealth(h_key, rpm_limit=120)
+            candidates.append(
+                ModelCandidate(
+                    provider_name=f"node:{node.node_type}",
+                    model_id=node.model_id,
+                    task_types=list(node.task_types),
+                    supports_vision=False,
+                    context_length=node.max_context,
+                    source_tier="compute_node",
+                    node_id=node.node_id,
+                    endpoint_url=f"{node.base_url}/v1/chat/completions",
+                    auth_token=node.inference_token,
+                    health_key=h_key,
+                    timeout_sec=cfg.nodes.request_timeout_sec,
+                )
+            )
+        return candidates
+
     def _select_candidates(
-        self, task_type: str, vision: bool
+        self,
+        task_type: str,
+        vision: bool,
+        preferred_model: Optional[str] = None,
     ) -> list[ModelCandidate]:
         """
         Return ordered list of model candidates for this task.
 
-        Priority:
-          1. Your own model (if ready and available)
-          2. Vision-capable providers first (if vision=True)
-          3. Not rate-limited providers before rate-limited ones
-          4. Not in cooldown before cooldown providers
-
-        Within same tier, preserve the registry order (Groq first by default).
+        Resources handled cleanly:
+          - External providers (_PROVIDER_MODELS)
+          - Distributed compute nodes (Kaggle, Lightning, optional Termux)
+        Healthy candidates always precede rate-limited or cooled-down ones.
         """
         available = [
             c for c in _PROVIDER_MODELS
@@ -1232,14 +1633,41 @@ class AIRouter:
                 and "default" in c.task_types
             ]
 
+        if available and not _privacy.external_allowed():
+            _privacy.note_external_blocked()
+            available = []
+
         if vision:
             vision_first = [c for c in available if c.supports_vision]
             rest         = [c for c in available if not c.supports_vision]
             available    = vision_first + rest
+        else:
+            node_candidates = self._get_node_candidates(task_type)
+            prefer_nodes = os.getenv(
+                "PREFER_COMPUTE_NODES",
+                "true" if cfg.nodes.prefer_nodes else "false",
+            ).strip().lower() in ("true", "1", "yes")
+            if prefer_nodes:
+                available = node_candidates + available
+            else:
+                available = available + node_candidates
 
-        # Sort: healthy providers before rate-limited/cooldown
+        if not vision:
+            _sh = self._get_self_hosted_candidates(task_type)
+            if os.getenv("PREFER_SELF_HOSTED", "true").strip().lower() in ("true", "1", "yes"):
+                available = _sh + available
+            else:
+                available = available + _sh
+
+        if preferred_model and preferred_model not in ("wisdom-router", "wisdom-coder", "auto", "wisdom-own"):
+            matching = [c for c in available if c.model_id == preferred_model or c.node_id == preferred_model]
+            others   = [c for c in available if c not in matching]
+            available = matching + others
+
+        # Sort: healthy providers/nodes before rate-limited/cooldown
         def priority(c: ModelCandidate) -> int:
-            h = self._health.get(c.provider_name)
+            h_key = c.health_key or c.provider_name
+            h = self._health.get(h_key)
             if not h:
                 return 99
             if h.is_in_cooldown:
@@ -1250,16 +1678,11 @@ class AIRouter:
 
         ordered = sorted(available, key=priority)
 
-        # Skip providers under a CONFIRMED hard cooldown (a real 429 was seen
-        # recently) rather than merely deprioritizing them. Previously these
-        # still got tried last — meaning every call in a multi-call pipeline
-        # (code-gen alone needs 10-20+ sequential calls) re-hit the same
-        # already-known-blocked provider for a guaranteed-wasted round trip,
-        # confirmed directly in production logs: "HTTP 429: groq/..." repeating
-        # on nearly every single call for minutes at a stretch. Only skip if
-        # something else is available — if EVERYTHING is in cooldown, still
-        # try them all rather than fail with zero attempts.
-        not_blocked = [c for c in ordered if not self._health.get(c.provider_name) or not self._health[c.provider_name].is_in_cooldown]
+        not_blocked = [
+            c for c in ordered
+            if not self._health.get(c.health_key or c.provider_name)
+            or not self._health[c.health_key or c.provider_name].is_in_cooldown
+        ]
         if not_blocked:
             return not_blocked
         return ordered
@@ -1293,42 +1716,29 @@ class AIRouter:
         max_tokens:  int,
         system:      str,
     ) -> GenerationResult:
-        """Call any OpenAI-compatible API (Groq, OpenRouter, Together)."""
-        api_key = os.getenv(self._PROVIDER_KEYS[candidate.provider_name], "")
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type":  "application/json",
-        }
-        if candidate.provider_name == "openrouter":
-            headers["HTTP-Referer"] = "https://sentient-ai.app"
-            headers["X-Title"]      = "SENTIENT AI v2"
+        """Call any OpenAI-compatible API (external provider or registered compute node)."""
+        from security.auth import pinned_dns_context
 
-        messages = []
-        if "\nUSER MESSAGE:\n" in prompt and not system:
-            # Split at the USER MESSAGE: marker — instructions go to system role
-            parts = prompt.split("\nUSER MESSAGE:\n", 1)
-            messages.append({"role": "system", "content": parts[0].strip()})
-            messages.append({"role": "user",   "content": parts[1].replace("\nRESPONSE:","").strip()})
-        else:
-            if system:
-                messages.append({"role": "system", "content": system})
-            messages.append({"role": "user", "content": prompt})
-
-        r = requests.post(
-            self._PROVIDER_URLS[candidate.provider_name],
-            headers = headers,
-            json    = {
-                "model":       candidate.model_id,
-                "messages":    messages,
-                "max_tokens":  max_tokens,
-                "temperature": temperature,
-            },
-            timeout = cfg.providers.timeout,
+        target_url, headers, payload, timeout_s, allow_redirects, pinned_records = (
+            self._prepare_openai_request(candidate, prompt, temperature, max_tokens, system, stream=False)
         )
+        dns_ctx = pinned_dns_context(target_url, pinned_records) if pinned_records else nullcontext()
+        with dns_ctx:
+            r = requests.post(
+                target_url,
+                headers         = headers,
+                json            = payload,
+                timeout         = timeout_s,
+                allow_redirects = allow_redirects,
+            )
+        if not allow_redirects and 300 <= r.status_code < 400:
+            raise ValueError(f"Compute node attempted HTTP redirect ({r.status_code}), blocked")
         r.raise_for_status()
 
-        content = r.json()["choices"][0]["message"]["content"]
-        usage   = r.json().get("usage", {})
+        body    = r.json()
+        content = body["choices"][0]["message"]["content"]
+        content = re.sub(r"<think>.*?</think>", "", content or "", flags=re.DOTALL)
+        usage   = body.get("usage", {})
         return GenerationResult(
             text        = (content or "").strip(),
             provider    = candidate.provider_name,
@@ -1345,9 +1755,9 @@ class AIRouter:
         system:      str,
     ) -> GenerationResult:
         """Call Google Gemini API (different format from OpenAI)."""
+        prompt, system = _privacy.outbound(prompt, system, candidate.source_tier, candidate.provider_name)
         api_key = os.getenv("GEMINI_API_KEY", "")
         url     = self._PROVIDER_URLS["gemini"].format(model=candidate.model_id)
-        url    += f"?key={api_key}"
 
         # Build contents (system goes into first user message for Gemini)
         combined_prompt = f"{system}\n\n{prompt}" if system else prompt
@@ -1359,7 +1769,12 @@ class AIRouter:
             },
         }
 
-        r = requests.post(url, json=payload, timeout=cfg.providers.timeout)
+        r = requests.post(
+            url,
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json=payload,
+            timeout=cfg.providers.timeout,
+        )
         r.raise_for_status()
 
         data = r.json()
@@ -1386,12 +1801,12 @@ class AIRouter:
         max_tokens:  int,
     ) -> GenerationResult:
         """Call vision API with image. Handles Gemini and OpenAI vision formats."""
+        prompt, _ = _privacy.outbound(prompt, "", candidate.source_tier, candidate.provider_name)
         b64_image = base64.b64encode(image_bytes).decode("utf-8")
 
         if candidate.provider_name == "gemini":
             api_key = os.getenv("GEMINI_API_KEY", "")
             url     = self._PROVIDER_URLS["gemini"].format(model=candidate.model_id)
-            url    += f"?key={api_key}"
             payload = {
                 "contents": [{
                     "parts": [
@@ -1404,7 +1819,12 @@ class AIRouter:
                     "temperature":     temperature,
                 },
             }
-            r = requests.post(url, json=payload, timeout=cfg.providers.timeout)
+            r = requests.post(
+                url,
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+                timeout=cfg.providers.timeout,
+            )
             r.raise_for_status()
             parts = r.json()["candidates"][0]["content"]["parts"]
             return GenerationResult(
@@ -1442,6 +1862,12 @@ class AIRouter:
             return GenerationResult(
                 text=content.strip(), provider=candidate.provider_name,
                 model=candidate.model_id)
+
+
+def _skip_training(candidate: ModelCandidate) -> bool:
+    """Answers produced with private context never become teacher/training data by default."""
+    return candidate.source_tier == "self_hosted" and os.getenv(
+        "TRAIN_ON_PRIVATE", "false").strip().lower() not in ("true", "1", "yes")
 
 
 # ── Singleton ──────────────────────────────────────────────────────────────────

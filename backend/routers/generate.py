@@ -4,16 +4,18 @@ Add to backend/main.py:
     from backend.routers.generate import router as generate_router
     app.include_router(generate_router)
 """
-import os, io, re, json, zipfile, time
-from fastapi import APIRouter
+import asyncio, io, re, os
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
-import httpx
+from backend.dependencies import require_api_auth
+from backend.providers.openai_compat_service import generate_non_blocking
+from backend.providers.router import get_router
 from monitoring.logger import get_logger
 
 logger = get_logger("wisdom.router.generate")
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 class ProjectRequest(BaseModel):
     description: str
@@ -23,26 +25,7 @@ class ProjectRequest(BaseModel):
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9_]", "_", text.lower().strip())[:30] or "project"
 
-def _call_groq(prompt: str, max_tokens: int = 6000) -> str:
-    key = os.getenv("GROQ_API_KEY", "")
-    if not key:
-        return ""
-    try:
-        r = httpx.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            json={
-                "model": "llama-3.3-70b-versatile",
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": max_tokens,
-                "temperature": 0.15,
-            },
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            timeout=60,
-        )
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"]
-    except Exception as e:
-        return f"# Error: {e}"
+import zipfile, time  # keep zipfile/time available for zip assembly below
 
 def _parse_files(raw: str, project_name: str) -> list[dict]:
     """Extract files from model output. Supports ## filename.ext + ``` blocks."""
@@ -68,7 +51,7 @@ def _parse_files(raw: str, project_name: str) -> list[dict]:
     return files
 
 @router.post("/generate/project")
-async def generate_project(req: ProjectRequest):
+async def generate_project(req: ProjectRequest, request: Request):
     name = _slug(req.project_name or req.description[:30])
 
     prompt = f"""You are a senior {req.language} engineer. Build a complete, production-ready project.
@@ -95,9 +78,20 @@ Rules:
 
 Start with the folder structure as a code block, then each file."""
 
-    raw = _call_groq(prompt, max_tokens=6000)
-    if not raw:
-        return JSONResponse({"error": "Generation failed"}, status_code=500)
+    pipeline = getattr(getattr(request.app, "state", None), "pipeline", None)
+    router_instance = getattr(pipeline, "router", None) if pipeline else get_router()
+    raw = await generate_non_blocking(
+        router_instance or get_router(),
+        prompt=prompt,
+        task_type="coding",
+        temperature=0.15,
+        max_tokens=6000,
+        system="",
+        domain="coding",
+    )
+
+    if not raw or raw.startswith("⚠️ No AI provider"):
+        return JSONResponse({"error": raw or "Generation failed"}, status_code=503 if raw else 500)
 
     files = _parse_files(raw, name)
 

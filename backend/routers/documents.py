@@ -1,10 +1,11 @@
 """SENTIENT AI v2 — Documents Router"""
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
+from backend.dependencies import require_api_auth
 from backend.models.schemas import DocumentIngestRequest
 from monitoring.logger import get_logger
 
 logger = get_logger("sentient.router.docs")
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_auth)])
 
 @router.post("/ingest")
 async def ingest(body: DocumentIngestRequest, request: Request) -> dict:
