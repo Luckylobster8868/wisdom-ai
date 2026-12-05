@@ -47,8 +47,15 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(CORSMiddleware, allow_origins=["*"],
-                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+# CORS uses an explicit origin allowlist; wildcard + credentialed requests are unsafe.
+_cors_origins = [origin.rstrip("/") for origin in cfg.app.cors_origins if origin.strip() and origin.strip() != "*"]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Admin-Secret"],
+)
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
@@ -61,9 +68,9 @@ async def log_requests(request: Request, call_next):
 
 @app.exception_handler(Exception)
 async def global_handler(request: Request, exc: Exception):
-    logger.error("Unhandled exception", extra={"error": str(exc)})
+    logger.error("Unhandled exception", extra={"error_type": type(exc).__name__})
     metrics.increment("requests_failed")
-    return JSONResponse(status_code=500, content={"status": "error", "message": str(exc)})
+    return JSONResponse(status_code=500, content={"status": "error", "message": "Internal server error"})
 
 app.include_router(chat_router)
 app.include_router(stream_router)
