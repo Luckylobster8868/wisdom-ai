@@ -42,7 +42,6 @@ except Exception:
     import logging
     logger = logging.getLogger("sentient.greeting")
 
-GROQ_KEY   = os.getenv("GROQ_API_KEY", "")
 ELEVEN_KEY = os.getenv("ELEVENLABS_API_KEY", "")
 NEWS_KEY   = os.getenv("NEWS_API_KEY", "")
 WEATHER_KEY = os.getenv("OPENWEATHER_API_KEY", "")
@@ -214,6 +213,41 @@ def _get_news() -> dict[str, list[str]]:
 
 # ── Briefing generator ─────────────────────────────────────────────────────────
 
+_FAILURE_MARKERS = ("\U0001F512", "\U0001F50C", "\u26a0", "All configured providers")
+
+
+def _priv(text: str) -> str:
+    """Mark text private so the privacy gateway withholds it from cloud models."""
+    try:
+        from backend.privacy.gateway import private_block
+        return private_block(text)
+    except Exception:
+        return ""  # gateway unavailable -> never send private text anywhere
+
+
+def _router_available() -> bool:
+    try:
+        from backend.providers.router import get_router  # noqa: F401
+        return True
+    except Exception as e:
+        logger.debug(f"AIRouter unavailable for briefing: {e}")
+        return False
+
+
+def _llm_briefing(prompt: str) -> Optional[str]:
+    """One short generation via AIRouter (consent, redaction and self-hosted routing apply)."""
+    try:
+        from backend.providers.router import get_router
+        text = (get_router().generate(prompt, task_type="fast", temperature=0.7,
+                                      max_tokens=200, domain="general") or "").strip()
+    except Exception as e:
+        logger.debug(f"LLM briefing failed: {e}")
+        return None
+    if not text or text.startswith(_FAILURE_MARKERS):
+        return None
+    return text
+
+
 def generate_briefing() -> str:
     """
     Build the full startup briefing text using LLM + real data.
@@ -239,7 +273,7 @@ def generate_briefing() -> str:
         if headlines:
             news_summary.append(f"{cat.title()}: {headlines[0]}")
 
-    if not GROQ_KEY:
+    if not _router_available():
         # Simple fallback without LLM
         parts = [f"{greeting} {USER_NAME}. It's {date_str}."]
         if weather:
@@ -260,28 +294,14 @@ DATA:
 - Greeting: {greeting}, {USER_NAME}
 - Date: {date_str}
 - Weather: {weather or 'unavailable'}
-- Tasks: {task_note or 'No tasks from yesterday'}
+- Tasks: {_priv(task_note) or 'No tasks from yesterday'}
 - Headlines: {chr(10).join(news_summary[:4]) or 'No news available'}
 
 Generate the briefing now. End with: "Ready when you are, sir." """
 
-    try:
-        r = httpx.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {GROQ_KEY}",
-                     "Content-Type": "application/json"},
-            json={
-                "model": "llama-3.3-70b-versatile",
-                "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 200,
-                "temperature": 0.7,
-            },
-            timeout=15,
-        )
-        if r.status_code == 200:
-            return r.json()["choices"][0]["message"]["content"].strip()
-    except Exception as e:
-        logger.debug(f"LLM briefing failed: {e}")
+    text = _llm_briefing(prompt)
+    if text:
+        return text
 
     # Fallback
     return (f"{greeting} {USER_NAME}. It's {date_str}. "

@@ -11,14 +11,61 @@ and without private memory ever leaving your devices.
 - So the design is a **ladder**, which the router now implements:
   1. **Your own model** (laptop → always-on VM) — first choice, private, free.
   2. **Your own remote workers** (Kaggle/Lightning nodes, HF Space) — no private memory is sent.
-  3. **Cloud APIs** (Groq/Gemini/OpenRouter) — *only* when you switch "Cloud models" ON (or the
-     request sends `X-Wisdom-Cloud-Consent: allow`); prompts are redacted and private memory is removed.
-- Keep **one** cloud key (Groq is fine) for hard questions. You do not need five.
+  3. **Free-tier gateway** (Step 0): one endpoint + one key in front of Groq / Cerebras / Gemini / OpenRouter —
+     *only* when you switch "Cloud models" ON (or the request sends `X-Wisdom-Cloud-Consent: allow`);
+     prompts are redacted and private memory is removed.
+- WISDOM holds **one** cloud key (the gateway's). The provider keys live in the gateway, not in WISDOM.
 
 Things I can't do for you: create accounts, enter a card/phone number, click through the Oracle console,
 or run commands on your laptop. Everything below is a paste-and-run step for you.
 
 ---
+
+## Step 0 — The jugaad: one free, always-on endpoint in front of many free big models (30 min)
+
+Free tiers are large now (as of Nov 2026, per published lists — they change, re-check): Groq ~1,000 requests/day on
+a 120B model, Cerebras ~1M tokens/day, Gemini free tier, OpenRouter `:free` models (only 50 requests/day), plus
+Cloudflare/NVIDIA/Mistral. One provider runs out → the next takes over. A **Cloudflare Worker** (free plan, no server,
+doesn't sleep) pools them behind one OpenAI-compatible URL. WISDOM sees one URL and one key.
+
+```bash
+cd deploy/cloudflare-gateway
+node test_worker.mjs                       # 1. offline self-test (mock providers) — must print "all passed"
+npm i -g wrangler && wrangler login        # 2. free Cloudflare account, browser login
+wrangler deploy                            # 3. prints https://wisdom-gateway.<you>.workers.dev
+KEY=$(openssl rand -hex 24); echo $KEY     # 4. your gateway password — save it
+wrangler secret put GATEWAY_KEY            #    paste $KEY
+wrangler secret put GROQ_API_KEY           #    each takes ~2 min to create, no card (per provider pages)
+wrangler secret put CEREBRAS_API_KEY       #    add at least two so fail-over has somewhere to go
+wrangler secret put GEMINI_API_KEY         #    (skip any you don't want; unset providers are ignored)
+curl https://wisdom-gateway.<you>.workers.dev/health     # lists providers that have a key
+curl https://wisdom-gateway.<you>.workers.dev/v1/chat/completions -H "Authorization: Bearer $KEY" \
+  -H "content-type: application/json" -d '{"model":"fast","messages":[{"role":"user","content":"say ok"}]}'
+```
+
+Then in WISDOM's `.env` and restart:
+
+```bash
+CLOUD_GATEWAY_URL=https://wisdom-gateway.<you>.workers.dev/v1
+CLOUD_GATEWAY_KEY=<the KEY from step 4>
+```
+
+Click the **Cloud models** switch in the UI (or send `X-Wisdom-Cloud-Consent: allow`). Routing order is:
+your own model first (private), then the gateway (cloud).
+
+Honest caveats:
+- **Privacy:** it's a cloud path. Some free tiers may train on prompts (Gemini free; Mistral's free plan requires
+  opting in). WISDOM sends it only redacted prompts without private memory, and only with consent.
+- **Model names rot.** If a provider retires a model the Worker skips it (401/403/404 → 7.5-minute back-off). Fix without
+  redeploying code: `wrangler secret put MODEL_MAP` with `{"groq":{"smart":"<new id>"}}`; `PROVIDER_ORDER` sets priority.
+- **Terms of service:** a personal gateway for your own use is the intended case; don't share the URL or resell access.
+- The Worker is tested offline with mocked providers; **I have not run it against the real providers**.
+
+### Alternative "own hardware" jugaad: an old Android phone (no card needed)
+
+Termux + `llama.cpp` turns a spare phone into an always-on box. Reported results: a 6 GB phone fits 1–3B models, an
+8 GB phone 3–4B; about 5–6 tokens/s on a mid-range phone; heat throttling and keeping it plugged in are the catch.
+WISDOM's node registry already has a Termux node type. It's a good always-on "fast model", not a smart one.
 
 ## Step 1 — Run a model on your laptop (30 min, ₹0, fully private)
 

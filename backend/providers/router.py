@@ -1036,6 +1036,8 @@ class AIRouter:
 
         available_keys = [p for p, k in self._PROVIDER_KEYS.items() if os.getenv(k)]
         active_nodes = self._get_node_candidates(task_type)
+        if _local_llm.gateway_configured():
+            available_keys.append("cloudgw")
         _route_msg = self._no_route_message(available_keys, active_nodes)
         if _route_msg:
             return _route_msg
@@ -1553,6 +1555,13 @@ class AIRouter:
         except Exception:
             return None
 
+    def _get_gateway_candidates(self, task_type: str) -> list[ModelCandidate]:
+        cands = _local_llm.get_gateway_candidates(task_type, ModelCandidate)
+        for c in cands:
+            if c.health_key not in self._health:
+                self._health[c.health_key] = ProviderHealth(c.health_key, rpm_limit=600)
+        return cands
+
     def _get_self_hosted_candidates(self, task_type: str) -> list[ModelCandidate]:
         cands = _local_llm.get_self_hosted_candidates(task_type, ModelCandidate, logger)
         for c in cands:
@@ -1632,6 +1641,10 @@ class AIRouter:
                 if os.getenv(self._PROVIDER_KEYS.get(c.provider_name, ""), "")
                 and "default" in c.task_types
             ]
+
+        _gw = self._get_gateway_candidates(task_type) if not vision else []  # WISDOM_CLOUD_GATEWAY
+        if _gw:
+            available = _gw + available
 
         if available and not _privacy.external_allowed():
             _privacy.note_external_blocked()

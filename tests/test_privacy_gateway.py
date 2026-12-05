@@ -233,3 +233,45 @@ def test_docker_and_single_label_hosts_are_private():
         assert local_llm.is_private_host(h), h
     for h in ("example.com", "api.groq.com", "8.8.8.8"):
         assert not local_llm.is_private_host(h), h
+
+
+# ── cloud gateway (one key, many free providers) ──────────────────────────────
+def test_cloud_gateway_is_external_tier_and_consent_gated(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("CLOUD_GATEWAY_URL", "https://wisdom-gateway.example.workers.dev/v1")
+    monkeypatch.setenv("CLOUD_GATEWAY_KEY", "g" * 24)
+    import security.auth as _sa  # the SSRF guard resolves DNS; the fake host has none in CI
+    monkeypatch.setattr(_sa, "resolve_and_validate_remote_url", lambda *a, **k: (True, "", None))
+    r = AIRouter()
+    assert r._select_candidates("default", vision=False) == []          # no consent -> never used
+    tok = g.set_cloud_consent(True)
+    try:
+        c = r._select_candidates("reasoning", vision=False)
+        assert c and c[0].provider_name == "cloudgw" and c[0].source_tier == "external"
+        assert c[0].model_id == "smart"
+        assert r._select_candidates("planning", vision=False)[0].model_id == "fast"
+        _, _, payload, *_ = r._prepare_openai_request(
+            c[0], f"{g.private_block('DIARY')} USER MESSAGE:\nmail a@b.com", 0.5, 50, "")
+        assert "DIARY" not in str(payload) and "a@b.com" not in str(payload)   # sanitized like any cloud
+    finally:
+        g.reset_cloud_consent(tok)
+
+
+def test_self_hosted_still_beats_gateway(monkeypatch):
+    monkeypatch.setenv("CLOUD_GATEWAY_URL", "https://wisdom-gateway.example.workers.dev/v1")
+    monkeypatch.setenv("CLOUD_GATEWAY_KEY", "g" * 24)
+    monkeypatch.setenv("SELF_HOSTED_LLM_URLS", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("SELF_HOSTED_LLM_FAST", "small")
+    r = AIRouter()
+    tok = g.set_cloud_consent(True)
+    try:
+        assert r._select_candidates("reasoning", vision=False)[0].source_tier == "self_hosted"
+    finally:
+        g.reset_cloud_consent(tok)
+
+
+def test_gateway_only_blocked_message(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("CLOUD_GATEWAY_URL", "https://wisdom-gateway.example.workers.dev/v1")
+    monkeypatch.setenv("CLOUD_GATEWAY_KEY", "g" * 24)
+    assert "Privacy policy" in AIRouter().generate("hello there, this is a test message", no_cache=True)

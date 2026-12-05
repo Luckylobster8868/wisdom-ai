@@ -112,3 +112,29 @@ def get_self_hosted_candidates(task_type: str, candidate_cls: Any, log: Any = No
                 endpoint_url=f"{base}/chat/completions", auth_token=key or None,
                 health_key=f"selfhosted{i}:{m}", timeout_sec=timeout))
     return out
+
+
+# ── One-endpoint cloud gateway (e.g. the Cloudflare Worker in deploy/cloudflare-gateway) ─────────
+# This is a CLOUD path: tier "external" => needs consent, private memory withheld, secrets redacted.
+#   CLOUD_GATEWAY_URL=https://wisdom-gateway.<you>.workers.dev/v1
+#   CLOUD_GATEWAY_KEY=<the GATEWAY_KEY secret you set on the Worker>
+
+def gateway_configured() -> bool:
+    return bool(os.getenv("CLOUD_GATEWAY_URL", "").strip() and os.getenv("CLOUD_GATEWAY_KEY", "").strip())
+
+
+def get_gateway_candidates(task_type: str, candidate_cls: Any) -> list[Any]:
+    if not gateway_configured():
+        return []
+    base = os.getenv("CLOUD_GATEWAY_URL", "").strip().rstrip("/")
+    key = os.getenv("CLOUD_GATEWAY_KEY", "").strip()
+    wants_fast = task_type in ("fast", "planning", "classification")
+    tiers = ["fast", "smart"] if wants_fast else ["smart", "fast"]
+    return [
+        candidate_cls(
+            provider_name="cloudgw", model_id=t, task_types=list(set(FAST_TASKS + SMART_TASKS + ["vision_text"])),
+            supports_vision=False, context_length=32_768, source_tier="external",
+            endpoint_url=f"{base}/chat/completions", auth_token=key,
+            health_key=f"cloudgw:{t}", timeout_sec=60)
+        for t in tiers
+    ]

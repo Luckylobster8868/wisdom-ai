@@ -15,7 +15,7 @@ KNOWN_LEAKS = {
     "backend/routers/transcribe.py",     # gated by privacy policy; local STT is P2
     "backend/multimodal/processor.py",
     "pipeline/fetch_data.py",            # public web data only
-    "vision_module.py", "task_verifier.py", "command_learner.py", "startup_greeting.py",
+    "vision_module.py", "task_verifier.py", "command_learner.py",
     "wisdom_agent.py",
 }
 
