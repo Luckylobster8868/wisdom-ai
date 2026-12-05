@@ -146,7 +146,7 @@ class AppConfig:
     log_level:    str  = os.getenv("LOG_LEVEL", "INFO")
     host:         str  = os.getenv("HOST", "0.0.0.0")
     port:         int  = _int("PORT", 8000)
-    cors_origins: List[str] = field(default_factory=lambda: _list("CORS_ORIGINS", "*"))
+    cors_origins: List[str] = field(default_factory=lambda: _list("CORS_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000"))
 
 
 @dataclass
