@@ -1,75 +1,64 @@
-# 🧠 SENTIENT AI v2 — True Textbook AI
+# WISDOM
 
-Not just another LLM wrapper.
+A local-first personal AI system with optional cloud models and remote compute.
 
-## What Makes v2 Different
+WISDOM combines a provider-neutral model router with orchestration, knowledge retrieval, episodic memory, reasoning modules, and agent tools. The long-term direction is a Jarvis-like assistant that can understand context, remember user-approved information, plan tasks, and act across connected devices.
 
-| Component | v1 | v2 |
-|---|---|---|
-| Knowledge Base | ❌ | ✅ Facts as semantic triples |
-| Reasoning Engine | ❌ | ✅ Forward + backward chaining |
-| Belief System | ❌ | ✅ Confidence tracking |
-| Learning speed | Every 5000 examples | ✅ Every single interaction |
-| Logic source | LLM guess | ✅ Pure Python rules |
+> A module being present does not prove its complete workflow is production-ready. See [WISDOM_ROADMAP.md](WISDOM_ROADMAP.md) for delivery milestones and acceptance criteria.
 
 ## Architecture
 
 ```
-User Message
-    ↓
-[L1] Input Guard (security)
-    ↓
-[L5] Domain Detection (auto-classify)
-    ↓
-[NEW] Knowledge Base Query (what do we know?)
-    ↓
-[NEW] Reasoning Engine (forward chain → derive new facts)
-    ↓
-[NEW] Belief Check (confidence — what are we sure about?)
-    ↓
-[L3] World Model Planner (goal + constraints)
-    ↓
-[L6] Episodic Memory Retrieval
-    ↓
-[L2] LLM Generation (language only — context has KB + reasoning)
-    ↓
-[L4] Symbolic Verifier (30+ formal rules)
-    ↓
-[OUT] Output Guard
-    ↓
-[NEW] Real-time Learning (extract facts → update KB IMMEDIATELY)
-    ↓
-Response to User
+User -> FastAPI + Web UI -> Orchestration pipeline
+                            |-- intent and task classification
+                            |-- episodic memory + knowledge retrieval
+                            |-- planning and reasoning
+                            |-- model gateway (own model / configured providers)
+                            |-- permission-aware tools
+                            |-- response verification
+                         -> Response + diagnostics
 ```
 
-## Quick Start
+## Quick start
 
 ```bash
-git clone https://github.com/your-username/sentient-ai-v2
-cd sentient-ai-v2
+git clone https://github.com/Luckylobster8868/wisdom-ai.git
+cd wisdom-ai
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate
+# Windows PowerShell: .venv\\Scripts\\Activate.ps1
 pip install -r requirements.txt
 cp .env.example .env
-# Edit .env → add GROQ_API_KEY
-uvicorn backend.main:app --reload --port 8000
-# Open: http://localhost:8000/docs
 ```
 
-## New API Endpoints (v2)
+Set at least one supported real-model provider key in `.env` (for example `GROQ_API_KEY`). Optional providers and the Hugging Face Space path can be configured independently. Never commit `.env` or provider credentials.
 
+Start the API:
+
+```bash
+uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
 ```
-GET  /health          → includes kb_facts count
-GET  /admin/kb/search?topic=Python&secret=...  → search KB directly
-POST /ingest          → ingests into both episodic memory AND knowledge base
+
+Open `http://127.0.0.1:8000`.
+
+## Local-first and cloud options
+
+- **Local memory:** ChromaDB is used when installed and initialized successfully. Check logs and diagnostics to confirm the active backend; the in-memory fallback is not persistent.
+- **Cloud memory:** Supabase is optional and should be enabled only when its credentials and schema are configured.
+- **Model inference:** Configure one or more real providers. The optional own-model route uses a Hugging Face Space URL when configured; its availability and quota are external dependencies.
+- **Remote compute:** Worker registration is not proof of inference capability. Validate a real bounded job before relying on a worker.
+
+## Security
+
+- Use strong, unique secrets for API, admin, and worker access.
+- Set `CORS_ORIGINS` to the exact browser origins that should access the API.
+- Keep agent auto-confirm disabled unless the environment is isolated and the action policy is understood.
+- Do not expose development credentials or mock mode in production.
+
+## Tests
+
+```bash
+pytest tests -q
 ```
 
-## How Real-time Learning Works
-
-Every message you send:
-1. AI extracts facts: `(Python, is_a, interpreted_language)`
-2. Stores in Knowledge Base (persists to disk)
-3. Reasoning engine derives: `(Python, is_generally, slower_than_compiled)`
-4. Next conversation — AI already knows this
-
-No training run needed. Happens in ~10-50ms per interaction.
-
-## Total Cost: ₹0
+See [WISDOM_ROADMAP.md](WISDOM_ROADMAP.md) for milestones and concrete acceptance criteria.
